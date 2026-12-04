@@ -1,0 +1,44 @@
+# 内置通用 SOP 蓝图示例（免 API Key 验收演练）
+schema_version = "v1"
+key = "generic-sandbox-demo"
+name = "平台验收 · 脚本与审批"
+description = "无需配置大模型 API Key，直接演示确定性脚本任务、持久化产物与人工审批关口。"
+
+[metadata]
+metric_category = "demo"
+sop_lane = "ops"
+tags = ["builtin", "demo"]
+
+[[nodes]]
+id = "prepare_report"
+title = "生成验收报告"
+kind = "task"
+executor = "shell"
+[nodes.config]
+script = "mkdir -p reports && printf '# ZhuYe-Flow 验收报告\\n\\n已验证脚本执行、产物落盘与审批流程。\\n' > reports/welcome.md"
+[[nodes.artifact_outputs]]
+name = "welcome"
+path = "reports/welcome.md"
+media_type = "text/markdown"
+required = true
+
+[[nodes]]
+id = "human_approve"
+title = "请确认验收报告"
+kind = "approval"
+prompt = "请检查生成的 reports/welcome.md 验收报告；通过后将继续收尾，驳回将退回重新生成。"
+reject_to = "prepare_report"
+
+[[nodes]]
+id = "finish_check"
+title = "完成收尾"
+kind = "task"
+executor = "shell"
+[nodes.config]
+script = "printf '# 验收完成\\n' > completed.md"
+
+[[finally_nodes]]
+id = "cleanup_notice"
+title = "记录执行摘要"
+kind = "task"
+executor = "transform"

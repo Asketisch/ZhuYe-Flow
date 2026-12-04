@@ -1,0 +1,19 @@
+[package]
+name = "flow-gate-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ZhuYe-Flow 轻量 stdio MCP 门禁工具进程（面向外部 Agent CLI 提交 GateResult，零反向 HTTP）"
+
+[dependencies]
+flow-protocol = { workspace = true }
+clap          = { workspace = true }
+serde         = { workspace = true }
+serde_json    = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

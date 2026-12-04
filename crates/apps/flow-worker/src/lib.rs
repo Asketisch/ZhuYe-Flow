@@ -1,0 +1,243 @@
+#![deny(warnings)]
+//! `flow-worker` —— 无状态执行面守护进程（严格隔离，不依赖 `flow-api`）。
+//!
+//! 职责：监听 PostgreSQL `LISTEN zhuye_flow_run_queued` 与兜底轮询、通过 `FOR UPDATE SKIP LOCKED`
+//! 认领待调度 Run、按 generation 围栏续期租约、推进 `WorkflowEngine` 并触发到期 Cron 定时任务。
+
+pub mod cron;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use flow_domain::CredentialVault;
+use flow_engine::{EngineConfig, WorkflowEngine};
+use flow_harness::HarnessRegistry;
+use flow_nodes::NodeRegistry;
+use flow_storage::{PgEventBus, PgStorage, RUN_QUEUED_CHANNEL, RunRow, StorageConfig};
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
+
+/// 执行面守护进程启动配置。
+#[derive(Debug, Clone)]
+pub struct WorkerConfig {
+    pub worker_id: String,
+    pub database_url: String,
+    pub artifact_root_dir: PathBuf,
+    pub workspace_base: PathBuf,
+    pub master_key: String,
+    pub max_concurrent_runs: usize,
+    pub lease_secs: i64,
+}
+
+async fn run_due_schedules(engine: &WorkflowEngine) {
+    let storage = engine.storage();
+    let Ok(due) = storage.ops().list_due_schedules().await else {
+        return;
+    };
+    for sched in due {
+        let Ok(Some(wf)) = storage.workflows().get_by_id(sched.workflow_id).await else {
+            continue;
+        };
+        if let Ok((_, rev, snapshot)) = engine
+            .freeze_snapshot(Some(sched.project_id), &wf.key)
+            .await
+            && let Ok(snap_json) = serde_json::to_value(&snapshot)
+        {
+            let _ = storage
+                .runs()
+                .create_run(
+                    Some(sched.project_id),
+                    wf.id,
+                    rev,
+                    None,
+                    None,
+                    snap_json,
+                    sched.default_inputs.clone(),
+                    serde_json::json!({}),
+                )
+                .await;
+            let _ = storage.event_bus().notify_run_queued().await;
+        }
+        let next = cron::next_cron_occurrence(&sched.cron_expr, Utc::now())
+            .unwrap_or_else(|_| Utc::now() + chrono::Duration::hours(1));
+        let _ = storage.ops().advance_schedule(sched.id, next).await;
+    }
+}
+
+async fn execute_claimed_run(
+    engine: WorkflowEngine,
+    run: RunRow,
+    worker_id: String,
+    lease_secs: i64,
+    shutdown: CancellationToken,
+) {
+    let run_cancel = shutdown.child_token();
+    let hb_cancel = run_cancel.clone();
+    let hb_storage = engine.storage().clone();
+    let hb_run_id = run.id;
+    let hb_gen = run.execution_generation;
+    let interval_secs = (lease_secs / 3).max(2) as u64;
+
+    let hb_handle = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                _ = hb_cancel.cancelled() => break,
+                _ = ticker.tick() => {
+                    match hb_storage.runs().renew_lease(hb_run_id, &worker_id, hb_gen, lease_secs).await {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            tracing::warn!(run_id = %hb_run_id, generation = hb_gen, "租约续期被围栏拒绝，取消本地任务");
+                            hb_cancel.cancel();
+                            break;
+                        }
+                        Err(err) => {
+                            tracing::warn!(run_id = %hb_run_id, error = %err, "租约续期遭遇短暂存储错误");
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    match engine.execute_run(&run, run_cancel.clone()).await {
+        Ok(outcome) => {
+            tracing::info!(
+                run_id = %run.id,
+                status = outcome.status.as_str(),
+                error = ?outcome.error,
+                "Run 调度周期完成"
+            );
+        }
+        Err(err) => {
+            tracing::error!(run_id = %run.id, error = %err, "Run 执行异常终止");
+            let _ = engine
+                .storage()
+                .runs()
+                .finish_or_suspend_lease(
+                    run.id,
+                    &engine.config().worker_id,
+                    run.execution_generation,
+                    flow_protocol::RunStatus::Failed,
+                    &run.variables,
+                    &run.usage_totals,
+                    Some(&err.to_string()),
+                )
+                .await;
+        }
+    }
+
+    run_cancel.cancel();
+    let _ = hb_handle.await;
+}
+
+/// 启动执行面 Worker 守护循环（支持协作停机，便于测试与优雅退出）。
+pub async fn run_worker_with_shutdown(
+    cfg: WorkerConfig,
+    shutdown: CancellationToken,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let storage = PgStorage::connect(&StorageConfig {
+        database_url: cfg.database_url.clone(),
+        artifact_root_dir: cfg.artifact_root_dir.clone(),
+    })
+    .await?;
+    let vault = CredentialVault::from_passphrase_or_hex(&cfg.master_key, 1).ok();
+
+    let engine = WorkflowEngine::new(
+        storage.clone(),
+        EngineConfig {
+            worker_id: cfg.worker_id.clone(),
+            workspace_base: cfg.workspace_base.clone(),
+            vault,
+            max_parallel_nodes: 4,
+            harnesses: Arc::new(HarnessRegistry::with_defaults()),
+            nodes: Arc::new(NodeRegistry::with_defaults()),
+        },
+    );
+
+    let mut wake_rx = PgEventBus::spawn_channel_listener(&cfg.database_url, RUN_QUEUED_CHANNEL)
+        .await
+        .ok();
+
+    let sched_engine = engine.clone();
+    let sched_cancel = shutdown.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            tokio::select! {
+                _ = sched_cancel.cancelled() => break,
+                _ = tick.tick() => {
+                    run_due_schedules(&sched_engine).await;
+                }
+            }
+        }
+    });
+
+    let sem = Arc::new(Semaphore::new(cfg.max_concurrent_runs.max(1)));
+    let lease_secs = cfg.lease_secs.max(15);
+    tracing::info!(
+        worker_id = %cfg.worker_id,
+        max_concurrent_runs = cfg.max_concurrent_runs,
+        "flow-worker 已就绪"
+    );
+
+    while !shutdown.is_cancelled() {
+        let permit = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            p = sem.clone().acquire_owned() => match p {
+                Ok(p) => p,
+                Err(_) => break,
+            }
+        };
+
+        match storage
+            .runs()
+            .claim_next_run(&cfg.worker_id, lease_secs)
+            .await
+        {
+            Ok(Some(run)) => {
+                let eng = engine.clone();
+                let wid = cfg.worker_id.clone();
+                let sd = shutdown.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    execute_claimed_run(eng, run, wid, lease_secs, sd).await;
+                });
+                continue;
+            }
+            Ok(None) => {
+                drop(permit);
+            }
+            Err(err) => {
+                drop(permit);
+                tracing::warn!(error = %err, "认领 Run 失败，稍后重试");
+            }
+        }
+
+        tokio::select! {
+            _ = shutdown.cancelled() => break,
+            _ = tokio::time::sleep(Duration::from_millis(800)) => {}
+            _ = async {
+                if let Some(rx) = &mut wake_rx {
+                    let _ = rx.recv().await;
+                } else {
+                    futures_wait_pending().await;
+                }
+            } => {}
+        }
+    }
+
+    Ok(())
+}
+
+async fn futures_wait_pending() {
+    std::future::pending::<()>().await
+}
+
+/// 启动永驻 Worker 守护循环。
+pub async fn run_worker(cfg: WorkerConfig) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    run_worker_with_shutdown(cfg, CancellationToken::new()).await
+}

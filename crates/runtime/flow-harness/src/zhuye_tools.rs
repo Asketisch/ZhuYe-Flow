@@ -1,0 +1,215 @@
+#![deny(warnings)]
+//! 进程内注入给 `ZhuYe` 引擎的专用工作流工具。
+//!
+//! 包括结构化门禁上报工具 `submit_gate_result` 与只读上下文查询工具 `workflow_get_var`。
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use zhuye_protocol::{ContentBlock, PermissionMode, ToolError, ToolOutput};
+use zhuye_tools::{Tool, ToolContext};
+
+use flow_protocol::{GateDecision, GateFinding, GateResult};
+
+use crate::GateResultSink;
+
+/// 将 `GateResult` 回传给工作流调度器的内置工具。
+pub struct SubmitGateResultTool {
+    sink: Arc<dyn GateResultSink>,
+}
+
+impl SubmitGateResultTool {
+    /// 构造门禁上报工具。
+    pub fn new(sink: Arc<dyn GateResultSink>) -> Self {
+        Self { sink }
+    }
+}
+
+#[async_trait]
+impl Tool for SubmitGateResultTool {
+    fn name(&self) -> &str {
+        "submit_gate_result"
+    }
+
+    fn description(&self) -> &str {
+        "提交当前工作流节点的最终结构化门禁裁决（decision: pass/rework/fail/human）与条件路由标签（route）。"
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "required": ["decision", "reason"],
+            "properties": {
+                "decision": {
+                    "type": "string",
+                    "enum": ["pass", "rework", "fail", "human"]
+                },
+                "reason": { "type": "string" },
+                "action_required": { "type": "string" },
+                "summary": { "type": "string" },
+                "findings": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["title"],
+                        "properties": {
+                            "severity": { "type": "string" },
+                            "title": { "type": "string" },
+                            "evidence": { "type": "string" }
+                        }
+                    }
+                },
+                "route": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                }
+            }
+        })
+    }
+
+    fn required_permission(&self) -> PermissionMode {
+        PermissionMode::Auto
+    }
+
+    async fn execute(&self, _ctx: ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let decision_str = args
+            .get("decision")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| ToolError::InvalidArgs {
+                message: "缺少必填字符串字段 decision".to_string(),
+            })?;
+        let decision = match decision_str {
+            "pass" => GateDecision::Pass,
+            "rework" => GateDecision::Rework,
+            "fail" => GateDecision::Fail,
+            "human" => GateDecision::Human,
+            other => {
+                return Err(ToolError::InvalidArgs {
+                    message: format!("不支持的裁决类型 decision={other}"),
+                });
+            }
+        };
+        let reason = args
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| ToolError::InvalidArgs {
+                message: "缺少必填字符串字段 reason".to_string(),
+            })?
+            .to_string();
+
+        let action_required = args
+            .get("action_required")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string);
+        let summary = args
+            .get("summary")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string);
+        let findings: Vec<GateFinding> = args
+            .get("findings")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e| ToolError::InvalidArgs {
+                message: format!("findings 解析失败: {e}"),
+            })?
+            .unwrap_or_default();
+        let route: Vec<String> = args
+            .get("route")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e| ToolError::InvalidArgs {
+                message: format!("route 解析失败: {e}"),
+            })?
+            .unwrap_or_default();
+
+        let gate = GateResult {
+            decision,
+            reason,
+            action_required,
+            summary,
+            findings,
+            route,
+        };
+        self.sink
+            .submit(gate.clone())
+            .await
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+
+        let serialized = serde_json::to_string(&gate).unwrap_or_else(|_| "{}".to_string());
+        Ok(ToolOutput {
+            content: vec![ContentBlock::text(format!("已记录门禁裁决: {serialized}"))],
+            is_error: false,
+            metadata: json!({ "recorded": true }),
+            elapsed_ms: 0,
+        })
+    }
+}
+
+/// 供 `ZhuYe` Agent 查询当前工作流只读上下文变量的内置工具。
+pub struct WorkflowGetVarTool {
+    vars: BTreeMap<String, Value>,
+}
+
+impl WorkflowGetVarTool {
+    /// 使用只读变量映射构造工具实例。
+    pub fn new(vars: BTreeMap<String, Value>) -> Self {
+        Self { vars }
+    }
+}
+
+#[async_trait]
+impl Tool for WorkflowGetVarTool {
+    fn name(&self) -> &str {
+        "workflow_get_var"
+    }
+
+    fn description(&self) -> &str {
+        "按名称读取当前工作流上下文中已脱敏的变量或上游节点输出；省略 key 时列出所有可用变量名。"
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "key": { "type": "string" }
+            }
+        })
+    }
+
+    fn is_concurrency_safe(&self) -> bool {
+        true
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
+    fn required_permission(&self) -> PermissionMode {
+        PermissionMode::Auto
+    }
+
+    async fn execute(&self, _ctx: ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        if let Some(key) = args.get("key").and_then(|v| v.as_str()) {
+            let val = self.vars.get(key).cloned().unwrap_or(Value::Null);
+            let text = serde_json::to_string_pretty(&val).unwrap_or_else(|_| "null".to_string());
+            return Ok(ToolOutput {
+                content: vec![ContentBlock::text(text)],
+                is_error: false,
+                metadata: json!({ "key": key, "found": self.vars.contains_key(key) }),
+                elapsed_ms: 0,
+            });
+        }
+        let keys: Vec<&String> = self.vars.keys().collect();
+        let text = serde_json::to_string_pretty(&keys).unwrap_or_else(|_| "[]".to_string());
+        Ok(ToolOutput {
+            content: vec![ContentBlock::text(text)],
+            is_error: false,
+            metadata: json!({ "keys_count": keys.len() }),
+            elapsed_ms: 0,
+        })
+    }
+}

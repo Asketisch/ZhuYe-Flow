@@ -1,0 +1,19 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: zhuye_flow
+      POSTGRES_USER: zhuye_flow
+      POSTGRES_PASSWORD: zhuye_flow_dev
+    volumes:
+      - pg_dev_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zhuye_flow -d zhuye_flow"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pg_dev_data:

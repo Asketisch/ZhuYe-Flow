@@ -1,0 +1,7 @@
+# ── ZhuYe-Flow Cargo 配置 ──────────────────────────────────────────────
+# 1. insta snapshot 与 git submodule 嵌套 workspace 的兼容修复：
+#    强制 insta 使用本仓库根作为工作区基准路径，避免子模块测试路径错位。
+# 2. dev profile 已在根 Cargo.toml 关闭 incremental（避免增量目录无限膨胀）。
+
+[env]
+INSTA_WORKSPACE_ROOT = { value = "", relative = true }

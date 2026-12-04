@@ -1,0 +1,54 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: zhuye_flow
+      POSTGRES_USER: zhuye_flow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-zhuye_flow_dev}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zhuye_flow -d zhuye_flow"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    restart: unless-stopped
+    command: ["zhuye-flow", "api", "--bind", "0.0.0.0:8090", "--static-dir", "/app/web"]
+    ports:
+      - "${ZHUYE_FLOW_PORT:-8090}:8090"
+    environment:
+      DATABASE_URL: postgres://zhuye_flow:${POSTGRES_PASSWORD:-zhuye_flow_dev}@postgres:5432/zhuye_flow
+      ZHUYE_FLOW_MASTER_KEY: ${ZHUYE_FLOW_MASTER_KEY:-dev-master-key}
+      ZHUYE_FLOW_JWT_SECRET: ${ZHUYE_FLOW_JWT_SECRET:-dev-jwt-secret}
+      ZHUYE_FLOW_ALLOW_SIGNUP: ${ZHUYE_FLOW_ALLOW_SIGNUP:-true}
+      ZHUYE_FLOW_ARTIFACT_DIR: /data/artifacts
+    volumes:
+      - artifact_data:/data/artifacts
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  worker:
+    build: .
+    restart: unless-stopped
+    command: ["zhuye-flow", "worker", "--concurrency", "${WORKER_CONCURRENCY:-4}"]
+    environment:
+      DATABASE_URL: postgres://zhuye_flow:${POSTGRES_PASSWORD:-zhuye_flow_dev}@postgres:5432/zhuye_flow
+      ZHUYE_FLOW_MASTER_KEY: ${ZHUYE_FLOW_MASTER_KEY:-dev-master-key}
+      ZHUYE_FLOW_ARTIFACT_DIR: /data/artifacts
+      ZHUYE_FLOW_WORKSPACE_ROOT: /data/workspaces
+    volumes:
+      - artifact_data:/data/artifacts
+      - worker_workspaces:/data/workspaces
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pg_data:
+  artifact_data:
+  worker_workspaces:

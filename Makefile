@@ -1,0 +1,80 @@
+# ── ZhuYe-Flow Makefile ────────────────────────────────────────────────────
+.PHONY: check clippy test build fmt pr main release migrate seed dev-db dev-down run-all web-install web-build gc help
+
+## check: 全 workspace 编译检查
+check:
+	cargo check --workspace --all-targets
+
+## clippy: 全 workspace 严格 lint 检查
+clippy:
+	cargo clippy --workspace --all-targets
+
+## fmt: 检查 Rust 代码格式
+fmt:
+	cargo fmt --all -- --check
+
+## test: 运行全部 Rust 测试（离线 mock 模式）
+test:
+	ZHUYE_MODEL=mock cargo test --workspace
+
+## build: 以 release 模式编译 zhuye-flow 与 flow-gate-mcp
+build:
+	cargo build --release -p zhuye-flow -p flow-gate-mcp
+
+## pr: 运行 PR 门禁套件（静态审查 + 单元 + 前端校验）
+pr:
+	python3 tests/runner.py run --suite pr
+
+## main: 运行主干全量集成与安全门禁（需运行 dev-db）
+main:
+	python3 tests/runner.py run --suite main
+
+## release: 运行发布验证套件
+release:
+	python3 tests/runner.py run --suite release
+
+## dev-db: 启动本地开发用 PostgreSQL 17
+dev-db:
+	docker compose -f compose.dev.yaml up -d
+
+## dev-down: 停止本地开发用 PostgreSQL
+dev-down:
+	docker compose -f compose.dev.yaml down
+
+## migrate: 显式执行数据库迁移
+migrate:
+	cargo run -p zhuye-flow -- migrate
+
+## seed: 显式导入内置 Role 与 SOP 蓝图
+seed:
+	cargo run -p zhuye-flow -- seed-blueprints --templates-dir templates
+
+## run-all: 单进程启动控制面与执行面（含 Web 静态资源托管）
+run-all:
+	cargo run -p zhuye-flow -- all --static-dir web/dist
+
+## web-install: 安装 Web 前台依赖
+web-install:
+	pnpm --dir web install
+
+## web-build: 构建 Web 前台静态产物
+web-build:
+	pnpm --dir web build
+
+## gc: 清理 target 下冗余中间缓存
+gc:
+	rm -rf target/*/incremental target/*/*/incremental target/debug/.fingerprint target/debug/examples
+
+## help: 打印常用开发命令
+help:
+	@echo "可用命令:"
+	@echo "  make check       - 全 workspace 类型检查"
+	@echo "  make clippy      - 全 workspace clippy 检查"
+	@echo "  make test        - 运行全量 Rust 测试"
+	@echo "  make pr          - 运行 PR 门禁套件"
+	@echo "  make main        - 运行主干集成与安全门禁"
+	@echo "  make release     - 运行发布门禁套件"
+	@echo "  make dev-db      - 启动开发态 PostgreSQL"
+	@echo "  make migrate     - 执行数据库 Schema 迁移"
+	@echo "  make seed        - 导入内置 Role 与 SOP 蓝图"
+	@echo "  make run-all     - 本地单进程启动 API + Worker"

@@ -1,0 +1,27 @@
+[package]
+name = "flow-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ZhuYe-Flow L5 无状态执行面守护进程：Lease 心跳、调度池与定时任务"
+
+[dependencies]
+flow-protocol = { workspace = true }
+flow-domain   = { workspace = true }
+flow-storage  = { workspace = true }
+flow-harness  = { workspace = true }
+flow-nodes    = { workspace = true }
+flow-engine   = { workspace = true }
+chrono        = { workspace = true }
+serde_json    = { workspace = true }
+tokio         = { workspace = true }
+tokio-util    = { workspace = true }
+tracing       = { workspace = true }
+uuid          = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

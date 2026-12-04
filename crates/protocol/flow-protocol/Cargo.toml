@@ -1,0 +1,17 @@
+[package]
+name = "flow-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ZhuYe-Flow L0 共享契约：工作流 IR、TOML 模型、事件信封与 Gate 决策"
+
+[dependencies]
+zhuye-protocol = { workspace = true }
+serde          = { workspace = true }
+serde_json     = { workspace = true }
+uuid           = { workspace = true }
+chrono         = { workspace = true }
+
+[lints]
+workspace = true

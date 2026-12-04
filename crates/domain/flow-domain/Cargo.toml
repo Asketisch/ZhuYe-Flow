@@ -1,0 +1,24 @@
+[package]
+name = "flow-domain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ZhuYe-Flow L1 领域内核：图校验、extends 继承、TOML 编解码、模板渲染、RBAC、凭据保护与预检"
+
+[dependencies]
+flow-protocol  = { workspace = true }
+zhuye-sanitize = { workspace = true }
+aes-gcm        = { workspace = true }
+hkdf           = { workspace = true }
+sha2           = { workspace = true }
+typenum        = { workspace = true }
+minijinja      = { workspace = true }
+serde          = { workspace = true }
+serde_json     = { workspace = true }
+toml           = { workspace = true }
+thiserror      = { workspace = true }
+uuid           = { workspace = true }
+
+[lints]
+workspace = true

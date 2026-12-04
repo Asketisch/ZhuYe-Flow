@@ -1,0 +1,67 @@
+schema_version = "v1"
+key = "generic-bugfix"
+name = "通用缺陷定位与回归修复 SOP"
+description = "复现与根因分析 -> 修复与回归测试 -> 独立审校与 QA 验证 -> 发布确认。"
+
+[metadata]
+metric_category = "bugfix"
+sop_lane = "qa"
+tags = ["builtin", "bugfix", "qa"]
+
+[defaults]
+issue_summary = "线上缺陷排查"
+verify_cmd = "echo 'regression ok'"
+
+[[nodes]]
+id = "triage"
+title = "缺陷复现与根因定位"
+kind = "agent"
+role_ref = "architect-planner"
+node_prompt = "针对问题「{{ issue_summary }}」定位根因并给出最小影响面修复方案，附上可复现证据。"
+
+[nodes.policy]
+max_reworks = 3
+
+[[nodes]]
+id = "fix_and_test"
+title = "缺陷修复与回归测试"
+kind = "agent"
+role_ref = "backend-implementer"
+node_prompt = "根据上游根因定位修复「{{ issue_summary }}」，并补充防回归单元测试。"
+
+[[nodes.verification]]
+name = "bugfix_regression_gate"
+commands = ["{{ verify_cmd }}"]
+required = true
+
+[nodes.self_loop]
+enabled = true
+max_iterations = 3
+on_exhausted = "human"
+
+[nodes.policy]
+max_reworks = 3
+
+[[nodes]]
+id = "qa_verify"
+title = "QA 独立回归验证"
+kind = "agent"
+role_ref = "qa-verifier"
+node_prompt = "独立验证缺陷「{{ issue_summary }}」已彻底修复且未引入旁路回归。"
+
+[nodes.policy]
+reject_to = "fix_and_test"
+max_reworks = 3
+
+[[nodes]]
+id = "fix_approval"
+title = "修复上线确认"
+kind = "approval"
+prompt = "缺陷修复及 QA 回归均已完成，请确认是否合并发布。"
+reject_to = "fix_and_test"
+
+[[finally_nodes]]
+id = "bugfix_wrap"
+title = "输出修复总结"
+kind = "task"
+executor = "transform"

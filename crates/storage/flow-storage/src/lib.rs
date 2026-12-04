@@ -1,0 +1,252 @@
+//! `flow-storage` —— `ZhuYe-Flow` 持久层与事件总线实现（L2）。
+//!
+//! 基于 `tokio-postgres` + `deadpool-postgres` 按业务领域拆分仓储，确保控制面
+//! （`flow-api`）与执行面（`flow-worker`）共享同一份数据真源，严禁反向 HTTP 回调。
+
+#![deny(warnings)]
+
+pub mod blob_store;
+pub mod event_bus;
+pub mod repos;
+
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use async_trait::async_trait;
+use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
+use flow_protocol::FlowEvent;
+use thiserror::Error;
+use tokio_postgres::NoTls;
+use uuid::Uuid;
+
+pub use blob_store::LocalFsBlobStore;
+pub use event_bus::{PgEventBus, RUN_QUEUED_CHANNEL};
+pub use repos::{
+    AgentRoleRow, ApiTokenRow, ApprovalRow, ApprovalsRepo, ArtifactRow, ArtifactsRepo, AuditLogRow,
+    CatalogRepo, CredentialSecretRow, CredentialSummaryRow, CredentialsRepo, McpServerRow,
+    NodeRunRow, OpsRepo, ProjectMemberRow, ProjectRow, ProjectsRepo, RunEventRow, RunRow, RunsRepo,
+    ScheduleRow, SkillRow, UserRow, UsersRepo, WebhookRow, WorkflowRevisionRow, WorkflowRow,
+    WorkflowsRepo,
+};
+
+const MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "001_init_auth_and_projects",
+        include_str!("../../../../migrations/001_init_auth_and_projects.sql"),
+    ),
+    (
+        "002_init_credentials_and_catalog",
+        include_str!("../../../../migrations/002_init_credentials_and_catalog.sql"),
+    ),
+    (
+        "003_init_workflows_and_revisions",
+        include_str!("../../../../migrations/003_init_workflows_and_revisions.sql"),
+    ),
+    (
+        "004_init_runs_events_artifacts",
+        include_str!("../../../../migrations/004_init_runs_events_artifacts.sql"),
+    ),
+    (
+        "005_init_approvals_schedules_audit",
+        include_str!("../../../../migrations/005_init_approvals_schedules_audit.sql"),
+    ),
+];
+
+/// 存储层统一错误类型。
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("资源不存在: {0}")]
+    NotFound(String),
+    #[error("并发或唯一性冲突: {0}")]
+    Conflict(String),
+    #[error("非法输入: {0}")]
+    InvalidInput(String),
+    #[error("底层存储错误: {0}")]
+    Backend(String),
+}
+
+/// 数据库连接与产物目录配置。
+#[derive(Debug, Clone)]
+pub struct StorageConfig {
+    /// PostgreSQL 连接串。
+    pub database_url: String,
+    /// 产物本地共享卷根目录。
+    pub artifact_root_dir: PathBuf,
+}
+
+/// 跨进程实时事件总线抽象。
+#[async_trait]
+pub trait EventBus: Send + Sync {
+    /// 发布单条标准化工作流事件。
+    async fn publish(&self, event: &FlowEvent) -> Result<(), StorageError>;
+}
+
+/// 产物二进制存取抽象（首期默认共享文件系统，预留对象存储扩展）。
+#[async_trait]
+pub trait ArtifactBlobStore: Send + Sync {
+    /// 写入产物文件并返回 `(存储 URI, SHA-256 摘要)`。
+    async fn put_bytes(
+        &self,
+        run_id: Uuid,
+        relative_path: &str,
+        bytes: &[u8],
+    ) -> Result<(String, String), StorageError>;
+}
+
+/// PostgreSQL 存储门面：封装连接池与各领域 Repo 访问入口。
+#[derive(Clone)]
+pub struct PgStorage {
+    pool: Pool,
+    database_url: String,
+    blob_store: LocalFsBlobStore,
+}
+
+impl std::fmt::Debug for PgStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgStorage")
+            .field("database_url", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PgStorage {
+    /// 连接 PostgreSQL 连接池并执行一次探活。
+    pub async fn connect(cfg: &StorageConfig) -> Result<Self, StorageError> {
+        let pg_cfg = tokio_postgres::Config::from_str(&cfg.database_url)
+            .map_err(|e| StorageError::InvalidInput(format!("数据库 URL 非法: {e}")))?;
+        let mgr_cfg = ManagerConfig {
+            recycling_method: RecyclingMethod::Fast,
+        };
+        let mgr = Manager::from_config(pg_cfg, NoTls, mgr_cfg);
+        let pool = Pool::builder(mgr)
+            .max_size(24)
+            .build()
+            .map_err(|e| StorageError::Backend(format!("构建连接池失败: {e}")))?;
+
+        let client = pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(format!("连接 PostgreSQL 失败: {e}")))?;
+        client
+            .simple_query("SELECT 1")
+            .await
+            .map_err(|e| StorageError::Backend(format!("数据库探活失败: {e}")))?;
+
+        Ok(Self {
+            pool,
+            database_url: cfg.database_url.clone(),
+            blob_store: LocalFsBlobStore::new(&cfg.artifact_root_dir),
+        })
+    }
+
+    /// 执行显式 SQL 迁移脚本（使用咨询锁保证多实例安全，不做隐式生产 seed）。
+    pub async fn migrate(&self) -> Result<(), StorageError> {
+        let mut client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+
+        client
+            .batch_execute(
+                "SELECT pg_advisory_lock(78901234);
+                 CREATE TABLE IF NOT EXISTS _schema_migrations (
+                     version TEXT PRIMARY KEY,
+                     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                 );",
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+
+        let res: Result<(), StorageError> = async {
+            for (version, sql) in MIGRATIONS {
+                let exists = client
+                    .query_opt(
+                        "SELECT 1 FROM _schema_migrations WHERE version = $1",
+                        &[version],
+                    )
+                    .await
+                    .map_err(|e| StorageError::Backend(e.to_string()))?
+                    .is_some();
+                if exists {
+                    continue;
+                }
+                let tx = client
+                    .transaction()
+                    .await
+                    .map_err(|e| StorageError::Backend(e.to_string()))?;
+                tx.batch_execute(sql)
+                    .await
+                    .map_err(|e| StorageError::Backend(format!("迁移 {version} 失败: {e}")))?;
+                tx.execute(
+                    "INSERT INTO _schema_migrations (version) VALUES ($1)",
+                    &[version],
+                )
+                .await
+                .map_err(|e| StorageError::Backend(e.to_string()))?;
+                tx.commit()
+                    .await
+                    .map_err(|e| StorageError::Backend(e.to_string()))?;
+            }
+            Ok(())
+        }
+        .await;
+
+        let _ = client
+            .batch_execute("SELECT pg_advisory_unlock(78901234);")
+            .await;
+        res
+    }
+
+    pub fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
+    pub fn database_url(&self) -> &str {
+        &self.database_url
+    }
+
+    pub fn blob_store(&self) -> &LocalFsBlobStore {
+        &self.blob_store
+    }
+
+    pub fn event_bus(&self) -> PgEventBus {
+        PgEventBus::new(self.pool.clone(), self.database_url.clone())
+    }
+
+    pub fn users(&self) -> UsersRepo {
+        UsersRepo::new(self.pool.clone())
+    }
+
+    pub fn projects(&self) -> ProjectsRepo {
+        ProjectsRepo::new(self.pool.clone())
+    }
+
+    pub fn credentials(&self) -> CredentialsRepo {
+        CredentialsRepo::new(self.pool.clone())
+    }
+
+    pub fn catalog(&self) -> CatalogRepo {
+        CatalogRepo::new(self.pool.clone())
+    }
+
+    pub fn workflows(&self) -> WorkflowsRepo {
+        WorkflowsRepo::new(self.pool.clone())
+    }
+
+    pub fn runs(&self) -> RunsRepo {
+        RunsRepo::new(self.pool.clone())
+    }
+
+    pub fn approvals(&self) -> ApprovalsRepo {
+        ApprovalsRepo::new(self.pool.clone())
+    }
+
+    pub fn artifacts(&self) -> ArtifactsRepo {
+        ArtifactsRepo::new(self.pool.clone())
+    }
+
+    pub fn ops(&self) -> OpsRepo {
+        OpsRepo::new(self.pool.clone())
+    }
+}

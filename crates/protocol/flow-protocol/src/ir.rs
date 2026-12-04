@@ -1,0 +1,298 @@
+//! 统一工作流中间表示（IR）类型定义。
+//!
+//! 支持 Web 画布与 TOML 配置无损双向映射，并包含 `extends` 继承元数据与
+//! `finally_nodes` 收尾队列声明。
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+fn default_schema_version() -> String {
+    "v1".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// 工作流统计归类与业务泳道元数据。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowMetadata {
+    /// 指标分类（例如 feature / bugfix / ops）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metric_category: Option<String>,
+    /// 角色泳道标识（例如 product / frontend / backend / qa）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sop_lane: Option<String>,
+    /// 自定义检索标签。
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// 工作流启动前预检依赖声明。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowRequirement {
+    /// 稳定依赖标识（例如 `git_token` / `llm_api_key`）。
+    pub key: String,
+    /// 关联节点标识（为空表示工作流全局依赖）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    /// 展示标签。
+    pub label: String,
+    /// 缺失时的引导提示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+/// 运行隔离与沙箱策略声明。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxSpec {
+    /// 隔离驱动标识（默认 `os_sandbox`；预留 `cow` / `docker` / `remote`）。
+    #[serde(default)]
+    pub driver: String,
+    /// 网络出口允许域名白名单（空表示沿用默认策略）。
+    #[serde(default)]
+    pub allowed_domains: Vec<String>,
+    /// 是否启用只读保护或写时复制隔离。
+    #[serde(default)]
+    pub isolated_workspace: bool,
+}
+
+/// 节点声明的产物输出契约（路径相对节点工作区根目录）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactContract {
+    /// 产物逻辑名称。
+    pub name: String,
+    /// 相对于工作区根目录的文件路径。
+    pub path: String,
+    /// MIME 类型（默认 `text/markdown`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+    /// 是否为节点成功必须产出的交付物。
+    #[serde(default)]
+    pub required: bool,
+}
+
+/// 节点执行后继的声明式条件。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EdgeCondition {
+    /// 无条件执行。
+    Always,
+    /// 上游节点成功时执行（默认）。
+    #[default]
+    OnSuccess,
+    /// 上游节点失败时触发补偿分支。
+    OnFailure,
+    /// 匹配节点提交的路由标签。
+    RouteLabel { values: Vec<String> },
+    /// 校验指定 JSON 产物内指针字段的标量值。
+    ArtifactPointer {
+        artifact: String,
+        pointer: String,
+        equals: serde_json::Value,
+    },
+    /// 同源其他条件边均未命中时的兜底边。
+    Default,
+}
+
+/// DAG 有向边定义。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EdgeSpec {
+    /// 边唯一标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// 源节点标识。
+    pub source: String,
+    /// 目标节点标识。
+    pub target: String,
+    /// 触发条件。
+    #[serde(default)]
+    pub condition: EdgeCondition,
+}
+
+/// 多分支汇聚策略。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinRule {
+    /// 所有上游前驱均须成功，任一被跳过或失败则跳过本节点。
+    #[default]
+    AllSuccess,
+    /// 至少一个上游成功且其余未失败即可推进（条件分支汇合常用）。
+    NoneFailedMinOneSuccess,
+    /// 任意一个上游成功即触发。
+    AnySuccess,
+}
+
+/// 确定性验证门禁（可在 Agent 节点之后自动执行命令校验）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerificationGate {
+    /// 门禁名称。
+    pub name: String,
+    /// 执行命令列表。
+    #[serde(default)]
+    pub commands: Vec<String>,
+    /// 是否强校验通过。
+    #[serde(default = "default_true")]
+    pub required: bool,
+}
+
+/// 单节点内部自纠错循环策略。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSelfLoopPolicy {
+    /// 是否启用内部自纠错。
+    #[serde(default)]
+    pub enabled: bool,
+    /// 单次节点执行内最大迭代次数上限。
+    pub max_iterations: u32,
+    /// 耗尽迭代后动作：`fail` 或 `human`。
+    #[serde(default)]
+    pub on_exhausted: String,
+}
+
+/// 节点失败与返工策略。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeExecutionPolicy {
+    /// 单次执行超时秒数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+    /// 自动重试次数（不含首次）。
+    #[serde(default)]
+    pub max_retries: u32,
+    /// 最大允许返工次数（防止返工环无限执行）。
+    #[serde(default)]
+    pub max_reworks: u32,
+    /// 整次 Run 中节点最大执行次数限制。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runs: Option<u32>,
+    /// 失败/驳回时打回的上游目标节点标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reject_to: Option<String>,
+}
+
+/// 画布节点位置元数据。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct NodeUiMeta {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// 节点种类枚举：区分确定性 Task、AI Agent 与协作控制节点。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NodeKind {
+    /// 确定性任务节点（Shell / HTTP / Git / Artifact / Transform）。
+    Task { executor: String },
+    /// AI Agent 协作节点（支持关联复用 Role 或内联覆写 Harness/Model）。
+    Agent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role_ref: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        harness: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node_prompt: Option<String>,
+        #[serde(default)]
+        verification: Vec<VerificationGate>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        self_loop: Option<AgentSelfLoopPolicy>,
+    },
+    /// 人工审批关口。
+    Approval {
+        prompt: String,
+        #[serde(default)]
+        assignee_roles: Vec<String>,
+        #[serde(default)]
+        assignee_users: Vec<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reject_to: Option<String>,
+    },
+    /// 子工作流调用节点。
+    SubFlow {
+        workflow_ref: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version_pin: Option<i32>,
+        #[serde(default)]
+        input_mapping: BTreeMap<String, String>,
+    },
+    /// 条件分支显式汇合节点。
+    Join,
+}
+
+/// 工作流节点完整定义。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeSpec {
+    /// 节点实例唯一标识（用于边引用、继承锚点与执行次数统计）。
+    pub id: String,
+    /// 展示名称。
+    pub title: String,
+    /// 节点类型与专有配置。
+    #[serde(flatten)]
+    pub kind: NodeKind,
+    /// 是否启用该节点。
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 节点局部配置（渲染后仅本节点可见，不污染全局上下文）。
+    #[serde(default)]
+    pub config: BTreeMap<String, serde_json::Value>,
+    /// 显式变量提升（渲染后覆盖写入全局共享变量）。
+    #[serde(default)]
+    pub inject_variables: BTreeMap<String, serde_json::Value>,
+    /// 条件跳过表达式（渲染为真值时跳过本节点）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_condition: Option<String>,
+    /// 产物输出契约列表。
+    #[serde(default)]
+    pub artifact_outputs: Vec<ArtifactContract>,
+    /// 上游分支汇合规则。
+    #[serde(default)]
+    pub join_rule: JoinRule,
+    /// 超时、重试与返工策略。
+    #[serde(default)]
+    pub policy: NodeExecutionPolicy,
+    /// 可选画布坐标元数据。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui: Option<NodeUiMeta>,
+}
+
+/// 统一工作流中间表示（IR）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowIr {
+    /// 契约版本（当前为 `v1`）。
+    #[serde(default = "default_schema_version")]
+    pub schema_version: String,
+    /// 工作流唯一键。
+    pub key: String,
+    /// 工作流展示名称。
+    pub name: String,
+    /// 工作流说明。
+    #[serde(default)]
+    pub description: String,
+    /// 可选：父蓝图或父工作流键名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extends: Option<String>,
+    /// 统计与分类元数据。
+    #[serde(default)]
+    pub metadata: WorkflowMetadata,
+    /// 启动前依赖预检项。
+    #[serde(default)]
+    pub requirements: Vec<WorkflowRequirement>,
+    /// 默认共享变量。
+    #[serde(default)]
+    pub defaults: BTreeMap<String, serde_json::Value>,
+    /// 沙箱隔离策略。
+    #[serde(default)]
+    pub sandbox: SandboxSpec,
+    /// 主流程节点列表。
+    pub nodes: Vec<NodeSpec>,
+    /// 有向边集合；缺省时按 `nodes` 顺序自动推演顺序链路。
+    #[serde(default)]
+    pub edges: Vec<EdgeSpec>,
+    /// 收尾节点队列（无论主流程成功、失败或取消均必然执行）。
+    #[serde(default)]
+    pub finally_nodes: Vec<NodeSpec>,
+}

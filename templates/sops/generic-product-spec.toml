@@ -1,0 +1,54 @@
+schema_version = "v1"
+key = "generic-product-spec"
+name = "通用产品需求分析与设计 SOP"
+description = "需求调研 -> 架构设计 -> 人工评审确认（支持返工） -> 规格产物归档。"
+
+[metadata]
+metric_category = "spec"
+sop_lane = "product"
+tags = ["builtin", "spec", "product"]
+
+[defaults]
+feature_goal = "新能力研发"
+
+[[nodes]]
+id = "analyze_spec"
+title = "需求拆解与验收定义"
+kind = "agent"
+role_ref = "product-analyst"
+node_prompt = "请针对目标「{{ feature_goal }}」梳理完整的需求说明、边界条件和验收准则。"
+
+[nodes.policy]
+max_reworks = 3
+
+[[nodes]]
+id = "design_plan"
+title = "技术方案与模块设计"
+kind = "agent"
+role_ref = "architect-planner"
+node_prompt = "基于上游需求分析结果，制定架构设计、模块边界拆分与验证计划。"
+
+[nodes.policy]
+max_reworks = 3
+
+[[nodes]]
+id = "spec_approval"
+title = "产品与技术方案评审确认"
+kind = "approval"
+prompt = "请审阅需求规格与技术实施方案，确认无误后进入归档，否则可填写意见打回修改。"
+reject_to = "analyze_spec"
+
+[[nodes]]
+id = "publish_spec_summary"
+title = "汇总归档规格结论"
+kind = "task"
+executor = "transform"
+
+[nodes.config.outputs]
+spec_ready = "true"
+
+[[finally_nodes]]
+id = "spec_wrap"
+title = "记录 SOP 执行状态"
+kind = "task"
+executor = "transform"

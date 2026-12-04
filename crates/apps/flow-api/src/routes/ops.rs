@@ -1,0 +1,231 @@
+#![deny(warnings)]
+//! Webhook 触发器、定时任务调度管理、审计日志与 OpenAPI 元信息接口。
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
+use chrono::{Duration, Utc};
+use flow_domain::{PlatformRole, RbacAction};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::auth::{AuthUser, require_project_permission, sha256_hex};
+use crate::error::ApiError;
+use crate::routes::runs::build_frozen_snapshot;
+
+#[derive(Deserialize)]
+pub struct CreateWebhookReq {
+    pub workflow_id: Uuid,
+    pub name: String,
+    #[serde(default)]
+    pub default_inputs: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+pub struct CreateScheduleReq {
+    pub workflow_id: Uuid,
+    pub name: String,
+    pub cron_expr: String,
+    #[serde(default)]
+    pub default_inputs: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+pub struct AuditQuery {
+    pub project_id: Option<Uuid>,
+    pub limit: Option<i64>,
+}
+
+pub async fn list_webhooks(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(project_id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_project_permission(&state, &auth, project_id, RbacAction::ReadProject).await?;
+    let items = state.storage.ops().list_webhooks(project_id).await?;
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+pub async fn create_webhook(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(project_id): Path<Uuid>,
+    Json(req): Json<CreateWebhookReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_project_permission(
+        &state,
+        &auth,
+        project_id,
+        RbacAction::EditWorkflowAndCatalog,
+    )
+    .await?;
+    let secret = format!("zf_whsec_{}", Uuid::new_v4().simple());
+    let hash = sha256_hex(secret.as_bytes());
+    let row = state
+        .storage
+        .ops()
+        .create_webhook(
+            project_id,
+            req.workflow_id,
+            req.name.trim(),
+            &hash,
+            if req.default_inputs.is_object() {
+                req.default_inputs
+            } else {
+                serde_json::json!({})
+            },
+        )
+        .await?;
+    Ok(Json(serde_json::json!({
+        "webhook": row,
+        "secret": secret,
+    })))
+}
+
+pub async fn trigger_webhook(
+    State(state): State<AppState>,
+    Path(webhook_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let wh = state
+        .storage
+        .ops()
+        .get_webhook(webhook_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Webhook 不存在".to_string()))?;
+    if !wh.enabled {
+        return Err(ApiError::Forbidden("Webhook 已禁用".to_string()));
+    }
+    let provided = headers
+        .get("x-zhuye-flow-secret")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if sha256_hex(provided.as_bytes()) != wh.secret_hash {
+        return Err(ApiError::Unauthorized("Webhook 密钥校验失败".to_string()));
+    }
+
+    let wf = state
+        .storage
+        .workflows()
+        .get_by_id(wh.workflow_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("关联工作流不存在".to_string()))?;
+    let snapshot = build_frozen_snapshot(&state, &wf).await?;
+    let snap_json = serde_json::to_value(&snapshot)
+        .map_err(|e| ApiError::Internal(format!("快照序列化失败: {e}")))?;
+
+    let mut merged_inputs = wh.default_inputs.as_object().cloned().unwrap_or_default();
+    if let Some(obj) = payload.as_object() {
+        for (k, v) in obj {
+            merged_inputs.insert(k.clone(), v.clone());
+        }
+    }
+    let rev = wf.published_revision.unwrap_or(wf.current_revision);
+    let run = state
+        .storage
+        .runs()
+        .create_run(
+            Some(wh.project_id),
+            wf.id,
+            rev,
+            None,
+            None,
+            snap_json,
+            serde_json::Value::Object(merged_inputs),
+            serde_json::json!({}),
+        )
+        .await?;
+    let _ = state.storage.event_bus().notify_run_queued().await;
+    Ok(Json(
+        serde_json::json!({ "run_id": run.id, "status": run.status }),
+    ))
+}
+
+pub async fn list_schedules(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(project_id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_project_permission(&state, &auth, project_id, RbacAction::ReadProject).await?;
+    let items = state.storage.ops().list_schedules(project_id).await?;
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+pub async fn create_schedule(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(project_id): Path<Uuid>,
+    Json(req): Json<CreateScheduleReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_project_permission(
+        &state,
+        &auth,
+        project_id,
+        RbacAction::EditWorkflowAndCatalog,
+    )
+    .await?;
+    if req.cron_expr.split_whitespace().count() != 5 {
+        return Err(ApiError::BadRequest(
+            "Cron 表达式必须包含 5 个字段（分 时 日 月 周）".to_string(),
+        ));
+    }
+    let row = state
+        .storage
+        .ops()
+        .create_schedule(
+            project_id,
+            req.workflow_id,
+            req.name.trim(),
+            req.cron_expr.trim(),
+            if req.default_inputs.is_object() {
+                req.default_inputs
+            } else {
+                serde_json::json!({})
+            },
+            Utc::now() + Duration::minutes(1),
+        )
+        .await?;
+    Ok(Json(serde_json::json!(row)))
+}
+
+pub async fn list_audit_logs(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<AuditQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if let Some(pid) = q.project_id {
+        require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
+    } else if auth.platform_role != PlatformRole::PlatformAdmin {
+        return Err(ApiError::Forbidden(
+            "仅管理员可查看全局审计日志".to_string(),
+        ));
+    }
+    let items = state
+        .storage
+        .ops()
+        .list_audit_logs(q.project_id, q.limit.unwrap_or(100))
+        .await?;
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+pub async fn openapi_spec() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "openapi": "3.0.3",
+        "info": { "title": "ZhuYe-Flow Control Plane API", "version": "0.1.0" },
+        "paths": {
+            "/healthz": {},
+            "/api/v1/auth/register": {},
+            "/api/v1/auth/login": {},
+            "/api/v1/auth/refresh": {},
+            "/api/v1/projects": {},
+            "/api/v1/credentials": {},
+            "/api/v1/workflows": {},
+            "/api/v1/workflows/{id}/runs": {},
+            "/api/v1/runs/{id}/events": {},
+            "/api/v1/approvals": {},
+            "/api/v1/approvals/{id}/decide": {}
+        }
+    }))
+}

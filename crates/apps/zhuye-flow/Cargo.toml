@@ -1,0 +1,34 @@
+[package]
+name = "zhuye-flow"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ZhuYe-Flow 统一入口二进制（api / worker / all / migrate / seed-blueprints / validate / exec）"
+
+[dependencies]
+flow-protocol      = { workspace = true }
+flow-domain        = { workspace = true }
+flow-storage       = { workspace = true }
+flow-harness       = { workspace = true }
+flow-nodes         = { workspace = true }
+flow-engine        = { workspace = true }
+flow-api           = { workspace = true }
+flow-worker        = { workspace = true }
+clap               = { workspace = true }
+chrono             = { workspace = true }
+serde_json         = { workspace = true }
+toml               = { workspace = true }
+tokio              = { workspace = true }
+tokio-util         = { workspace = true }
+tracing            = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid               = { workspace = true }
+
+[dev-dependencies]
+axum     = { workspace = true }
+tempfile = { workspace = true }
+reqwest  = { workspace = true }
+
+[lints]
+workspace = true

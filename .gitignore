@@ -1,0 +1,37 @@
+# ─── ZhuYe-Flow ─── 烛夜通用 Task 与 Agent 协作工作流平台 ───
+
+# Rust 构建产物
+**/target/
+Cargo.lock.bak
+
+# 前端 Node / Vite
+**/node_modules/
+**/dist/
+web/.vite/
+
+# 环境与敏感配置
+.env
+.env.*
+!.env.example
+*.local.toml
+
+# 操作系统与临时产物
+.DS_Store
+Thumbs.db
+**/__pycache__/
+.pytest_cache/
+.test-results/
+.test-results-*/
+.test-runner/
+
+# 本地工作区与沙箱运行态数据
+**/.zhuye/
+data/
+artifacts/
+workspaces/
+
+# 本地辅助产物
+.agents/
+.claude/
+.zcode/
+skills-lock.json

@@ -1,0 +1,31 @@
+[package]
+name = "flow-nodes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ZhuYe-Flow L3 节点执行器抽象与内置 Task/Agent/Control 节点注册表"
+
+[dependencies]
+flow-protocol  = { workspace = true }
+flow-domain    = { workspace = true }
+flow-harness   = { workspace = true }
+zhuye-sandbox  = { workspace = true }
+zhuye-sanitize = { workspace = true }
+async-trait    = { workspace = true }
+chrono         = { workspace = true }
+reqwest        = { workspace = true }
+serde          = { workspace = true }
+serde_json     = { workspace = true }
+sha2           = { workspace = true }
+thiserror      = { workspace = true }
+tokio          = { workspace = true }
+tokio-util     = { workspace = true }
+uuid           = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+wiremock = { workspace = true }
+
+[lints]
+workspace = true

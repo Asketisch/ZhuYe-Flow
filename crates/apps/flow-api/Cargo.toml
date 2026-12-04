@@ -1,0 +1,32 @@
+[package]
+name = "flow-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ZhuYe-Flow L5 控制面服务：Axum REST API、RBAC 鉴权与 SSE 实时事件流"
+
+[dependencies]
+flow-protocol = { workspace = true }
+flow-domain   = { workspace = true }
+flow-storage  = { workspace = true }
+argon2        = { workspace = true }
+axum          = { workspace = true }
+chrono        = { workspace = true }
+jsonwebtoken  = { workspace = true }
+serde         = { workspace = true }
+serde_json    = { workspace = true }
+sha2          = { workspace = true }
+thiserror     = { workspace = true }
+tokio         = { workspace = true }
+tokio-stream  = { workspace = true }
+tower-http    = { workspace = true }
+tracing       = { workspace = true }
+uuid          = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+reqwest  = { workspace = true }
+
+[lints]
+workspace = true

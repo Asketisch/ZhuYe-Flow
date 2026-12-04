@@ -1,0 +1,57 @@
+schema_version = "v1"
+key = "generic-backend-delivery"
+name = "通用后端功能交付 SOP"
+description = "编码实现（含确定性编译与单测自纠错门禁） -> 独立只读交叉审校 -> 人工发布确认。"
+
+[metadata]
+metric_category = "feature"
+sop_lane = "backend"
+tags = ["builtin", "backend", "delivery"]
+
+[defaults]
+task_title = "后端特性实现"
+verify_cmd = "echo 'verify ok'"
+
+[[nodes]]
+id = "implement"
+title = "后端编码与自测"
+kind = "agent"
+role_ref = "backend-implementer"
+node_prompt = "完成研发任务「{{ task_title }}」，确保编译与全部单元测试通过。"
+
+[[nodes.verification]]
+name = "backend_verify_gate"
+commands = ["{{ verify_cmd }}"]
+required = true
+
+[nodes.self_loop]
+enabled = true
+max_iterations = 3
+on_exhausted = "human"
+
+[nodes.policy]
+max_reworks = 3
+
+[[nodes]]
+id = "cross_review"
+title = "独立只读交叉审校"
+kind = "agent"
+role_ref = "independent-reviewer"
+node_prompt = "以独立只读视角核查任务「{{ task_title }}」的实现质量、测试充分性与安全红线。"
+
+[nodes.policy]
+reject_to = "implement"
+max_reworks = 3
+
+[[nodes]]
+id = "release_approval"
+title = "发布前人工确认"
+kind = "approval"
+prompt = "实现与独立审校均已就绪，是否批准进入最终收尾与合并？"
+reject_to = "implement"
+
+[[finally_nodes]]
+id = "delivery_summary"
+title = "记录交付汇总"
+kind = "task"
+executor = "transform"

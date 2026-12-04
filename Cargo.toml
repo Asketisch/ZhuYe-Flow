@@ -1,0 +1,194 @@
+[workspace]
+resolver = "2"
+# 注：Cargo 不支持嵌套 workspace，zhuye-agent/ 通过 path 依赖被消费，
+# 绝不列入 members，也不把 web/ 或自身测试辅助目录并入构建面。
+members = [
+    # ── L0 protocol ── 全链路共享契约
+    "crates/protocol/flow-protocol",
+
+    # ── L1 domain ── 纯业务逻辑与规则校验（无 DB / 无 HTTP）
+    "crates/domain/flow-domain",
+
+    # ── L2 storage ── PostgreSQL 领域 Repos / Lease / 事件总线 / 产物存储
+    "crates/storage/flow-storage",
+
+    # ── L3-L4 runtime ── Agent Harness / 节点体系 / 持久化 DAG 调度引擎
+    "crates/runtime/flow-harness",
+    "crates/runtime/flow-nodes",
+    "crates/runtime/flow-engine",
+
+    # ── L5 apps ── 控制面 API / 执行面 Worker / 统一 CLI 入口 / MCP Gate
+    "crates/apps/flow-api",
+    "crates/apps/flow-worker",
+    "crates/apps/zhuye-flow",
+    "crates/apps/flow-gate-mcp",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+repository = "https://github.com/Asketisch/ZhuYe-Flow"
+
+# ── workspace 统一 lint 策略 ─────────────────────────────────────────────
+# 镜像 zhuye-agent 的 clippy 基线（由于 zhuye-agent/ 内的 crate 也通过
+# `[lints] workspace = true` 解析到本根清单，此处保持同构）。
+# 本仓库自有 crate 通过各自源码顶部的 `#![deny(warnings)]` 严格零告警。
+[workspace.lints.clippy]
+all = "deny"
+redundant_clone  = "deny"
+needless_collect = "deny"
+map_unwrap_or    = "deny"
+# 镜像 zhuye-agent M1 宽松清单（priority 必须高于 all）
+derivable_impls    = { level = "allow", priority = 10 }
+needless_lifetimes = { level = "allow", priority = 10 }
+collapsible_if     = { level = "allow", priority = 10 }
+io_other_error     = { level = "allow", priority = 10 }
+collapsible_match  = { level = "allow", priority = 10 }
+needless_borrow    = { level = "allow", priority = 10 }
+redundant_closure  = { level = "allow", priority = 10 }
+or_fun_call        = { level = "allow", priority = 10 }
+option_if_let_else = { level = "allow", priority = 10 }
+nonminimal_bool    = { level = "allow", priority = 10 }
+manual_div_ceil    = { level = "allow", priority = 10 }
+
+[workspace.dependencies]
+# ── ZhuYe-Flow 自有分层 crate ────────────────────────────────────────────
+flow-protocol = { path = "crates/protocol/flow-protocol" }
+flow-domain   = { path = "crates/domain/flow-domain" }
+flow-storage  = { path = "crates/storage/flow-storage" }
+flow-harness  = { path = "crates/runtime/flow-harness" }
+flow-nodes    = { path = "crates/runtime/flow-nodes" }
+flow-engine   = { path = "crates/runtime/flow-engine" }
+flow-api      = { path = "crates/apps/flow-api" }
+flow-worker   = { path = "crates/apps/flow-worker" }
+
+# ── 核心引擎镜像（zhuye-agent submodule，只读消费）────────────────────────
+zhuye-protocol      = { path = "zhuye-agent/crates/protocol/zhuye-protocol" }
+zhuye-llm           = { path = "zhuye-agent/crates/abilities/zhuye-llm" }
+zhuye-tools         = { path = "zhuye-agent/crates/abilities/zhuye-tools" }
+zhuye-bm25          = { path = "zhuye-agent/crates/abilities/zhuye-bm25" }
+zhuye-eval          = { path = "zhuye-agent/crates/abilities/zhuye-eval" }
+zhuye-hooks         = { path = "zhuye-agent/crates/abilities/zhuye-hooks" }
+zhuye-skills        = { path = "zhuye-agent/crates/abilities/zhuye-skills" }
+zhuye-memory        = { path = "zhuye-agent/crates/abilities/zhuye-memory" }
+zhuye-agent-def     = { path = "zhuye-agent/crates/abilities/zhuye-agent-def" }
+zhuye-prompt        = { path = "zhuye-agent/crates/abilities/zhuye-prompt" }
+zhuye-compact       = { path = "zhuye-agent/crates/abilities/zhuye-compact" }
+zhuye-recovery      = { path = "zhuye-agent/crates/abilities/zhuye-recovery" }
+zhuye-notes         = { path = "zhuye-agent/crates/abilities/zhuye-notes" }
+zhuye-sanitize      = { path = "zhuye-agent/crates/abilities/zhuye-sanitize" }
+zhuye-config        = { path = "zhuye-agent/crates/resources/zhuye-config" }
+zhuye-permissions   = { path = "zhuye-agent/crates/resources/zhuye-permissions" }
+zhuye-plugin        = { path = "zhuye-agent/crates/resources/zhuye-plugin" }
+zhuye-rollout       = { path = "zhuye-agent/crates/resources/zhuye-rollout" }
+zhuye-telemetry     = { path = "zhuye-agent/crates/resources/zhuye-telemetry" }
+zhuye-sandbox       = { path = "zhuye-agent/crates/resources/zhuye-sandbox" }
+zhuye-audit         = { path = "zhuye-agent/crates/resources/zhuye-audit" }
+zhuye-secrets       = { path = "zhuye-agent/crates/resources/zhuye-secrets" }
+zhuye-fs            = { path = "zhuye-agent/crates/resources/zhuye-fs" }
+zhuye-git           = { path = "zhuye-agent/crates/resources/zhuye-git" }
+zhuye-ast           = { path = "zhuye-agent/crates/resources/zhuye-ast" }
+zhuye-wasm          = { path = "zhuye-agent/crates/resources/zhuye-wasm" }
+zhuye-subagent      = { path = "zhuye-agent/crates/orchestration/zhuye-subagent" }
+zhuye-discussion    = { path = "zhuye-agent/crates/orchestration/zhuye-discussion" }
+zhuye-task          = { path = "zhuye-agent/crates/orchestration/zhuye-task" }
+zhuye-pipeline      = { path = "zhuye-agent/crates/orchestration/zhuye-pipeline" }
+zhuye-goal          = { path = "zhuye-agent/crates/orchestration/zhuye-goal" }
+zhuye-mcp           = { path = "zhuye-agent/crates/integrations/zhuye-mcp" }
+zhuye-lsp           = { path = "zhuye-agent/crates/integrations/zhuye-lsp" }
+zhuye-integration   = { path = "zhuye-agent/crates/integrations/zhuye-integration" }
+zhuye-stream        = { path = "zhuye-agent/crates/integrations/zhuye-stream" }
+zhuye-model-routing = { path = "zhuye-agent/crates/integrations/zhuye-model-routing" }
+zhuye-core          = { path = "zhuye-agent/crates/runtime/zhuye-core" }
+zhuye-exec          = { path = "zhuye-agent/crates/runtime/zhuye-exec" }
+zhuye               = { path = "zhuye-agent/crates/runtime/zhuye" }
+
+# ── 外部公共依赖（与 zhuye-agent 严格对齐版本，供跨 workspace 继承）────────
+tokio              = { version = "1", features = ["full"] }
+tokio-util         = "0.7"
+serde              = { version = "1", features = ["derive"] }
+serde_json         = "1"
+serde_yaml         = "0.9"
+toml               = "0.8"
+async-trait        = "0.1"
+anyhow             = "1"
+thiserror          = "1"
+clap               = { version = "4", features = ["derive"] }
+pyo3               = "0.30"
+reqwest            = { version = "0.12", features = ["json", "stream", "gzip", "rustls-tls"] }
+tracing            = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+futures            = "0.3"
+tiktoken-rs        = "0.12"
+rmcp               = { version = "=3.10.0", features = [
+    "client",
+    "transport-child-process",
+    "transport-streamable-http-client-reqwest",
+] }
+lsp-types          = { version = "=0.97", default-features = false }
+globset            = "0.4"
+url                = "2"
+schemars           = "0.8"
+uuid               = { version = "1", features = ["v4", "v7", "serde"] }
+eventsource-stream = "0.2"
+ignore             = "0.4"
+similar            = "2"
+regex              = "1"
+rankfns            = "0.1"
+htmd               = "0.5"
+tar                = "0.4"
+flate2             = "1"
+once_cell          = "1"
+sha2               = "0.11"
+aes-gcm            = "0.11"
+hkdf               = "0.13"
+minijinja          = "2"
+chrono             = { version = "0.4", features = ["serde"] }
+rusqlite           = { version = "0.41", features = ["bundled"] }
+parking_lot        = "0.12"
+wasmtime           = { version = "=36.0.22", default-features = false, features = [
+    "async", "cranelift", "component-model", "runtime",
+] }
+wasmtime-wasi      = { version = "=36.0.22", default-features = false }
+filetime           = "0.2"
+opentelemetry         = "0.27"
+opentelemetry_sdk     = { version = "0.27", features = ["rt-tokio"] }
+opentelemetry-otlp    = { version = "0.27", features = ["http-proto", "reqwest-client", "trace"] }
+tracing-opentelemetry = "0.28"
+wiremock           = "0.6"
+insta              = { version = "1", features = ["yaml"] }
+proptest           = "1"
+tempfile           = "3"
+
+# ── ZhuYe-Flow 服务端/Web 扩展依赖 ──────────────────────────────────────
+axum               = { version = "0.8", features = ["macros"] }
+tower              = "0.5"
+tower-http         = { version = "0.6", features = ["cors", "fs", "trace"] }
+tokio-stream       = { version = "0.1", features = ["sync"] }
+tokio-postgres     = { version = "0.7", features = ["with-uuid-1", "with-chrono-0_4", "with-serde_json-1"] }
+deadpool-postgres  = "0.14"
+argon2             = "0.5"
+jsonwebtoken       = "9"
+typenum            = "1"
+base64             = "0.22"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+opt-level = 2
+incremental = true
+
+[profile.dev]
+incremental = false
+
+[profile.test]
+debug = 1
+codegen-units = 256

@@ -1,0 +1,57 @@
+schema_version = "v1"
+key = "generic-frontend-delivery"
+name = "通用前端交互交付 SOP"
+description = "前端组件开发与类型/单测校验 -> 独立审校 -> 视觉验收审批 -> 收尾归档。"
+
+[metadata]
+metric_category = "feature"
+sop_lane = "frontend"
+tags = ["builtin", "frontend", "web"]
+
+[defaults]
+task_title = "前端交互实现"
+verify_cmd = "echo 'frontend check ok'"
+
+[[nodes]]
+id = "implement_ui"
+title = "前端界面实现"
+kind = "agent"
+role_ref = "frontend-implementer"
+node_prompt = "实现界面功能「{{ task_title }}」，覆盖空态、错误态与交互细节。"
+
+[[nodes.verification]]
+name = "frontend_lint_and_test"
+commands = ["{{ verify_cmd }}"]
+required = true
+
+[nodes.self_loop]
+enabled = true
+max_iterations = 3
+on_exhausted = "human"
+
+[nodes.policy]
+max_reworks = 3
+
+[[nodes]]
+id = "review_ui"
+title = "前端代码独立审校"
+kind = "agent"
+role_ref = "independent-reviewer"
+node_prompt = "审校前端改动是否符合设计规范、类型约束与无障碍语义。"
+
+[nodes.policy]
+reject_to = "implement_ui"
+max_reworks = 3
+
+[[nodes]]
+id = "ui_signoff"
+title = "交互与视觉效果确认"
+kind = "approval"
+prompt = "请确认前端功能「{{ task_title }}」交互效果与自测结果。"
+reject_to = "implement_ui"
+
+[[finally_nodes]]
+id = "ui_wrap"
+title = "记录前端交付状态"
+kind = "task"
+executor = "transform"

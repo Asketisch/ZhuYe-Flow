@@ -10,6 +10,19 @@
 - **团队存储与协调**：PostgreSQL 17（显式 SQL 迁移 + Lease 任务认领 + `LISTEN/NOTIFY` 实时广播）；
 - **Web 前台**：React 19 + TypeScript + Vite + React Flow（画布与 TOML 双向编排、实时观测与审批，以及沙箱、运维中心、Issue 协作、知识市场等平台页面）。
 
+## AGENTS.md 体系导航
+
+本体系按**渐进式披露**组织：根篇常驻上下文，以下子篇按需下钻，系统级说明在 `docs/`。**修改某目录代码前，先读该目录的 `AGENTS.md`（若有）；无子篇的 crate 以本篇为准。**
+
+| 想了解什么 | 读哪篇 |
+|---|---|
+| REST/SSE/WS 路由、认证与 RBAC、MCP 网关 | [crates/apps/flow-api/](crates/apps/flow-api/AGENTS.md) |
+| 仓储、Lease 认领、事件总线与 Artifact 存储 | [crates/storage/flow-storage/](crates/storage/flow-storage/AGENTS.md) |
+| DAG 调度、沙箱与工作区执行、引擎测试落点 | [crates/runtime/flow-engine/](crates/runtime/flow-engine/AGENTS.md) |
+| 前台页面、API 客户端分层与 i18n | [web/](web/AGENTS.md) |
+| 门禁套件构成与四层选集 | [tests/README.md](tests/README.md)（外链） |
+| 系统架构说明 | [docs/architecture.md](docs/architecture.md) |
+
 ## Workspace 分层与 Crate 导航
 
 | 层级 | Crate | 职责 |
@@ -45,6 +58,17 @@
 - **领域语义独立性**：本仓库所有代码、注释、文档、配置与模板须保持 `ZhuYe-Flow` 自身领域语义完全独立，禁止引入外部参考系统或历史原型系统的专有名称与路径引用。
 - **离线验证优先**：日常测试套件必须通过 `MockHarness` 与 `ZHUYE_MODEL=mock` 离线闭环运行，严禁依赖外部付费 LLM 才能通过常规门禁。
 
+## 改动同步映射（改代码前对表）
+
+| 代码改动 | 同步更新 |
+|---|---|
+| `flow-protocol` 公开类型变更 | `flow-api` 路由出入参与 `web/src/types/` 三端核对 |
+| `flow-api` 路由出入参变更 | `web/src/api/client*.ts` 对应调用 + `crates/apps/zhuye-flow/tests/` e2e |
+| 迁移 / 新增数据表 | `migrations/NNN_描述.sql` + `repos/` 模块 + `PgStorage` 访问器，三件同轮（见 [flow-storage 篇](crates/storage/flow-storage/AGENTS.md)） |
+| 沙箱驱动 / 工作区行为变更 | [flow-engine 篇](crates/runtime/flow-engine/AGENTS.md) + `Dockerfile.sandbox` 镜像工具链核对 |
+| 新增 / 移除 crate 或顶层目录 | 本篇 Crate 导航表 |
+| 其它变更 | 审查最近祖先 `AGENTS.md` |
+
 ## 常用开发与验证命令
 
 ```bash
@@ -52,6 +76,8 @@ make check          # 全 workspace 编译检查
 make clippy         # 全 workspace 严格 lint 检查
 make test           # 运行全部 Rust 单元测试
 make pr             # 运行 PR 门禁（静态审查 + 单元 + 前端校验）
+make main           # 主干全量门禁（需 dev-db：增加集成与安全套件）
+make e2e            # 全场景端到端（伪装 LLM HTTP 服务 + 隔离 PG）
 make dev-db         # 启动本地开发用 PostgreSQL
 make run-all        # 单进程一体化启动 API + Worker
 ```

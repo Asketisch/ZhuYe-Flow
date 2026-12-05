@@ -276,11 +276,25 @@ pub async fn search_knowledge(
     Ok(Json(json!({ "items": hits })))
 }
 
+#[derive(Deserialize, Default)]
+pub struct KnowledgeUsageQuery {
+    pub project_id: Option<Uuid>,
+    pub limit: Option<i64>,
+}
+
 pub async fn list_knowledge_usage(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
+    Query(q): Query<KnowledgeUsageQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let items = state.storage.knowledge().list_usage(None, 50).await?;
+    if let Some(pid) = q.project_id {
+        require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
+    }
+    let items = state
+        .storage
+        .knowledge()
+        .list_usage(q.project_id, q.limit.unwrap_or(50))
+        .await?;
     Ok(Json(json!({ "items": items })))
 }
 
@@ -320,12 +334,46 @@ pub async fn install_mcp_market(
                 headers: BTreeMap::new(),
             },
         },
+        "filesystem" => McpServerSpec {
+            key: "filesystem".to_string(),
+            name: "Filesystem MCP".to_string(),
+            transport: McpTransport::Stdio {
+                command: "npx".to_string(),
+                args: vec![
+                    "-y".to_string(),
+                    "@modelcontextprotocol/server-filesystem".to_string(),
+                    ".".to_string(),
+                ],
+                env: BTreeMap::new(),
+            },
+        },
+        "postgres" => McpServerSpec {
+            key: "postgres".to_string(),
+            name: "PostgreSQL ReadOnly MCP".to_string(),
+            transport: McpTransport::Stdio {
+                command: "npx".to_string(),
+                args: vec![
+                    "-y".to_string(),
+                    "@modelcontextprotocol/server-postgres".to_string(),
+                ],
+                env: BTreeMap::new(),
+            },
+        },
         "playwright" => McpServerSpec {
             key: "playwright".to_string(),
             name: "Playwright Browser MCP".to_string(),
             transport: McpTransport::Stdio {
                 command: "npx".to_string(),
                 args: vec!["-y".to_string(), "@playwright/mcp@latest".to_string()],
+                env: BTreeMap::new(),
+            },
+        },
+        "context7" => McpServerSpec {
+            key: "context7".to_string(),
+            name: "Context7 Docs MCP".to_string(),
+            transport: McpTransport::Stdio {
+                command: "npx".to_string(),
+                args: vec!["-y".to_string(), "@upstash/context7-mcp".to_string()],
                 env: BTreeMap::new(),
             },
         },
@@ -382,14 +430,43 @@ pub async fn install_skillhub(
     } else if auth.platform_role != PlatformRole::PlatformAdmin {
         return Err(ApiError::Forbidden("仅管理员可安装全局技能".to_string()));
     }
+    let (name, content, checklist) = match slug {
+        "rust-audit" => (
+            "Rust Security & Clippy Audit",
+            "# Rust Security & Clippy Audit\n\n## 核心准则\n1. 严格检查工作区依赖边界与 `#![deny(warnings)]` 合规性。\n2. 排查新增 `.unwrap()` / `unsafe` 块并给出边界防御理由。\n3. 执行 `cargo clippy --workspace --all-targets` 与单元测试闭环。\n",
+            "- [ ] 无跨层越界依赖\n- [ ] Clippy 零警告通过\n- [ ] 单文件行数 <= 500 行\n",
+        ),
+        "tdd-loop" => (
+            "TDD Verification Loop",
+            "# TDD Verification Loop\n\n## 红绿重构循环\n1. 先编写复现缺陷或定义契约的失败测试。\n2. 仅实现满足测试所需的最小高内聚代码。\n3. 运行全量单元与集成测试，确认零跳过、零弱化断言。\n",
+            "- [ ] 失败测试先红\n- [ ] 最小实现变绿\n- [ ] 无跳过/删减断言\n",
+        ),
+        "frontend-a11y" => (
+            "React Accessibility & UX Review",
+            "# React Accessibility & UX Review\n\n## 前端体验检查\n1. 确保交互控件具备清晰语义标签、键盘可达性与焦点反馈。\n2. 核对浅色/深色主题下文本与状态徽章对比度。\n3. 验证窄屏响应式折行、加载态、空状态与错误恢复指引。\n",
+            "- [ ] 键盘 Esc/Enter/方向键支持\n- [ ] 双语文案完整同步\n- [ ] 错误与加载态清晰可见\n",
+        ),
+        "sql-perf" => (
+            "PostgreSQL Index & Query Plan",
+            "# PostgreSQL Index & Query Plan\n\n## 数据库迁移与索引规范\n1. 所有迁移脚本保证幂等（`IF NOT EXISTS`），严禁运行时隐式迁移。\n2. 高频过滤与排序列均需建立复合索引。\n3. 关注长事务与 Lease 锁竞争。\n",
+            "- [ ] 幂等 SQL 迁移\n- [ ] 关键外键与排序索引\n- [ ] EXPLAIN 查询无全表热点\n",
+        ),
+        "release-notes" => (
+            "Semantic Release & Changelog",
+            "# Semantic Release & Changelog\n\n## 发布说明规范\n1. 按 Added / Changed / Fixed / Security 归类变更。\n2. 为破坏性 API 变更附带迁移步骤与回滚指南。\n3. 同步维护中英文双语文档。\n",
+            "- [ ] 变更分类清晰\n- [ ] 回滚方案明确\n- [ ] 中英文同步\n",
+        ),
+        _ => (
+            slug,
+            "# 工程技能规范\n\n请按工程最佳实践执行对应专业审查与自动化验证。\n",
+            "- [ ] 确认所有检查项均已通过验证\n",
+        ),
+    };
     let spec = SkillSpec {
         key: slug.to_string(),
-        name: format!("Skill: {slug}"),
-        content: format!("# {slug}\n\n请按工程最佳实践执行对应专业审查与自动化验证。\n"),
-        files: BTreeMap::from([(
-            "references/checklist.md".to_string(),
-            format!("- 确认 `{slug}` 检查项均已通过验证\n"),
-        )]),
+        name: name.to_string(),
+        content: content.to_string(),
+        files: BTreeMap::from([("references/checklist.md".to_string(), checklist.to_string())]),
     };
     let row = state
         .storage

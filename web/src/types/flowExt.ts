@@ -51,6 +51,7 @@ export interface AssistantMessageItem {
   model: string;
   refs_json: AssistantRefItem[];
   activity_json: Array<{ kind: string; title: string; detail: string; status: string }>;
+  assets_json?: Array<Record<string, unknown>>;
   token_usage_json: { input_tokens?: number; output_tokens?: number; cost_usd?: number };
   status: string;
   created_at: string;
@@ -289,4 +290,74 @@ export interface HostTrustItem {
   host: string;
   port: number;
   fingerprint: string;
+  pinned_cert_pem?: string;
+}
+
+export interface ScheduleExtItem {
+  id: string;
+  project_id: string;
+  workflow_id: string;
+  name: string;
+  cron_expr: string;
+  enabled: boolean;
+  task_mode: string;
+  prompt_template: string;
+  assistant_executor?: string | null;
+  assistant_model?: string | null;
+  timeout_minutes: number;
+  last_run_at?: string | null;
+  next_run_at?: string | null;
+}
+
+export interface ScheduleExecutionItem {
+  id: string;
+  schedule_id: string;
+  run_id?: string | null;
+  task_mode: string;
+  status: string;
+  summary: string;
+  output_text: string;
+  notification_status: string;
+  started_at: string;
+  finished_at?: string | null;
+}
+
+export interface RunnerTaskItem {
+  id: string;
+  runner_id: string;
+  run_id?: string | null;
+  kind: string;
+  status: string;
+  payload: Record<string, unknown>;
+  result: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface KnowledgeUsageItem {
+  id: string;
+  connector_id: string;
+  project_id?: string | null;
+  tool_name: string;
+  query: string;
+  hit_count: number;
+  latency_ms: number;
+  status: string;
+  created_at: string;
+}
+
+export interface PlatformUserItem {
+  id: string;
+  email: string;
+  display_name: string;
+  platform_role: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface DomainAssignmentItem {
+  id: string;
+  project_id: string;
+  business_domain_id?: string | null;
+  note: string;
+  created_at: string;
 }

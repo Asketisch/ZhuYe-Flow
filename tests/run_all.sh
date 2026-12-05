@@ -11,6 +11,7 @@ run_static() {
   echo "==> [static] 格式、静态审查与分层约束校验"
   cargo fmt --all -- --check
   python3 tests/static/check_repo.py
+  python3 -m unittest discover -s tests/e2e -p 'test_*.py'
 }
 
 run_backend() {
@@ -53,6 +54,11 @@ run_release() {
   done
 }
 
+run_e2e() {
+  echo "==> [e2e] PostgreSQL + Fake LLM HTTP 服务 + Web/API/Worker/CLI 全链路端到端测试"
+  ./tests/e2e/run_e2e.sh
+}
+
 case "$LAYER" in
   static)
     run_static
@@ -72,14 +78,18 @@ case "$LAYER" in
   release)
     run_release
     ;;
+  e2e)
+    run_e2e
+    ;;
   all)
     run_static
     run_integration
     run_frontend
     run_release
+    run_e2e
     ;;
   *)
-    echo "未知测试层: $LAYER (可选: static | backend | integration | security | frontend | release | all)" >&2
+    echo "未知测试层: $LAYER (可选: static | backend | integration | security | frontend | release | e2e | all)" >&2
     exit 3
     ;;
 esac

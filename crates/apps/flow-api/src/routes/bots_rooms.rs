@@ -127,6 +127,7 @@ pub async fn create_bot(
         .storage
         .notifications()
         .create_bot(
+            id,
             req.project_id,
             Some(auth.user_id),
             &req.scope,
@@ -153,6 +154,32 @@ pub async fn delete_bot(
         return Err(ApiError::NotFound("通知机器人不存在".to_string()));
     }
     Ok(Json(json!({ "deleted": true })))
+}
+
+/// 切换通知机器人启用/禁用状态。
+pub async fn toggle_bot(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let bot = state
+        .storage
+        .notifications()
+        .get_bot(id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("通知机器人不存在".to_string()))?;
+    if let Some(pid) = bot.project_id {
+        require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
+    } else if auth.platform_role != PlatformRole::PlatformAdmin {
+        return Err(ApiError::Forbidden("仅管理员可管理全局机器人".to_string()));
+    }
+    let updated = state
+        .storage
+        .notifications()
+        .set_bot_enabled(id, !bot.enabled)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("通知机器人不存在".to_string()))?;
+    Ok(Json(json!(updated)))
 }
 
 pub async fn test_bot(
@@ -331,4 +358,22 @@ pub async fn post_room_message(
         )
         .await?;
     Ok(Json(json!(msg)))
+}
+
+/// 归档关闭团队协作室。
+pub async fn delete_room(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((project_id, room_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, ApiError> {
+    require_project_permission(&state, &auth, project_id, RbacAction::TriggerAndOperateRun).await?;
+    let ok = state
+        .storage
+        .notifications()
+        .delete_room(project_id, room_id)
+        .await?;
+    if !ok {
+        return Err(ApiError::NotFound("协作室不存在".to_string()));
+    }
+    Ok(Json(json!({ "deleted": true })))
 }

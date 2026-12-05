@@ -49,9 +49,76 @@ export function setStoredSession(access: string, refresh: string) {
   localStorage.setItem(REFRESH_KEY, refresh);
 }
 
+export function getStoredRefreshToken(): string | null {
+  return typeof localStorage !== "undefined" ? localStorage.getItem(REFRESH_KEY) : null;
+}
+
 export function clearStoredSession() {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(REFRESH_KEY);
+}
+
+export async function fetchSseStream(
+  path: string,
+  opts: {
+    onEvent: (eventName: string, data: unknown) => void;
+    onError?: (err: Error) => void;
+    signal?: AbortSignal;
+  },
+) {
+  const token = getStoredToken();
+  const headers = new Headers({ Accept: "text/event-stream" });
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  try {
+    const resp = await fetch(`/api/v1${path}`, { headers, signal: opts.signal });
+    if (!resp.ok || !resp.body) {
+      throw new Error(`SSE stream failed (${resp.status})`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let eventName = "message";
+    let dataLines: string[] = [];
+
+    const dispatch = () => {
+      if (dataLines.length === 0) {
+        eventName = "message";
+        return;
+      }
+      const raw = dataLines.join("\n");
+      dataLines = [];
+      let parsed: unknown = raw;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        // 保留纯文本事件负载
+      }
+      opts.onEvent(eventName || "message", parsed);
+      eventName = "message";
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line === "") {
+          dispatch();
+        } else if (line.startsWith("event:")) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+    }
+    dispatch();
+  } catch (err) {
+    if (!opts.signal?.aborted) {
+      opts.onError?.(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
 }
 
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -105,7 +172,27 @@ export const flowApi = {
       body: JSON.stringify({ email, password }),
     }),
   me: () => apiFetch<UserInfo>("/auth/me"),
-  listProjects: () => apiFetch<{ items: ProjectRecord[] }>("/projects"),
+  logout: async () => {
+    const refresh_token = getStoredRefreshToken();
+    try {
+      if (refresh_token) {
+        await apiFetch<unknown>("/auth/logout", {
+          method: "POST",
+          body: JSON.stringify({ refresh_token }),
+        });
+      }
+    } finally {
+      clearStoredSession();
+    }
+  },
+  listProjects: (opts?: { include_archived?: boolean; discover?: boolean }) => {
+    const params = new URLSearchParams();
+    if (opts?.include_archived) params.set("include_archived", "true");
+    if (opts?.discover) params.set("discover", "true");
+    const q = params.toString();
+    return apiFetch<{ items: ProjectRecord[] }>(`/projects${q ? `?${q}` : ""}`);
+  },
+  getProject: (id: string) => apiFetch<ProjectRecord>(`/projects/${id}`),
   createProject: (slug: string, name: string, description = "") =>
     apiFetch<ProjectRecord>("/projects", {
       method: "POST",
@@ -118,6 +205,10 @@ export const flowApi = {
       method: "PUT",
       body: JSON.stringify({ email, role }),
     }),
+  removeMember: (projectId: string, userId: string) =>
+    apiFetch<{ removed: boolean }>(`/projects/${projectId}/members/${userId}`, {
+      method: "DELETE",
+    }),
   listCredentials: (projectId?: string) =>
     apiFetch<{ items: CredentialSummary[] }>(
       `/credentials${projectId ? `?project_id=${projectId}` : ""}`,
@@ -126,6 +217,7 @@ export const flowApi = {
     scope: string;
     project_id?: string | null;
     name: string;
+    kind?: string;
     secret_value: string;
   }) =>
     apiFetch<CredentialSummary>("/credentials", {
@@ -177,6 +269,11 @@ export const flowApi = {
     apiFetch<{ items: McpServerRecord[] }>(
       `/mcp-servers${projectId ? `?project_id=${projectId}` : ""}`,
     ),
+  saveMcp: (project_id: string | null, spec: Record<string, unknown>) =>
+    apiFetch<McpServerRecord>("/mcp-servers", {
+      method: "POST",
+      body: JSON.stringify({ project_id, spec }),
+    }),
   importMcps: (project_id: string | null, mcp_servers: Record<string, unknown>) =>
     apiFetch<{ imported: McpServerRecord[] }>("/mcp-servers/import", {
       method: "POST",
@@ -258,6 +355,8 @@ export const flowApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  preflightWorkflow: (id: string) =>
+    apiFetch<PreflightReport>(`/workflows/${id}/preflight`, { method: "POST" }),
   cloneWorkflow: (id: string, target_project_id: string, as_extends = true) =>
     apiFetch<WorkflowRecord>(`/workflows/${id}/clone`, {
       method: "POST",
@@ -317,6 +416,8 @@ export const flowApi = {
       workflow_id?: string | null;
       repository_id?: string | null;
       base_branch?: string | null;
+      delivery_url?: string | null;
+      assignee_id?: string | null;
     },
   ) =>
     apiFetch<IssueRecord>(`/issues/${id}`, {
@@ -443,6 +544,12 @@ export const flowApi = {
     ),
   sbxWsDiff: (sandboxId: string) =>
     apiFetch<WorkspaceDiffSummary>(`/sandboxes/${sandboxId}/workspace/diff`),
+  sbxWsSearch: (sandboxId: string, q: string) =>
+    apiFetch<{ hits: WorkspaceSearchHit[] }>(
+      `/sandboxes/${sandboxId}/workspace/search?q=${encodeURIComponent(q)}`,
+    ),
+  sbxWsGitLog: (sandboxId: string) =>
+    apiFetch<{ commits: WorkspaceGitLogCommit[] }>(`/sandboxes/${sandboxId}/workspace/log`),
   sbxWsExec: (sandboxId: string, command: string, timeout_secs = 60) =>
     apiFetch<WorkspaceExecResult>(`/sandboxes/${sandboxId}/workspace/exec`, {
       method: "POST",
@@ -483,8 +590,11 @@ export const flowApi = {
     }),
   deleteSchedule: (projectId: string, sid: string) =>
     apiFetch<{ deleted: boolean }>(`/projects/${projectId}/schedules/${sid}`, { method: "DELETE" }),
-  toggleSchedule: (projectId: string, sid: string) =>
-    apiFetch<ScheduleRecord>(`/projects/${projectId}/schedules/${sid}/toggle`, { method: "POST" }),
+  toggleSchedule: (projectId: string, sid: string, enabled: boolean) =>
+    apiFetch<ScheduleRecord>(`/projects/${projectId}/schedules/${sid}/toggle`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
   runScheduleNow: (projectId: string, sid: string) =>
     apiFetch<{ ok: boolean; queued: number }>(`/projects/${projectId}/schedules/${sid}/run`, {
       method: "POST",
@@ -522,6 +632,7 @@ export const flowApi = {
     name: string;
     driver: string;
     image?: string | null;
+    isolated_workspace?: boolean;
     allowed_domains?: string[];
     init_commands?: string[];
     cpu_limit?: string | null;

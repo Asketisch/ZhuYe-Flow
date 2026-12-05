@@ -92,9 +92,21 @@ async fn materialize_skills(skills: &[SkillSpec], dir: &Path) -> Result<bool, Ha
                 }
             })
             .collect();
-        let skill_dir = dir.join(safe_key);
+        let skill_dir = dir.join(&safe_key);
         tokio::fs::create_dir_all(&skill_dir).await?;
-        let md = format!("# {}\n\n{}\n", skill.name, skill.content);
+        let md = if skill.content.trim_start().starts_with("---") {
+            skill.content.clone()
+        } else {
+            let desc = if skill.name.trim().is_empty() {
+                safe_key.clone()
+            } else {
+                skill.name.replace('\n', " ").replace('"', "'")
+            };
+            format!(
+                "---\nname: {safe_key}\ndescription: \"{desc}\"\n---\n\n{}\n",
+                skill.content
+            )
+        };
         tokio::fs::write(skill_dir.join("SKILL.md"), md).await?;
         for (rel, body) in &skill.files {
             if let Ok(clean_rel) = flow_domain::validate_workspace_rel_path(rel, false) {
@@ -185,7 +197,7 @@ impl AgentHarness for ZhuYeNativeHarness {
         let effective_readonly = inv.readonly || inv.role.as_ref().is_some_and(|r| r.readonly);
         let prompt = compose_system_prompt(&inv);
 
-        let mut builder = Zhuye::builder(model)
+        let mut builder = Zhuye::builder(model.clone())
             .workspace(&inv.workspace_dir)
             .approvals(false)
             .cancel_token(inv.cancel.clone())
@@ -200,15 +212,28 @@ impl AgentHarness for ZhuYeNativeHarness {
             .build()
             .map_err(|e| HarnessError::Init(e.to_string()))?;
 
-        // 直接以 Builtin source 注册工作流宿主控制工具与关联外部 MCP 工具，保留只读门控一致性。
+        crate::native_endpoints::apply_custom_endpoints(
+            agent.thread().registry(),
+            &model,
+            &inv.env,
+        )?;
+
+        // 直接以 Runtime source 注册宿主控制工具与关联外部 MCP 工具：确保不被 builtin curated
+        // 列表隐藏而对模型不可见，同时保留 Auto 权限与只读门控一致性。
         let tools_reg = agent.thread().tools();
-        tools_reg.register(Arc::new(SubmitGateResultTool::new(inv.gate_sink.clone())));
-        tools_reg.register(Arc::new(WorkflowGetVarTool::new(inv.workflow_vars.clone())));
+        tools_reg.register_with_source(
+            zhuye_tools::ToolSource::Runtime,
+            Arc::new(SubmitGateResultTool::new(inv.gate_sink.clone())),
+        );
+        tools_reg.register_with_source(
+            zhuye_tools::ToolSource::Runtime,
+            Arc::new(WorkflowGetVarTool::new(inv.workflow_vars.clone())),
+        );
         if !inv.mcp_servers.is_empty() {
             let bridged =
                 crate::mcp_bridge::build_tools_for_servers(&inv.mcp_servers, &inv.env).await;
             for tool in bridged {
-                tools_reg.register(tool);
+                tools_reg.register_with_source(zhuye_tools::ToolSource::Runtime, tool);
             }
         }
 

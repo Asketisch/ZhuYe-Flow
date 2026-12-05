@@ -1,5 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { flowApi } from "../api/client";
 import { flowExtApi } from "../api/clientExt";
+import { DiffViewer } from "../components/ui/DiffViewer";
+import { IconCheck, IconClock, IconCopy, IconPlay, IconPlus, IconTrash } from "../components/ui/Icons";
+import { RichMarkdown } from "../components/ui/RichMarkdown";
+import { useUiFeedback } from "../components/ui/ToastProvider";
 import type { WorkflowRecord } from "../types/flow";
 import type {
   EvolutionFindingItem,
@@ -8,6 +13,9 @@ import type {
   NotificationDeliveryItem,
   RoomMessageItem,
   RunnerItem,
+  RunnerTaskItem,
+  ScheduleExecutionItem,
+  ScheduleExtItem,
   TeamRoomItem,
 } from "../types/flowExt";
 
@@ -17,32 +25,74 @@ interface Props {
 }
 
 export function OpsCenterPage({ activeProjectId, workflows }: Props) {
+  const ui = useUiFeedback();
   const [tab, setTab] = useState<"runners" | "bots" | "schedules" | "evolution">("runners");
+
+  // Runners
   const [runners, setRunners] = useState<RunnerItem[]>([]);
   const [bindCode, setBindCode] = useState<string | null>(null);
+  const [selectedRunnerId, setSelectedRunnerId] = useState<string | null>(null);
+  const [runnerTasks, setRunnerTasks] = useState<RunnerTaskItem[]>([]);
+
+  // Bots & Rooms
   const [bots, setBots] = useState<NotificationBotItem[]>([]);
   const [deliveries, setDeliveries] = useState<NotificationDeliveryItem[]>([]);
   const [rooms, setRooms] = useState<TeamRoomItem[]>([]);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [roomMsgs, setRoomMsgs] = useState<RoomMessageItem[]>([]);
-  const [sharedScheds, setSharedScheds] = useState<Array<{ slug: string; name: string; description: string; cron_expr: string; task_mode: string; prompt_template: string }>>([]);
-  const [findings, setFindings] = useState<EvolutionFindingItem[]>([]);
-  const [proposals, setProposals] = useState<EvolutionProposalItem[]>([]);
-
   const [botName, setBotName] = useState("");
   const [botChannel, setBotChannel] = useState("feishu");
   const [botUrl, setBotUrl] = useState("");
+  const [botSecret, setBotSecret] = useState("");
+  const [botTemplate, setBotTemplate] = useState("[ZhuYe-Flow] {{ workflow }} ({{ status }}): {{ summary }}");
   const [roomTitle, setRoomTitle] = useState("");
   const [roomInput, setRoomInput] = useState("");
+
+  // Schedules Ext & Shared Market
+  const [extSchedules, setExtSchedules] = useState<ScheduleExtItem[]>([]);
+  const [selectedSchedId, setSelectedSchedId] = useState<string | null>(null);
+  const [schedExecs, setSchedExecs] = useState<ScheduleExecutionItem[]>([]);
+  const [sharedDb, setSharedDb] = useState<
+    Array<{
+      id: string;
+      slug: string;
+      name: string;
+      description: string;
+      cron_expr: string;
+      task_mode: string;
+      prompt_template: string;
+      install_count: number;
+      latest_version: number;
+    }>
+  >([]);
+  const [sharedBuiltins, setSharedBuiltins] = useState<
+    Array<{ slug: string; name: string; description: string; cron_expr: string; task_mode: string; prompt_template: string }>
+  >([]);
   const [schedName, setSchedName] = useState("");
   const [schedCron, setSchedCron] = useState("0 9 * * *");
   const [schedMode, setSchedMode] = useState("ai_prompt");
+  const [schedWfId, setSchedWfId] = useState("");
   const [schedPrompt, setSchedPrompt] = useState("总结昨日运行成功率与阻塞需求");
   const [cronPreview, setCronPreview] = useState<string[]>([]);
-  const [propAsset, setPropAsset] = useState("verification_gate");
+  const [pubSlug, setPubSlug] = useState("");
+  const [pubDesc, setPubDesc] = useState("");
+
+  // Evolution
+  const [findings, setFindings] = useState<EvolutionFindingItem[]>([]);
+  const [proposals, setProposals] = useState<EvolutionProposalItem[]>([]);
+  const [findingSeverityFilter, setFindingSeverityFilter] = useState("");
+  const [findingTitle, setFindingTitle] = useState("");
+  const [findingSeverity, setFindingSeverity] = useState("warning");
+  const [propAssetKind, setPropAssetKind] = useState("verification_gate");
+  const [propLevel, setPropLevel] = useState(1);
   const [propRationale, setPropRationale] = useState("");
   const [propPatch, setPropPatch] = useState("- 要求生成变更前先执行全量编译检查");
-  const [msg, setMsg] = useState<string | null>(null);
+  const [canaryPctMap, setCanaryPctMap] = useState<Record<string, number>>({});
+
+  const originUrl =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "http://localhost:8090";
 
   async function loadAll() {
     try {
@@ -55,19 +105,22 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
       setRunners(rRes.items);
       setBots(bRes.items);
       setDeliveries(dRes.items);
-      setSharedScheds(sRes.builtins || []);
+      setSharedDb(sRes.items || []);
+      setSharedBuiltins(sRes.builtins || []);
       if (activeProjectId) {
-        const [rmRes, fRes, pRes] = await Promise.all([
+        const [rmRes, fRes, pRes, exSch] = await Promise.all([
           flowExtApi.listRooms(activeProjectId),
           flowExtApi.listEvolutionFindings(activeProjectId),
           flowExtApi.listEvolutionProposals(activeProjectId),
+          flowExtApi.listSchedulesExt(activeProjectId).catch(() => ({ items: [] })),
         ]);
         setRooms(rmRes.items);
         setFindings(fRes.items);
         setProposals(pRes.items);
+        setExtSchedules(exSch.items || []);
       }
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : String(e));
+      ui.error(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -76,16 +129,48 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
   }, [activeProjectId]);
 
   useEffect(() => {
+    if (!selectedRunnerId) {
+      setRunnerTasks([]);
+      return;
+    }
+    void flowExtApi.listRunnerTasks(selectedRunnerId).then((r) => setRunnerTasks(r.items)).catch(() => {});
+  }, [selectedRunnerId]);
+
+  useEffect(() => {
+    if (!selectedSchedId) {
+      setSchedExecs([]);
+      return;
+    }
+    void flowExtApi.listScheduleExecutions(selectedSchedId).then((r) => setSchedExecs(r.items)).catch(() => {});
+  }, [selectedSchedId]);
+
+  useEffect(() => {
     if (!activeRoomId) {
       setRoomMsgs([]);
       return;
     }
-    void flowExtApi.listRoomMessages(activeRoomId).then((r) => setRoomMsgs(r.items));
+    const fetchMsgs = () => {
+      void flowExtApi.listRoomMessages(activeRoomId).then((r) => setRoomMsgs(r.items)).catch(() => {});
+    };
+    fetchMsgs();
+    const t = window.setInterval(() => {
+      if (document.visibilityState === "visible") fetchMsgs();
+    }, 6000);
+    return () => window.clearInterval(t);
   }, [activeRoomId]);
+
+  const filteredFindings = useMemo(() => {
+    return findings.filter((f) => !findingSeverityFilter || f.severity === findingSeverityFilter);
+  }, [findings, findingSeverityFilter]);
+
+  function copyText(text: string) {
+    navigator.clipboard?.writeText(text).catch(() => {});
+    ui.success("已复制到剪贴板");
+  }
 
   return (
     <div style={{ display: "grid", gap: "0.9rem" }}>
-      <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+      <div className="zf-card" style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
         <button className={`zf-btn ${tab === "runners" ? "zf-btn-primary" : ""}`} onClick={() => setTab("runners")}>
           远程执行机 Runners ({runners.length})
         </button>
@@ -93,275 +178,711 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
           通知机器人 & 协作室 ({bots.length})
         </button>
         <button className={`zf-btn ${tab === "schedules" ? "zf-btn-primary" : ""}`} onClick={() => setTab("schedules")}>
-          AI 定时任务 & 共享市场
+          AI 定时调度 ({extSchedules.length})
         </button>
         <button className={`zf-btn ${tab === "evolution" ? "zf-btn-primary" : ""}`} onClick={() => setTab("evolution")}>
-          RSI 自我进化工作台 ({proposals.length})
+          RSI 自我进化 ({proposals.length})
         </button>
-        {msg && <span style={{ marginLeft: "auto", fontSize: "0.8rem", color: "var(--accent-amber)" }}>{msg}</span>}
       </div>
 
+      {/* 1. RUNNERS */}
       {tab === "runners" && (
-        <div style={{ display: "grid", gap: "0.8rem" }}>
-          <div className="zf-card" style={{ padding: "0.85rem", display: "flex", gap: "0.6rem", alignItems: "center", flexWrap: "wrap" }}>
-            <button
-              className="zf-btn zf-btn-primary"
-              onClick={() => void flowExtApi.createRunnerBindCode(activeProjectId, "web-runner").then((r) => setBindCode(r.bind_code))}
-            >
-              生成 Runner 绑定码
-            </button>
+        <div style={{ display: "grid", gap: "0.85rem" }}>
+          <div className="zf-card" style={{ padding: "0.9rem", display: "grid", gap: "0.55rem" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <strong>注册本机或私有节点为远程 Runner（免上传本地模型密钥）</strong>
+              <button
+                className="zf-btn zf-btn-primary"
+                onClick={() =>
+                  void flowExtApi
+                    .createRunnerBindCode(activeProjectId, "my-workstation")
+                    .then((r) => {
+                      setBindCode(r.bind_code);
+                      ui.success("绑定码已生成（30 分钟内有效）");
+                    })
+                    .catch((e) => ui.error(String(e)))
+                }
+              >
+                生成一次性绑定码
+              </button>
+            </div>
             {bindCode && (
-              <code style={{ fontSize: "0.78rem", background: "var(--bg-subtle)", padding: "0.3rem 0.6rem", borderRadius: 6 }}>
-                zhuye-flow runner --url {window.location.origin} --bind-code {bindCode} --name dev-runner
-              </code>
+              <div style={{ position: "relative" }}>
+                <pre style={{ margin: 0, padding: "0.65rem", background: "var(--bg-subtle)", borderRadius: 6, fontSize: "0.8rem", fontFamily: "var(--font-mono)" }}>
+                  {`zhuye-flow runner --url ${originUrl} --bind-code ${bindCode} --name dev-runner`}
+                </pre>
+                <button
+                  className="zf-btn"
+                  style={{ position: "absolute", top: 6, right: 6, padding: "0.18rem 0.5rem", fontSize: 11 }}
+                  onClick={() => copyText(`zhuye-flow runner --url ${originUrl} --bind-code ${bindCode} --name dev-runner`)}
+                >
+                  <IconCopy size={12} /> 复制
+                </button>
+              </div>
             )}
           </div>
-          {runners.map((r) => (
-            <div key={r.id} className="zf-card" style={{ padding: "0.8rem", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div>
-                <strong>{r.name}</strong> <span className="zf-badge">{r.status}</span> <span className="zf-badge">{r.os_arch}</span>
-                <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
-                  并发 {r.active_runs}/{r.run_limit} · 心跳 {new Date(r.last_heartbeat_at).toLocaleString()} ·
-                  可用运行时 {(r.runtimes_json || []).filter((x) => x.available).map((x) => x.executor_id).join(", ") || "探测中"}
+
+          <div style={{ display: "grid", gridTemplateColumns: selectedRunnerId ? "1.3fr 1fr" : "1fr", gap: "0.85rem" }}>
+            <div style={{ display: "grid", gap: "0.55rem", alignContent: "start" }}>
+              {runners.map((rn) => (
+                <div key={rn.id} className="zf-card" style={{ padding: "0.85rem", display: "grid", gap: 6 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                    <div>
+                      <strong>{rn.name}</strong> <span className="zf-badge">{rn.status}</span>{" "}
+                      <span className="zf-badge">{rn.hostname} / {rn.os_arch}</span>{" "}
+                      <span className="zf-badge">负载 {rn.active_runs}/{rn.run_limit}</span>
+                    </div>
+                    <div style={{ display: "flex", gap: "0.4rem", alignItems: "center", flexWrap: "wrap" }}>
+                      <input
+                        className="zf-input"
+                        type="number"
+                        min={1}
+                        max={32}
+                        style={{ width: 65 }}
+                        title="并发上限 run_limit"
+                        defaultValue={rn.run_limit}
+                        onBlur={(e) => {
+                          const v = Number(e.target.value);
+                          if (v > 0 && v !== rn.run_limit) {
+                            void flowExtApi.updateRunner(rn.id, { run_limit: v }).then(loadAll).catch((err) => ui.error(String(err)));
+                          }
+                        }}
+                      />
+                      <button
+                        className="zf-btn"
+                        onClick={() =>
+                          void flowExtApi
+                            .updateRunner(rn.id, { status: rn.status === "drained" ? "online" : "drained" })
+                            .then(loadAll)
+                            .catch((e) => ui.error(String(e)))
+                        }
+                      >
+                        {rn.status === "drained" ? "恢复调度" : "排空 Drain"}
+                      </button>
+                      <button
+                        className="zf-btn"
+                        onClick={() =>
+                          void flowExtApi
+                            .updateRunner(rn.id, { allow_privileged_sandbox: !rn.allow_privileged_sandbox })
+                            .then(loadAll)
+                            .catch((e) => ui.error(String(e)))
+                        }
+                      >
+                        {rn.allow_privileged_sandbox ? "关闭特权沙箱" : "开启特权沙箱"}
+                      </button>
+                      <button
+                        className={`zf-btn ${selectedRunnerId === rn.id ? "zf-btn-primary" : ""}`}
+                        onClick={() => setSelectedRunnerId(selectedRunnerId === rn.id ? null : rn.id)}
+                      >
+                        任务队列
+                      </button>
+                      <button
+                        className="zf-btn zf-btn-danger"
+                        onClick={() =>
+                          void flowExtApi
+                            .deleteRunner(rn.id)
+                            .then(() => {
+                              if (selectedRunnerId === rn.id) setSelectedRunnerId(null);
+                              return loadAll();
+                            })
+                            .catch((e) => ui.error(String(e)))
+                        }
+                      >
+                        <IconTrash size={12} />
+                      </button>
+                    </div>
+                  </div>
+                  {rn.runtimes_json && rn.runtimes_json.length > 0 && (
+                    <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                      {rn.runtimes_json.map((rt, i) => (
+                        <span
+                          key={i}
+                          className="zf-badge"
+                          style={{
+                            fontSize: "0.7rem",
+                            color: rt.available ? "var(--status-success)" : "var(--text-muted)",
+                          }}
+                        >
+                          {rt.executor_id} {rt.available ? "✓" : "×"}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              </div>
-              <div style={{ display: "flex", gap: "0.4rem" }}>
-                <button className="zf-btn" onClick={() => void flowExtApi.updateRunner(r.id, { allow_privileged_sandbox: !r.allow_privileged_sandbox }).then(loadAll)}>
-                  特权容器: {r.allow_privileged_sandbox ? "开" : "关"}
-                </button>
-                <button className="zf-btn" onClick={() => void flowExtApi.deleteRunner(r.id).then(loadAll)}>删除</button>
-              </div>
+              ))}
             </div>
-          ))}
+
+            {selectedRunnerId && (
+              <div className="zf-card" style={{ display: "grid", gap: "0.55rem", alignContent: "start" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <strong>节点任务队列 ({runnerTasks.length})</strong>
+                  <button
+                    className="zf-btn zf-btn-primary"
+                    style={{ fontSize: "0.75rem" }}
+                    onClick={() =>
+                      void flowExtApi
+                        .enqueueRunnerTask(selectedRunnerId, "health_check", { reason: "manual_ui" })
+                        .then(() => flowExtApi.listRunnerTasks(selectedRunnerId).then((r) => setRunnerTasks(r.items)))
+                        .then(() => ui.success("已下发健康检查任务"))
+                        .catch((e) => ui.error(String(e)))
+                    }
+                  >
+                    + 下发探活任务
+                  </button>
+                </div>
+                {runnerTasks.length === 0 ? (
+                  <div style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>队列空闲</div>
+                ) : (
+                  runnerTasks.map((t) => (
+                    <div key={t.id} style={{ padding: "0.45rem", borderRadius: 6, background: "var(--bg-subtle)", fontSize: "0.78rem" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between" }}>
+                        <strong>{t.kind}</strong>
+                        <span className="zf-badge">{t.status}</span>
+                      </div>
+                      <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: 2 }}>
+                        {new Date(t.created_at).toLocaleString()}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
+      {/* 2. BOTS & TEAM ROOMS */}
       {tab === "bots" && (
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.9rem" }}>
           <div className="zf-card" style={{ padding: "0.9rem", display: "grid", gap: "0.55rem", alignContent: "start" }}>
             <h4 style={{ margin: 0 }}>通知机器人通道 (企微 / 飞书 / 钉钉 / Webhook)</h4>
-            <div style={{ display: "flex", gap: "0.4rem" }}>
-              <select className="zf-select" style={{ width: 120 }} value={botChannel} onChange={(e) => setBotChannel(e.target.value)}>
+            <div style={{ display: "grid", gridTemplateColumns: "110px 1fr 1fr", gap: "0.45rem" }}>
+              <select className="zf-select" value={botChannel} onChange={(e) => setBotChannel(e.target.value)}>
                 <option value="feishu">飞书</option>
                 <option value="wecom">企业微信</option>
                 <option value="dingtalk">钉钉</option>
                 <option value="webhook">Webhook</option>
               </select>
-              <input className="zf-input" placeholder="通道名称" value={botName} onChange={(e) => setBotName(e.target.value)} />
+              <input className="zf-input" placeholder="名称" value={botName} onChange={(e) => setBotName(e.target.value)} />
+              <input className="zf-input" type="password" placeholder="HMAC 签名密钥 (可选)" value={botSecret} onChange={(e) => setBotSecret(e.target.value)} />
             </div>
-            <input className="zf-input" placeholder="Webhook URL" value={botUrl} onChange={(e) => setBotUrl(e.target.value)} />
-            <button
-              className="zf-btn zf-btn-primary"
-              onClick={() =>
-                botName.trim() &&
-                botUrl.trim() &&
-                void flowExtApi.createBot({ project_id: activeProjectId, scope: activeProjectId ? "project" : "platform", channel: botChannel, name: botName.trim(), webhook_url: botUrl.trim() }).then(() => {
-                  setBotName("");
-                  setBotUrl("");
-                  void loadAll();
-                })
-              }
-            >
-              添加通知机器人
-            </button>
+            <input className="zf-input" placeholder="Webhook URL (https://...)" value={botUrl} onChange={(e) => setBotUrl(e.target.value)} />
+            <div style={{ display: "flex", gap: 6 }}>
+              <input className="zf-input" placeholder="消息模板" value={botTemplate} onChange={(e) => setBotTemplate(e.target.value)} />
+              <button
+                className="zf-btn zf-btn-primary"
+                onClick={() =>
+                  botName.trim() &&
+                  botUrl.trim() &&
+                  void flowExtApi
+                    .createBot({
+                      project_id: activeProjectId,
+                      scope: activeProjectId ? "project" : "platform",
+                      channel: botChannel,
+                      name: botName.trim(),
+                      webhook_url: botUrl.trim(),
+                      secret: botSecret.trim() || undefined,
+                      message_template: botTemplate,
+                    })
+                    .then(() => {
+                      setBotName("");
+                      setBotUrl("");
+                      setBotSecret("");
+                      ui.success("通知机器人已保存");
+                      return loadAll();
+                    })
+                    .catch((e) => ui.error(String(e)))
+                }
+              >
+                添加通道
+              </button>
+            </div>
             {bots.map((b) => (
-              <div key={b.id} style={{ padding: "0.55rem", border: "1px solid var(--border-subtle)", borderRadius: 6, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span><strong>{b.name}</strong> <span className="zf-badge">{b.channel}</span></span>
-                <div style={{ display: "flex", gap: "0.35rem" }}>
-                  <button className="zf-btn" onClick={() => void flowExtApi.testBot(b.id).then(() => { setMsg("已投递测试消息"); void loadAll(); })}>测试</button>
-                  <button className="zf-btn" onClick={() => void flowExtApi.deleteBot(b.id).then(loadAll)}>删除</button>
+              <div key={b.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "0.82rem", borderBottom: "1px solid var(--border-subtle)", padding: "0.35rem 0" }}>
+                <span>
+                  <strong>{b.name}</strong> <span className="zf-badge">{b.channel}</span>{" "}
+                  <span className="zf-badge">{b.enabled ? "启用" : "停用"}</span>
+                </span>
+                <div style={{ display: "flex", gap: 4 }}>
+                  <button className="zf-btn" onClick={() => void flowExtApi.toggleBot(b.id).then(loadAll).catch((e) => ui.error(String(e)))}>
+                    {b.enabled ? "停用" : "启用"}
+                  </button>
+                  <button className="zf-btn" onClick={() => void flowExtApi.testBot(b.id).then(loadAll).then(() => ui.info("已发送测试推送")).catch((e) => ui.error(String(e)))}>
+                    测试
+                  </button>
+                  <button className="zf-btn zf-btn-danger" onClick={() => void flowExtApi.deleteBot(b.id).then(loadAll).catch((e) => ui.error(String(e)))}>
+                    <IconTrash size={12} />
+                  </button>
                 </div>
               </div>
             ))}
-            <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
-              最近投递 ({deliveries.length}): {deliveries.slice(0, 3).map((d) => `${d.event_type}:${d.status}`).join(" | ")}
+            <div style={{ marginTop: 6, fontSize: "0.78rem", color: "var(--text-muted)" }}>
+              最近投递记录 ({deliveries.length})：
+              {deliveries.slice(0, 5).map((d) => (
+                <div key={d.id}>
+                  [{d.status} {d.response_code ?? ""}] {d.event_type} · {new Date(d.created_at).toLocaleTimeString()}
+                </div>
+              ))}
             </div>
           </div>
 
           <div className="zf-card" style={{ padding: "0.9rem", display: "grid", gap: "0.55rem", alignContent: "start" }}>
-            <h4 style={{ margin: 0 }}>团队多人协作室</h4>
-            {activeProjectId ? (
-              <>
-                <div style={{ display: "flex", gap: "0.4rem" }}>
-                  <input className="zf-input" placeholder="协作室名称..." value={roomTitle} onChange={(e) => setRoomTitle(e.target.value)} />
-                  <button
-                    className="zf-btn zf-btn-primary"
-                    onClick={() =>
-                      roomTitle.trim() &&
-                      void flowExtApi.createRoom(activeProjectId, roomTitle.trim()).then((rm) => {
-                        setRoomTitle("");
-                        setActiveRoomId(rm.id);
-                        void loadAll();
-                      })
-                    }
-                  >
-                    新建
+            <h4 style={{ margin: 0 }}>团队多人实时协作室</h4>
+            <div style={{ display: "flex", gap: "0.4rem" }}>
+              <input className="zf-input" placeholder="协作室名称..." value={roomTitle} onChange={(e) => setRoomTitle(e.target.value)} />
+              <button
+                className="zf-btn zf-btn-primary"
+                disabled={!activeProjectId}
+                onClick={() =>
+                  activeProjectId &&
+                  roomTitle.trim() &&
+                  void flowExtApi
+                    .createRoom(activeProjectId, roomTitle.trim())
+                    .then((rm) => {
+                      setRoomTitle("");
+                      setActiveRoomId(rm.id);
+                      return loadAll();
+                    })
+                    .catch((e) => ui.error(String(e)))
+                }
+              >
+                <IconPlus size={13} /> 创建
+              </button>
+            </div>
+            <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
+              {rooms.map((rm) => (
+                <div key={rm.id} style={{ display: "inline-flex", gap: 2 }}>
+                  <button className={`zf-btn ${activeRoomId === rm.id ? "zf-btn-primary" : ""}`} onClick={() => setActiveRoomId(rm.id)}>
+                    # {rm.title}
                   </button>
-                </div>
-                <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
-                  {rooms.map((rm) => (
-                    <button key={rm.id} className={`zf-btn ${activeRoomId === rm.id ? "zf-btn-primary" : ""}`} onClick={() => setActiveRoomId(rm.id)}>
-                      # {rm.title}
-                    </button>
-                  ))}
-                </div>
-                {activeRoomId && (
-                  <div style={{ display: "grid", gap: "0.4rem" }}>
-                    <div style={{ maxHeight: 180, overflowY: "auto", background: "var(--bg-subtle)", padding: "0.5rem", borderRadius: 6, fontSize: "0.82rem" }}>
-                      {roomMsgs.map((m) => (
-                        <div key={m.id} style={{ marginBottom: "0.3rem" }}>
-                          <strong>[{m.sender_type}]</strong> {m.content}
-                        </div>
-                      ))}
-                    </div>
-                    <div style={{ display: "flex", gap: "0.4rem" }}>
-                      <input className="zf-input" placeholder="在协作室发言..." value={roomInput} onChange={(e) => setRoomInput(e.target.value)} />
-                      <button
-                        className="zf-btn zf-btn-primary"
-                        onClick={() =>
-                          roomInput.trim() &&
-                          void flowExtApi.postRoomMessage(activeRoomId, roomInput.trim()).then(() => {
-                            setRoomInput("");
-                            void flowExtApi.listRoomMessages(activeRoomId).then((r) => setRoomMsgs(r.items));
+                  {activeProjectId && (
+                    <button
+                      className="zf-btn zf-btn-danger"
+                      style={{ padding: "0.2rem 0.45rem" }}
+                      onClick={() =>
+                        void flowExtApi
+                          .deleteRoom(activeProjectId, rm.id)
+                          .then(() => {
+                            if (activeRoomId === rm.id) setActiveRoomId(null);
+                            return loadAll();
                           })
-                        }
-                      >
-                        发送
-                      </button>
-                    </div>
+                          .catch((e) => ui.error(String(e)))
+                      }
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div style={{ maxHeight: 230, overflowY: "auto", background: "var(--bg-subtle)", borderRadius: 6, padding: "0.55rem", display: "grid", gap: 6 }}>
+              {roomMsgs.map((m) => (
+                <div key={m.id} style={{ fontSize: "0.8rem" }}>
+                  <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                    [{m.sender_type}] · {new Date(m.created_at).toLocaleTimeString()}
                   </div>
-                )}
-              </>
-            ) : (
-              <div style={{ color: "var(--text-muted)", fontSize: "0.82rem" }}>请先选择项目</div>
+                  <RichMarkdown text={m.content} />
+                </div>
+              ))}
+              {roomMsgs.length === 0 && <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>选择或新建协作室后开始协同讨论。</span>}
+            </div>
+            {activeRoomId && (
+              <div style={{ display: "flex", gap: "0.4rem" }}>
+                <input
+                  className="zf-input"
+                  placeholder="发送消息 (@mention / Markdown)..."
+                  value={roomInput}
+                  onChange={(e) => setRoomInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && roomInput.trim()) {
+                      void flowExtApi
+                        .postRoomMessage(activeRoomId, roomInput.trim())
+                        .then((m) => {
+                          setRoomInput("");
+                          setRoomMsgs((p) => [...p, m]);
+                        })
+                        .catch((err) => ui.error(String(err)));
+                    }
+                  }}
+                />
+                <button
+                  className="zf-btn zf-btn-primary"
+                  onClick={() =>
+                    roomInput.trim() &&
+                    void flowExtApi
+                      .postRoomMessage(activeRoomId, roomInput.trim())
+                      .then((m) => {
+                        setRoomInput("");
+                        setRoomMsgs((p) => [...p, m]);
+                      })
+                      .catch((e) => ui.error(String(e)))
+                  }
+                >
+                  发送
+                </button>
+              </div>
             )}
           </div>
         </div>
       )}
 
+      {/* 3. EXTENDED SCHEDULES & SHARED MARKET */}
       {tab === "schedules" && (
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
-          <div className="zf-card" style={{ padding: "0.9rem", display: "grid", gap: "0.55rem", alignContent: "start" }}>
-            <h4 style={{ margin: 0 }}>新建 AI 直达 / 工作流定时任务</h4>
-            <input className="zf-input" placeholder="任务名称" value={schedName} onChange={(e) => setSchedName(e.target.value)} />
-            <div style={{ display: "flex", gap: "0.4rem" }}>
-              <input className="zf-input" value={schedCron} onChange={(e) => setSchedCron(e.target.value)} />
-              <button className="zf-btn" onClick={() => void flowExtApi.previewCron(schedCron).then((r) => setCronPreview(r.next_occurrences))}>
-                预览下次触发
+        <div style={{ display: "grid", gap: "0.9rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.9rem" }}>
+            <div className="zf-card" style={{ padding: "0.9rem", display: "grid", gap: "0.55rem", alignContent: "start" }}>
+              <h4 style={{ margin: 0 }}>新建 AI 定时任务 / 自动触发器</h4>
+              <input className="zf-input" placeholder="任务名称..." value={schedName} onChange={(e) => setSchedName(e.target.value)} />
+              <div style={{ display: "flex", gap: "0.4rem" }}>
+                <input className="zf-input" placeholder="Cron (如 0 9 * * 1-5)" value={schedCron} onChange={(e) => setSchedCron(e.target.value)} />
+                <button
+                  className="zf-btn"
+                  onClick={() =>
+                    void flowExtApi
+                      .previewCron(schedCron)
+                      .then((r) => setCronPreview(r.next_occurrences))
+                      .catch((e) => ui.error(String(e)))
+                  }
+                >
+                  预览触发时间
+                </button>
+              </div>
+              {cronPreview.length > 0 && (
+                <div style={{ fontSize: "0.75rem", color: "var(--text-muted)", background: "var(--bg-subtle)", padding: 6, borderRadius: 6 }}>
+                  {cronPreview.map((t, i) => <div key={i}>#{i + 1}: {new Date(t).toLocaleString()}</div>)}
+                </div>
+              )}
+              <div style={{ display: "grid", gridTemplateColumns: "145px 1fr", gap: 6 }}>
+                <select className="zf-select" value={schedMode} onChange={(e) => setSchedMode(e.target.value)}>
+                  <option value="ai_prompt">AI Prompt 任务</option>
+                  <option value="workflow">工作流 DAG</option>
+                </select>
+                <select className="zf-select" value={schedWfId} onChange={(e) => setSchedWfId(e.target.value)}>
+                  <option value="">默认项目工作流</option>
+                  {workflows.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                </select>
+              </div>
+              <textarea className="zf-textarea" rows={3} placeholder="AI 提示词模板..." value={schedPrompt} onChange={(e) => setSchedPrompt(e.target.value)} />
+              <button
+                className="zf-btn zf-btn-primary"
+                disabled={!activeProjectId}
+                onClick={() =>
+                  activeProjectId &&
+                  schedName.trim() &&
+                  void flowExtApi
+                    .createExtSchedule(activeProjectId, {
+                      name: schedName.trim(),
+                      cron_expr: schedCron.trim(),
+                      task_mode: schedMode,
+                      prompt_template: schedPrompt,
+                      workflow_id: schedWfId || undefined,
+                    })
+                    .then(() => {
+                      setSchedName("");
+                      ui.success("已创建 AI 定时任务");
+                      return loadAll();
+                    })
+                    .catch((e) => ui.error(String(e)))
+                }
+              >
+                保存定时任务
               </button>
             </div>
-            <select className="zf-select" value={schedMode} onChange={(e) => setSchedMode(e.target.value)}>
-              <option value="ai_prompt">AI Prompt 免工作流直达 (skipDispatch)</option>
-              <option value="workflow">工作流 DAG 定时派发</option>
-            </select>
-            <textarea className="zf-input" rows={2} value={schedPrompt} onChange={(e) => setSchedPrompt(e.target.value)} />
-            <button
-              className="zf-btn zf-btn-primary"
-              disabled={!activeProjectId || !schedName.trim()}
-              onClick={() =>
-                activeProjectId &&
-                void flowExtApi.createExtSchedule(activeProjectId, {
-                  name: schedName.trim(),
-                  cron_expr: schedCron.trim(),
-                  task_mode: schedMode,
-                  prompt_template: schedPrompt,
-                  workflow_id: workflows[0]?.id,
-                }).then(() => setMsg("定时任务已创建"))
-              }
-            >
-              创建定时任务
-            </button>
-            {cronPreview.length > 0 && (
-              <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
-                未来触发时间: {cronPreview.map((t) => new Date(t).toLocaleString()).join(" · ")}
+
+            <div className="zf-card" style={{ padding: "0.9rem", display: "grid", gap: "0.55rem", alignContent: "start" }}>
+              <h4 style={{ margin: 0 }}>共享定时任务市场 ({sharedDb.length + sharedBuiltins.length})</h4>
+              <div style={{ display: "grid", gap: 6, padding: "0.55rem", borderRadius: 6, background: "var(--bg-subtle)" }}>
+                <div style={{ fontSize: "0.78rem", fontWeight: 600 }}>发布当前模板至共享市场：</div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1.4fr auto", gap: 4 }}>
+                  <input className="zf-input" placeholder="slug (如 daily-qa)" value={pubSlug} onChange={(e) => setPubSlug(e.target.value)} />
+                  <input className="zf-input" placeholder="模板说明" value={pubDesc} onChange={(e) => setPubDesc(e.target.value)} />
+                  <button
+                    className="zf-btn"
+                    onClick={() =>
+                      pubSlug.trim() &&
+                      void flowExtApi
+                        .publishSharedSchedule({
+                          slug: pubSlug.trim(),
+                          name: schedName.trim() || pubSlug.trim(),
+                          description: pubDesc.trim(),
+                          cron_expr: schedCron.trim(),
+                          task_mode: schedMode,
+                          prompt_template: schedPrompt,
+                        })
+                        .then(() => {
+                          setPubSlug("");
+                          setPubDesc("");
+                          ui.success("已发布到共享定时任务市场");
+                          return loadAll();
+                        })
+                        .catch((e) => ui.error(String(e)))
+                    }
+                  >
+                    发布
+                  </button>
+                </div>
+              </div>
+              {sharedDb.map((s) => (
+                <div key={s.id} style={{ padding: "0.55rem", borderRadius: 6, border: "1px solid var(--border-subtle)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <div>
+                    <strong style={{ fontSize: "0.84rem" }}>{s.name}</strong> <span className="zf-badge">v{s.latest_version} · ↓{s.install_count}</span>
+                    <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>{s.description} · <code>{s.cron_expr}</code></div>
+                  </div>
+                  <button
+                    className="zf-btn zf-btn-primary"
+                    disabled={!activeProjectId}
+                    onClick={() =>
+                      activeProjectId &&
+                      void flowExtApi
+                        .installSharedSchedule(s.id, { project_id: activeProjectId })
+                        .then(() => {
+                          ui.success(`已安装「${s.name}」`);
+                          return loadAll();
+                        })
+                        .catch((e) => ui.error(String(e)))
+                    }
+                  >
+                    安装
+                  </button>
+                </div>
+              ))}
+              {sharedBuiltins.map((s) => (
+                <div key={s.slug} style={{ padding: "0.55rem", borderRadius: 6, border: "1px solid var(--border-subtle)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <div>
+                    <strong style={{ fontSize: "0.84rem" }}>{s.name}</strong> <span className="zf-badge">官方内置</span>
+                    <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>{s.description} · <code>{s.cron_expr}</code></div>
+                  </div>
+                  <button
+                    className="zf-btn"
+                    disabled={!activeProjectId}
+                    onClick={() =>
+                      activeProjectId &&
+                      void flowExtApi
+                        .createExtSchedule(activeProjectId, {
+                          name: s.name,
+                          cron_expr: s.cron_expr,
+                          task_mode: s.task_mode,
+                          prompt_template: s.prompt_template,
+                        })
+                        .then(() => {
+                          ui.success(`已安装「${s.name}」`);
+                          return loadAll();
+                        })
+                        .catch((e) => ui.error(String(e)))
+                    }
+                  >
+                    安装
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* 已有定时任务管理清单 + 执行历史 */}
+          <div className="zf-card" style={{ display: "grid", gap: "0.65rem" }}>
+            <strong>项目扩展定时任务列表 ({extSchedules.length})</strong>
+            {extSchedules.map((sc) => (
+              <div key={sc.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid var(--border-subtle)", padding: "0.45rem 0", flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <strong>{sc.name}</strong> <code style={{ fontFamily: "var(--font-mono)" }}>{sc.cron_expr}</code>{" "}
+                  <span className="zf-badge">{sc.task_mode}</span>{" "}
+                  <span className="zf-badge">{sc.enabled ? "启用" : "停用"}</span>
+                  {sc.next_run_at && (
+                    <span style={{ fontSize: "0.74rem", color: "var(--text-muted)", marginLeft: 8 }}>
+                      下次: {new Date(sc.next_run_at).toLocaleString()}
+                    </span>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: 4 }}>
+                  {activeProjectId && (
+                    <>
+                      <button className="zf-btn zf-btn-primary" style={{ fontSize: "0.75rem" }} onClick={() => void flowExtApi.runScheduleExtNow(activeProjectId, sc.id).then(() => { setSelectedSchedId(sc.id); ui.success("已立即执行"); return loadAll(); }).catch((e) => ui.error(String(e)))}>
+                        <IconPlay size={12} /> 立即执行
+                      </button>
+                      <button className="zf-btn" style={{ fontSize: "0.75rem" }} onClick={() => void flowApi.toggleSchedule(activeProjectId, sc.id, !sc.enabled).then(loadAll).catch((e) => ui.error(String(e)))}>
+                        {sc.enabled ? "停用" : "启用"}
+                      </button>
+                      <button className={`zf-btn ${selectedSchedId === sc.id ? "zf-btn-primary" : ""}`} style={{ fontSize: "0.75rem" }} onClick={() => setSelectedSchedId(selectedSchedId === sc.id ? null : sc.id)}>
+                        <IconClock size={12} /> 执行历史
+                      </button>
+                      <button className="zf-btn zf-btn-danger" style={{ fontSize: "0.75rem" }} onClick={() => void flowApi.deleteSchedule(activeProjectId, sc.id).then(loadAll).catch((e) => ui.error(String(e)))}>
+                        <IconTrash size={12} />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+
+            {selectedSchedId && (
+              <div style={{ padding: 10, borderRadius: 8, background: "var(--bg-subtle)", display: "grid", gap: 6 }}>
+                <strong style={{ fontSize: "0.82rem" }}>调度执行轨迹 ({schedExecs.length})</strong>
+                {schedExecs.length === 0 ? (
+                  <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>尚无执行记录</span>
+                ) : (
+                  schedExecs.map((ex) => (
+                    <div key={ex.id} style={{ borderBottom: "1px solid var(--border-subtle)", paddingBottom: 4, fontSize: "0.78rem" }}>
+                      <div>
+                        <span className="zf-badge">{ex.status}</span> <strong>{ex.summary}</strong>{" "}
+                        <span style={{ color: "var(--text-muted)" }}>{new Date(ex.started_at).toLocaleString()}</span>
+                      </div>
+                      {ex.output_text && <pre style={{ margin: "4px 0 0", whiteSpace: "pre-wrap", color: "var(--text-muted)" }}>{ex.output_text}</pre>}
+                    </div>
+                  ))
+                )}
               </div>
             )}
           </div>
+        </div>
+      )}
 
-          <div className="zf-card" style={{ padding: "0.9rem", display: "grid", gap: "0.5rem", alignContent: "start" }}>
-            <h4 style={{ margin: 0 }}>共享定时任务模板市场</h4>
-            {sharedScheds.map((s) => (
-              <div key={s.slug} style={{ padding: "0.6rem", border: "1px solid var(--border-subtle)", borderRadius: 6, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div>
-                  <strong>{s.name}</strong> <span className="zf-badge">{s.cron_expr}</span>
-                  <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>{s.description}</div>
-                </div>
+      {/* 4. RSI SELF-EVOLUTION WORKBENCH */}
+      {tab === "evolution" && (
+        <div style={{ display: "grid", gap: "0.85rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.85rem" }}>
+            <div className="zf-card" style={{ padding: "0.9rem", display: "grid", gap: "0.55rem" }}>
+              <h4 style={{ margin: 0 }}>提交优化提案 (Role / Rule / Verification Gate / Workflow)</h4>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 110px", gap: 6 }}>
+                <select className="zf-select" value={propAssetKind} onChange={(e) => setPropAssetKind(e.target.value)}>
+                  <option value="verification_gate">verification_gate</option>
+                  <option value="rule">rule</option>
+                  <option value="role_prompt">role_prompt</option>
+                  <option value="workflow_template">workflow_template</option>
+                </select>
+                <select className="zf-select" value={propLevel} onChange={(e) => setPropLevel(Number(e.target.value))}>
+                  <option value={1}>Level 1 (安全)</option>
+                  <option value={2}>Level 2 (策略)</option>
+                  <option value={3}>Level 3 (重构)</option>
+                </select>
+              </div>
+              <input className="zf-input" placeholder="优化动机与发现的问题（如 编译门禁失败率偏高）" value={propRationale} onChange={(e) => setPropRationale(e.target.value)} />
+              <textarea className="zf-textarea" rows={3} value={propPatch} onChange={(e) => setPropPatch(e.target.value)} />
+              <button
+                className="zf-btn zf-btn-primary"
+                disabled={!activeProjectId}
+                onClick={() =>
+                  activeProjectId &&
+                  propRationale.trim() &&
+                  void flowExtApi
+                    .createEvolutionProposal(activeProjectId, {
+                      asset_kind: propAssetKind,
+                      asset_name: "default-asset",
+                      rationale: propRationale.trim(),
+                      patch_content: propPatch,
+                      level: propLevel,
+                    })
+                    .then(() => {
+                      setPropRationale("");
+                      ui.success("已生成进化提案");
+                      return loadAll();
+                    })
+                    .catch((e) => ui.error(String(e)))
+                }
+              >
+                生成进化提案
+              </button>
+            </div>
+
+            <div className="zf-card" style={{ padding: "0.9rem", display: "grid", gap: "0.55rem", alignContent: "start" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <h4 style={{ margin: 0 }}>问题诊断记录 ({filteredFindings.length})</h4>
+                <select className="zf-select" style={{ width: 110 }} value={findingSeverityFilter} onChange={(e) => setFindingSeverityFilter(e.target.value)}>
+                  <option value="">全部级别</option>
+                  <option value="critical">critical</option>
+                  <option value="warning">warning</option>
+                  <option value="info">info</option>
+                </select>
+              </div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <select className="zf-select" style={{ width: 100 }} value={findingSeverity} onChange={(e) => setFindingSeverity(e.target.value)}>
+                  <option value="warning">warning</option>
+                  <option value="critical">critical</option>
+                  <option value="info">info</option>
+                </select>
+                <input className="zf-input" placeholder="新增问题诊断结论..." value={findingTitle} onChange={(e) => setFindingTitle(e.target.value)} />
                 <button
                   className="zf-btn"
                   disabled={!activeProjectId}
                   onClick={() =>
                     activeProjectId &&
-                    void flowExtApi.createExtSchedule(activeProjectId, {
-                      name: s.name,
-                      cron_expr: s.cron_expr,
-                      task_mode: s.task_mode,
-                      prompt_template: s.prompt_template,
-                      workflow_id: workflows[0]?.id,
-                    }).then(() => setMsg(`已一键安装模板「${s.name}」`))
+                    findingTitle.trim() &&
+                    void flowExtApi
+                      .createEvolutionFinding(activeProjectId, {
+                        asset_kind: propAssetKind,
+                        title: findingTitle.trim(),
+                        severity: findingSeverity,
+                      })
+                      .then(() => {
+                        setFindingTitle("");
+                        return loadAll();
+                      })
+                      .catch((e) => ui.error(String(e)))
                   }
                 >
-                  安装
+                  记录
                 </button>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {tab === "evolution" && (
-        <div style={{ display: "grid", gap: "0.85rem" }}>
-          <div className="zf-card" style={{ padding: "0.9rem", display: "grid", gap: "0.5rem" }}>
-            <h4 style={{ margin: 0 }}>发起自我进化提案 (Finding → Replay → Canary → Release / Rollback)</h4>
-            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-              <input className="zf-input" style={{ width: 180 }} placeholder="目标规则/角色 key" value={propAsset} onChange={(e) => setPropAsset(e.target.value)} />
-              <input className="zf-input" style={{ flex: 1 }} placeholder="诊断动机..." value={propRationale} onChange={(e) => setPropRationale(e.target.value)} />
-              <button
-                className="zf-btn zf-btn-primary"
-                disabled={!activeProjectId || !propRationale.trim()}
-                onClick={() =>
-                  activeProjectId &&
-                  void flowExtApi.createEvolutionProposal(activeProjectId, {
-                    asset_kind: "rule",
-                    asset_name: propAsset.trim(),
-                    rationale: propRationale.trim(),
-                    patch_content: propPatch,
-                  }).then(() => {
-                    setPropRationale("");
-                    void loadAll();
-                  })
-                }
-              >
-                提交进化提案
-              </button>
-            </div>
-            <textarea className="zf-input" rows={2} value={propPatch} onChange={(e) => setPropPatch(e.target.value)} />
-          </div>
-
-          {proposals.map((p) => (
-            <div key={p.id} className="zf-card" style={{ padding: "0.8rem", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.6rem" }}>
-              <div>
-                <strong>{p.asset_name}</strong> <span className="zf-badge">{p.status}</span> <span className="zf-badge">Canary {p.canary_percent}%</span>
-                <div style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>{p.rationale}</div>
-              </div>
-              <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
-                <button className="zf-btn" onClick={() => void flowExtApi.replayProposal(p.id).then(loadAll)}>回放验证</button>
-                <button className="zf-btn" onClick={() => void flowExtApi.canaryProposal(p.id, 25).then(loadAll)}>灰度 25%</button>
-                <button className="zf-btn zf-btn-primary" onClick={() => void flowExtApi.releaseProposal(p.id).then(loadAll)}>全量发布</button>
-                <button className="zf-btn" onClick={() => void flowExtApi.rollbackProposal(p.id).then(loadAll)}>回滚</button>
-              </div>
-            </div>
-          ))}
-
-          {findings.length > 0 && (
-            <div className="zf-card" style={{ padding: "0.8rem" }}>
-              <strong>诊断发现 ({findings.length})</strong>
-              {findings.map((f) => (
-                <div key={f.id} style={{ fontSize: "0.8rem", padding: "0.3rem 0" }}>
-                  <span className="zf-badge">{f.severity}</span> {f.title} ({f.status})
+              {filteredFindings.slice(0, 6).map((f) => (
+                <div key={f.id} style={{ fontSize: "0.78rem", borderBottom: "1px solid var(--border-subtle)", padding: "0.25rem 0" }}>
+                  <span className="zf-badge">{f.severity}</span> <strong>{f.title}</strong> ({f.status})
                 </div>
               ))}
             </div>
-          )}
+          </div>
+
+          {proposals.map((p) => {
+            const canaryPct = canaryPctMap[p.id] ?? (p.canary_percent || 25);
+            const baseSr = Number(p.baseline_metrics_json?.success_rate ?? 0);
+            const replaySr = Number(p.replay_metrics_json?.projected_success_rate ?? 0);
+            return (
+              <div key={p.id} className="zf-card" style={{ padding: "0.9rem", display: "grid", gap: "0.55rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                  <div>
+                    <span className="zf-badge">{p.asset_kind} · L{p.level}</span>{" "}
+                    <strong style={{ marginLeft: 4 }}>{p.rationale}</strong>
+                  </div>
+                  <span className="zf-badge">状态: {p.status} · 灰度 {p.canary_percent}%</span>
+                </div>
+
+                <div style={{ display: "flex", gap: "1rem", fontSize: "0.78rem", color: "var(--text-muted)", flexWrap: "wrap" }}>
+                  <span>基线成功率: <strong>{(baseSr * 100).toFixed(1)}%</strong></span>
+                  {replaySr > 0 && (
+                    <span style={{ color: "var(--status-success)" }}>
+                      回放预测成功率: <strong>{(replaySr * 100).toFixed(1)}%</strong>
+                    </span>
+                  )}
+                </div>
+
+                {p.patch_content && <DiffViewer diffText={p.patch_content} />}
+
+                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+                  <button className="zf-btn" onClick={() => void flowExtApi.replayProposal(p.id).then(loadAll).then(() => ui.success("历史回放完成")).catch((e) => ui.error(String(e)))}>
+                    历史回放 Replay
+                  </button>
+                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                    <input
+                      type="range"
+                      min={5}
+                      max={100}
+                      step={5}
+                      value={canaryPct}
+                      onChange={(e) => setCanaryPctMap((m) => ({ ...m, [p.id]: Number(e.target.value) }))}
+                    />
+                    <span style={{ fontSize: "0.75rem" }}>{canaryPct}%</span>
+                    <button className="zf-btn" onClick={() => void flowExtApi.canaryProposal(p.id, canaryPct).then(loadAll).then(() => ui.info(`已设置灰度 ${canaryPct}%`)).catch((e) => ui.error(String(e)))}>
+                      灰度 Canary
+                    </button>
+                  </div>
+                  <button className="zf-btn zf-btn-primary" onClick={() => void flowExtApi.releaseProposal(p.id).then(loadAll).then(() => ui.success("已正式发布生效")).catch((e) => ui.error(String(e)))}>
+                    <IconCheck size={13} /> 正式发布
+                  </button>
+                  <button className="zf-btn zf-btn-danger" onClick={() => void flowExtApi.rollbackProposal(p.id).then(loadAll).then(() => ui.info("已回滚提案")).catch((e) => ui.error(String(e)))}>
+                    回滚
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

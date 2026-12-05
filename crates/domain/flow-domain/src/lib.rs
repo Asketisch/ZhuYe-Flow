@@ -5,6 +5,7 @@
 
 #![deny(warnings)]
 
+pub mod cron;
 pub mod executors;
 pub mod git_repo;
 pub mod graph;

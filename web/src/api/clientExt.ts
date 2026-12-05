@@ -12,18 +12,24 @@ import type {
   HostTrustItem,
   KnowledgeConnectorItem,
   KnowledgeSearchHitItem,
+  KnowledgeUsageItem,
   McpMarketItem,
   MrDeliveryItem,
   NotificationBotItem,
   NotificationDeliveryItem,
+  PlatformUserItem,
   ProjectJoinRequestItem,
   RoomMessageItem,
   RunEvaluationItem,
   RunPreviewItem,
   RunnerItem,
+  RunnerTaskItem,
+  ScheduleExecutionItem,
+  ScheduleExtItem,
   SkillHubItem,
   TeamRoomItem,
   UserGitCredItem,
+  DomainAssignmentItem,
 } from "../types/flowExt";
 
 export const flowExtApi = {
@@ -66,10 +72,22 @@ export const flowExtApi = {
     }),
   disconnectGithub: () => apiFetch<{ connected: boolean }>("/auth/github", { method: "DELETE" }),
   listHostTrust: () => apiFetch<{ items: HostTrustItem[] }>("/platform/hosts"),
-  saveHostTrust: (payload: { kind: string; host: string; port?: number; fingerprint?: string }) =>
+  saveHostTrust: (payload: {
+    kind: string;
+    host: string;
+    port?: number;
+    fingerprint?: string;
+    pinned_cert_pem?: string;
+  }) =>
     apiFetch<HostTrustItem>("/platform/hosts", { method: "POST", body: JSON.stringify(payload) }),
   deleteHostTrust: (id: string) =>
     apiFetch<{ deleted: boolean }>(`/platform/hosts/${id}`, { method: "DELETE" }),
+  listPlatformUsers: () => apiFetch<{ items: PlatformUserItem[] }>("/users"),
+  resetAccountPassword: (uid: string, new_password: string) =>
+    apiFetch<{ reset: boolean }>(`/platform/accounts/${uid}/reset-password`, {
+      method: "POST",
+      body: JSON.stringify({ new_password }),
+    }),
   disableAccount: (uid: string) =>
     apiFetch<{ user_id: string; is_active: boolean }>(`/platform/accounts/${uid}/disable`, {
       method: "POST",
@@ -93,6 +111,10 @@ export const flowExtApi = {
       method: "POST",
       body: JSON.stringify({ business_domain_id, note }),
     }),
+  listDomainAssignments: (projectId: string) =>
+    apiFetch<{ items: DomainAssignmentItem[] }>(`/projects/${projectId}/business-domain-assignments`),
+  getDomainReport: (days = 30) =>
+    apiFetch<{ items: Array<Record<string, unknown>> }>(`/business-domain-report?days=${days}`),
   archiveProject: (projectId: string) =>
     apiFetch<{ archived: boolean }>(`/projects/${projectId}`, { method: "DELETE" }),
   restoreProject: (projectId: string) =>
@@ -103,6 +125,10 @@ export const flowExtApi = {
     apiFetch<ProjectJoinRequestItem>(`/projects/${projectId}/join-requests`, {
       method: "POST",
       body: JSON.stringify({ requested_role, reason }),
+    }),
+  withdrawJoinRequest: (id: string) =>
+    apiFetch<ProjectJoinRequestItem>(`/project-join-requests/${id}/withdraw`, {
+      method: "POST",
     }),
   decideJoinRequest: (id: string, approve: boolean, note = "") =>
     apiFetch<ProjectJoinRequestItem>(
@@ -139,11 +165,20 @@ export const flowExtApi = {
     }),
   deleteKnowledge: (id: string) =>
     apiFetch<{ deleted: boolean }>(`/knowledge/connectors/${id}`, { method: "DELETE" }),
-  searchKnowledge: (query: string, projectId?: string) =>
+  searchKnowledge: (query: string, projectId?: string, connectorId?: string) =>
     apiFetch<{ items: KnowledgeSearchHitItem[] }>("/knowledge/search", {
       method: "POST",
-      body: JSON.stringify({ query, project_id: projectId || null, limit: 10 }),
+      body: JSON.stringify({
+        query,
+        project_id: projectId || null,
+        connector_id: connectorId || null,
+        limit: 20,
+      }),
     }),
+  listKnowledgeUsage: (projectId?: string) =>
+    apiFetch<{ items: KnowledgeUsageItem[] }>(
+      `/knowledge/usage${projectId ? `?project_id=${projectId}` : ""}`,
+    ),
   listMcpMarket: (q = "") =>
     apiFetch<{ items: McpMarketItem[] }>(`/mcp-market${q ? `?q=${encodeURIComponent(q)}` : ""}`),
   installMcpMarket: (slug: string, project_id?: string | null) =>
@@ -181,6 +216,8 @@ export const flowExtApi = {
     }),
   testBot: (id: string) =>
     apiFetch<NotificationDeliveryItem>(`/notification-bots/${id}/test`, { method: "POST" }),
+  toggleBot: (id: string) =>
+    apiFetch<NotificationBotItem>(`/notification-bots/${id}/toggle`, { method: "POST" }),
   deleteBot: (id: string) =>
     apiFetch<{ deleted: boolean }>(`/notification-bots/${id}`, { method: "DELETE" }),
   listDeliveries: () => apiFetch<{ items: NotificationDeliveryItem[] }>("/notification-deliveries"),
@@ -191,6 +228,8 @@ export const flowExtApi = {
       method: "POST",
       body: JSON.stringify({ title, description, topic }),
     }),
+  deleteRoom: (projectId: string, roomId: string) =>
+    apiFetch<{ deleted: boolean }>(`/projects/${projectId}/rooms/${roomId}`, { method: "DELETE" }),
   listRoomMessages: (roomId: string) =>
     apiFetch<{ items: RoomMessageItem[] }>(`/rooms/${roomId}/messages`),
   postRoomMessage: (roomId: string, content: string) =>
@@ -224,7 +263,17 @@ export const flowExtApi = {
   closeIssue: (issueId: string) =>
     apiFetch<Record<string, unknown>>(`/issues/${issueId}/close`, { method: "POST" }),
   listMrs: (projectId: string) => apiFetch<{ items: MrDeliveryItem[] }>(`/projects/${projectId}/mrs`),
-  createMr: (projectId: string, payload: { issue_id?: string; mr_url: string; title: string }) =>
+  createMr: (
+    projectId: string,
+    payload: {
+      issue_id?: string;
+      run_id?: string;
+      mr_url: string;
+      title: string;
+      source_branch?: string;
+      target_branch?: string;
+    },
+  ) =>
     apiFetch<MrDeliveryItem>(`/projects/${projectId}/mrs`, {
       method: "POST",
       body: JSON.stringify(payload),
@@ -276,15 +325,85 @@ export const flowExtApi = {
     apiFetch<RunnerItem>(`/runners/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
   deleteRunner: (id: string) =>
     apiFetch<{ deleted: boolean }>(`/runners/${id}`, { method: "DELETE" }),
+  listRunnerTasks: (id: string) =>
+    apiFetch<{ items: RunnerTaskItem[] }>(`/runners/${id}/tasks`),
+  enqueueRunnerTask: (id: string, kind: string, payload: Record<string, unknown> = {}) =>
+    apiFetch<RunnerTaskItem>(`/runners/${id}/tasks`, {
+      method: "POST",
+      body: JSON.stringify({ kind, payload }),
+    }),
 
   // 扩展 AI 定时任务与共享市场
+  listSchedulesExt: (projectId: string) =>
+    apiFetch<{ items: ScheduleExtItem[] }>(`/projects/${projectId}/schedules-ext`),
+  runScheduleExtNow: (projectId: string, sid: string) =>
+    apiFetch<{ execution: ScheduleExecutionItem; run_id?: string | null }>(
+      `/projects/${projectId}/schedules-ext/${sid}/run`,
+      { method: "POST" },
+    ),
+  listScheduleExecutions: (scheduleId: string) =>
+    apiFetch<{ items: ScheduleExecutionItem[] }>(`/schedules/${scheduleId}/executions`),
   listSharedSchedules: () =>
-    apiFetch<{ items: Array<{ id: string; slug: string; name: string; description: string; cron_expr: string; task_mode: string }>; builtins: Array<{ slug: string; name: string; description: string; cron_expr: string; task_mode: string; prompt_template: string }> }>("/shared-schedule-tasks"),
+    apiFetch<{
+      items: Array<{
+        id: string;
+        slug: string;
+        name: string;
+        description: string;
+        category: string;
+        cron_expr: string;
+        task_mode: string;
+        prompt_template: string;
+        workflow_key: string;
+        latest_version: number;
+        install_count: number;
+      }>;
+      builtins: Array<{
+        slug: string;
+        name: string;
+        description: string;
+        cron_expr: string;
+        task_mode: string;
+        prompt_template: string;
+      }>;
+    }>("/shared-schedule-tasks"),
+  publishSharedSchedule: (payload: {
+    slug: string;
+    name: string;
+    description?: string;
+    category?: string;
+    cron_expr: string;
+    task_mode: string;
+    prompt_template: string;
+    workflow_key?: string;
+    changelog?: string;
+  }) =>
+    apiFetch<Record<string, unknown>>("/shared-schedule-tasks/publish", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  installSharedSchedule: (
+    sharedId: string,
+    payload: { project_id: string; name?: string; cron_expr?: string },
+  ) =>
+    apiFetch<ScheduleExtItem>(`/shared-schedule-tasks/${sharedId}/install`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   createExtSchedule: (
     projectId: string,
-    payload: { name: string; cron_expr: string; task_mode: string; prompt_template: string; workflow_id?: string },
+    payload: {
+      name: string;
+      cron_expr: string;
+      task_mode: string;
+      prompt_template: string;
+      workflow_id?: string;
+      assistant_executor?: string;
+      assistant_model?: string;
+      timeout_minutes?: number;
+    },
   ) =>
-    apiFetch<Record<string, unknown>>(`/projects/${projectId}/schedules-ext`, {
+    apiFetch<ScheduleExtItem>(`/projects/${projectId}/schedules-ext`, {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -302,8 +421,11 @@ export const flowExtApi = {
   createAssistantSession: (payload: {
     project_id?: string | null;
     title?: string;
+    repository_id?: string | null;
+    base_branch?: string | null;
     executor_id?: string;
     model?: string;
+    reasoning_effort?: string;
     permission_mode?: string;
   }) =>
     apiFetch<AssistantSessionItem>("/assistant/sessions", {
@@ -319,6 +441,8 @@ export const flowExtApi = {
   sendAssistantChat: (payload: {
     session_id?: string | null;
     project_id?: string | null;
+    repository_id?: string | null;
+    base_branch?: string | null;
     message: string;
     executor_id?: string;
     model?: string;
@@ -341,6 +465,10 @@ export const flowExtApi = {
     apiFetch<{ confirmed: boolean }>(`/assistant/generations/${genId}/confirm`, {
       method: "POST",
       body: JSON.stringify({ decision }),
+    }),
+  cancelAssistantGen: (genId: string) =>
+    apiFetch<{ cancelled: boolean }>(`/assistant/generations/${genId}/cancel`, {
+      method: "POST",
     }),
   steerAssistantGen: (genId: string, steer_text: string) =>
     apiFetch<{ steered: boolean }>(`/assistant/generations/${genId}/steer`, {

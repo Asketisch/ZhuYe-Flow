@@ -6,6 +6,7 @@ pub mod analytics;
 pub mod approvals;
 pub mod assets_extra;
 pub mod assistant;
+pub mod assistant_drafts;
 pub mod bots_rooms;
 pub mod catalog;
 pub mod credentials;

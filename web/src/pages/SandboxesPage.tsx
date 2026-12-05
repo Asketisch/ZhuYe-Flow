@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { flowApi } from "../api/client";
+import { IconPlay, IconRefresh, IconStop, IconTrash } from "../components/ui/Icons";
+import { useUiFeedback } from "../components/ui/ToastProvider";
 import { WorkspacePane } from "../components/WorkspacePane";
 import type { I18nDict } from "../i18n/translations";
 import type { SandboxRecord } from "../types/flow";
@@ -25,17 +27,19 @@ const STATUS_COLOR: Record<string, string> = {
 };
 
 export function SandboxesPage({ dict, activeProjectId, sandboxes, onRefresh, onOpenRun }: Props) {
+  const ui = useUiFeedback();
   const [key, setKey] = useState("");
   const [name, setName] = useState("");
   const [driver, setDriver] = useState("auto");
   const [image, setImage] = useState("zhuye-flow-sandbox:latest");
+  const [isolatedWorkspace, setIsolatedWorkspace] = useState(true);
   const [domainsRaw, setDomainsRaw] = useState("");
   const [initCmdsRaw, setInitCmdsRaw] = useState("");
   const [cpuLimit, setCpuLimit] = useState("2.0");
   const [memoryMb, setMemoryMb] = useState("1024");
   const [showDestroyed, setShowDestroyed] = useState(true);
   const [inspectSbxId, setInspectSbxId] = useState<string | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   const persistentList = sandboxes.filter((s) => s.mode === "persistent" && s.status !== "destroyed");
   const ephemeralList = sandboxes.filter(
@@ -48,16 +52,15 @@ export function SandboxesPage({ dict, activeProjectId, sandboxes, onRefresh, onO
 
   useEffect(() => {
     if (!hasPendingTransition) return;
-    const t = setInterval(() => onRefresh(), 3000);
-    return () => clearInterval(t);
+    const t = window.setInterval(() => onRefresh(), 3000);
+    return () => window.clearInterval(t);
   }, [hasPendingTransition, onRefresh]);
 
   async function handleCreate() {
     if (!key.trim() || !name.trim()) {
-      setMsg("请填写常驻沙盒标识 key 与显示名称");
+      ui.error("请填写常驻沙盒标识 key 与显示名称");
       return;
     }
-    setMsg(null);
     try {
       const allowed_domains = domainsRaw
         .split(",")
@@ -74,6 +77,7 @@ export function SandboxesPage({ dict, activeProjectId, sandboxes, onRefresh, onO
         name: name.trim(),
         driver,
         image: image.trim() || null,
+        isolated_workspace: isolatedWorkspace,
         allowed_domains,
         init_commands,
         cpu_limit: cpuLimit.trim() || null,
@@ -82,260 +86,217 @@ export function SandboxesPage({ dict, activeProjectId, sandboxes, onRefresh, onO
       setKey("");
       setName("");
       setInitCmdsRaw("");
-      setMsg("已提交创建常驻沙盒请求，Worker 正在建置环境");
+      ui.success("已提交创建常驻沙盒请求，Worker 正在建置环境");
       onRefresh();
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : String(e));
+      ui.error(e instanceof Error ? e.message : String(e));
     }
   }
 
-  async function handleAction(id: string, action: "start" | "stop" | "reset" | "delete") {
-    setMsg(null);
+  async function handleAction(s: SandboxRecord, action: "start" | "stop" | "reset" | "delete") {
+    if (action === "delete") {
+      const ok = await ui.confirm({
+        title: "销毁沙盒",
+        message: `确定销毁沙盒「${s.name}」并清理关联工作区？`,
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    setBusyId(s.id);
     try {
-      if (action === "start") await flowApi.startSandbox(id);
-      else if (action === "stop") await flowApi.stopSandbox(id);
-      else if (action === "reset") await flowApi.resetSandbox(id);
-      else await flowApi.deleteSandbox(id);
+      if (action === "start") await flowApi.startSandbox(s.id);
+      else if (action === "stop") await flowApi.stopSandbox(s.id);
+      else if (action === "reset") await flowApi.resetSandbox(s.id);
+      else await flowApi.deleteSandbox(s.id);
+      if (action === "delete" && inspectSbxId === s.id) setInspectSbxId(null);
+      ui.success(`沙盒已提交 ${action} 指令`);
       onRefresh();
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : String(e));
+      ui.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusyId(null);
     }
   }
+
+  const inspectingSandbox = sandboxes.find((s) => s.id === inspectSbxId) || null;
 
   return (
     <div style={{ display: "grid", gap: "1rem" }}>
-      <div className="zf-card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem" }}>
-        <div>
-          <strong style={{ fontSize: "1.02rem" }}>双模式沙盒环境中心</strong>
-          <div style={{ fontSize: "0.82rem", color: "var(--text-muted)", marginTop: 2 }}>
-            支持「{dict.sandboxPersistent}」（跨 Run 保留仓库、缓存与容器）与「{dict.sandboxEphemeral}」（单次 Run 隔离执行，终态自动销毁回收）。
-          </div>
-        </div>
-        <button className="zf-btn" onClick={onRefresh}>刷新状态</button>
-      </div>
-
-      {msg && (
-        <div className="zf-card" style={{ borderColor: "var(--accent-amber)", color: "var(--accent-amber)", fontSize: "0.85rem" }}>
-          {msg}
-        </div>
-      )}
-
-      <section className="zf-card" style={{ display: "grid", gap: "0.75rem" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <h3 style={{ margin: 0 }}>新建{dict.sandboxPersistent}</h3>
-          <span className="zf-badge" style={{ color: "var(--accent-amber)" }}>
-            当前项目 {activeProjectId ? activeProjectId.slice(0, 8) : "全局平台"}
-          </span>
-        </div>
-
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "0.55rem" }}>
-          <input
-            className="zf-input"
-            placeholder="沙盒 key (如 backend-dev)"
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-          />
-          <input
-            className="zf-input"
-            placeholder="显示名称 (如 后端常驻沙盒)"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-          <select className="zf-select" value={driver} onChange={(e) => setDriver(e.target.value)}>
-            <option value="auto">驱动: 自动选择 (auto)</option>
-            <option value="docker">驱动: Docker 容器隔离</option>
-            <option value="os_sandbox">驱动: OS 内核沙箱</option>
-            <option value="cow">驱动: CoW 写时复制</option>
-            <option value="passthrough">驱动: 直通工作区</option>
-          </select>
-          <input
-            className="zf-input"
-            placeholder="容器镜像 (Docker 模式)"
-            value={image}
-            onChange={(e) => setImage(e.target.value)}
-          />
-          <input
-            className="zf-input"
-            placeholder="CPU 限制 (如 2.0)"
-            value={cpuLimit}
-            onChange={(e) => setCpuLimit(e.target.value)}
-          />
-          <input
-            className="zf-input"
-            placeholder="内存 MB (如 1024)"
-            value={memoryMb}
-            onChange={(e) => setMemoryMb(e.target.value)}
-          />
-        </div>
-
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: "0.55rem", alignItems: "start" }}>
-          <input
-            className="zf-input"
-            placeholder="允许网络域名白名单（逗号分隔，留空表示断网隔离）"
-            value={domainsRaw}
-            onChange={(e) => setDomainsRaw(e.target.value)}
-          />
-          <textarea
-            className="zf-textarea"
-            rows={2}
-            placeholder="初始化命令（每行一条，首次建置或重置时执行）"
-            value={initCmdsRaw}
-            onChange={(e) => setInitCmdsRaw(e.target.value)}
-          />
-          <button className="zf-btn zf-btn-primary" onClick={handleCreate}>
-            创建常驻沙盒
-          </button>
-        </div>
-      </section>
-
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem", alignItems: "start" }}>
-        <section className="zf-card" style={{ display: "grid", gap: "0.7rem" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h3 style={{ margin: 0 }}>{dict.sandboxPersistent}列表 ({persistentList.length})</h3>
-            <span style={{ fontSize: "0.76rem", color: "var(--text-muted)" }}>跨 Run 持久化保留</span>
-          </div>
-          {persistentList.length === 0 && (
-            <div style={{ fontSize: "0.84rem", color: "var(--text-muted)" }}>
-              暂无常驻沙盒，可在上方创建或在工作流中配置 `mode = "persistent"` 自动生成。
-            </div>
-          )}
-          {persistentList.map((sbx) => {
-            const color = STATUS_COLOR[sbx.status] || "var(--text-muted)";
-            const busy = sbx.status === "busy";
-            return (
-              <div
-                key={sbx.id}
-                style={{
-                  padding: "0.7rem",
-                  borderRadius: "var(--radius-md)",
-                  border: "1px solid var(--border-subtle)",
-                  display: "grid",
-                  gap: "0.4rem",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                  <div>
-                    <strong>{sbx.name}</strong>{" "}
-                    <span className="zf-badge">#{sbx.key}</span>{" "}
-                    <span className="zf-badge">{sbx.driver}</span>
-                  </div>
-                  <span className="zf-badge" style={{ color, borderColor: color }}>{sbx.status}</span>
-                </div>
-                <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", wordBreak: "break-all" }}>
-                  工作区: {sbx.workspace_path || "等待 Worker 分配"}
-                  {sbx.container_name ? ` · 容器: ${sbx.container_name}` : ""}
-                  {sbx.image ? ` · 镜像: ${sbx.image}` : ""}
-                </div>
-                {sbx.last_error && (
-                  <div style={{ fontSize: "0.76rem", color: "var(--status-danger)" }}>
-                    错误: {sbx.last_error}
-                  </div>
-                )}
-                <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", alignItems: "center" }}>
-                  {sbx.status === "stopped" || sbx.status === "error" ? (
-                    <button className="zf-btn" disabled={busy} onClick={() => handleAction(sbx.id, "start")}>
-                      启动
-                    </button>
-                  ) : (
-                    <button className="zf-btn" disabled={busy} onClick={() => handleAction(sbx.id, "stop")}>
-                      停止
-                    </button>
-                  )}
-                  <button className="zf-btn" disabled={busy} onClick={() => handleAction(sbx.id, "reset")}>
-                    重置环境
-                  </button>
-                  <button
-                    className={`zf-btn ${inspectSbxId === sbx.id ? "zf-btn-primary" : ""}`}
-                    onClick={() => setInspectSbxId((cur) => (cur === sbx.id ? null : sbx.id))}
-                  >
-                    {inspectSbxId === sbx.id ? "收起工作区" : "文件 & 终端"}
-                  </button>
-                  <button className="zf-btn zf-btn-danger" onClick={() => handleAction(sbx.id, "delete")}>
-                    销毁
-                  </button>
-                  {sbx.active_run_id && (
-                    <button className="zf-btn" onClick={() => onOpenRun(sbx.active_run_id!)}>
-                      查看占用 Run #{sbx.active_run_id.slice(0, 8)}
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </section>
-
-        <section className="zf-card" style={{ display: "grid", gap: "0.7rem" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h3 style={{ margin: 0 }}>{dict.sandboxEphemeral}记录 ({ephemeralList.length})</h3>
-            <label style={{ fontSize: "0.78rem", color: "var(--text-muted)", display: "flex", gap: 6, alignItems: "center" }}>
-              <input
-                type="checkbox"
-                checked={showDestroyed}
-                onChange={(e) => setShowDestroyed(e.target.checked)}
-              />
-              显示已销毁记录
+      <div style={{ display: "grid", gridTemplateColumns: "360px 1fr", gap: "1rem", alignItems: "start" }}>
+        {/* 创建常驻沙盒 */}
+        <div className="zf-card" style={{ display: "grid", gap: "0.65rem" }}>
+          <div style={{ fontWeight: 700, fontSize: "0.95rem" }}>新建 {dict.sandboxPersistent}</div>
+          <label style={{ display: "grid", gap: 4, fontSize: "0.8rem" }}>
+            <span>唯一标识 key</span>
+            <input className="zf-input" placeholder="e.g. rust-ci-cache" value={key} onChange={(e) => setKey(e.target.value)} />
+          </label>
+          <label style={{ display: "grid", gap: 4, fontSize: "0.8rem" }}>
+            <span>显示名称</span>
+            <input className="zf-input" placeholder="e.g. Rust 编译常驻容器" value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <label style={{ display: "grid", gap: 4, fontSize: "0.8rem" }}>
+              <span>隔离驱动</span>
+              <select className="zf-select" value={driver} onChange={(e) => setDriver(e.target.value)}>
+                <option value="auto">auto</option>
+                <option value="os_sandbox">os_sandbox</option>
+                <option value="docker">docker</option>
+                <option value="cow">cow</option>
+                <option value="passthrough">passthrough</option>
+              </select>
+            </label>
+            <label style={{ display: "grid", gap: 4, fontSize: "0.8rem" }}>
+              <span>Docker 镜像</span>
+              <input className="zf-input" value={image} onChange={(e) => setImage(e.target.value)} />
             </label>
           </div>
-          {ephemeralList.length === 0 && (
-            <div style={{ fontSize: "0.84rem", color: "var(--text-muted)" }}>
-              暂无即用即销毁沙盒记录；触发默认工作流后将自动创建并在终态后销毁回收。
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <label style={{ display: "grid", gap: 4, fontSize: "0.8rem" }}>
+              <span>CPU 配额</span>
+              <input className="zf-input" value={cpuLimit} onChange={(e) => setCpuLimit(e.target.value)} />
+            </label>
+            <label style={{ display: "grid", gap: 4, fontSize: "0.8rem" }}>
+              <span>内存限制 (MB)</span>
+              <input className="zf-input" value={memoryMb} onChange={(e) => setMemoryMb(e.target.value)} />
+            </label>
+          </div>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.8rem" }}>
+            <input type="checkbox" checked={isolatedWorkspace} onChange={(e) => setIsolatedWorkspace(e.target.checked)} />
+            启用独立隔离工作区目录 (isolated_workspace)
+          </label>
+          <label style={{ display: "grid", gap: 4, fontSize: "0.8rem" }}>
+            <span>允许出站域名白名单</span>
+            <input className="zf-input" placeholder="api.github.com, crates.io" value={domainsRaw} onChange={(e) => setDomainsRaw(e.target.value)} />
+          </label>
+          <label style={{ display: "grid", gap: 4, fontSize: "0.8rem" }}>
+            <span>初始化安装脚本（每行一条）</span>
+            <textarea className="zf-textarea" rows={3} placeholder="rustup component add clippy" value={initCmdsRaw} onChange={(e) => setInitCmdsRaw(e.target.value)} />
+          </label>
+          <button className="zf-btn zf-btn-primary" onClick={() => void handleCreate()}>
+            创建并建置常驻沙盒
+          </button>
+        </div>
+
+        {/* 右侧双模式沙盒监控清单 */}
+        <div style={{ display: "grid", gap: "1rem" }}>
+          <div className="zf-card" style={{ display: "grid", gap: "0.7rem" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong style={{ fontSize: "0.95rem" }}>{dict.sandboxPersistent}（{persistentList.length}）</strong>
+              <button className="zf-btn" onClick={onRefresh}><IconRefresh size={13} /> 刷新状态</button>
             </div>
-          )}
-          {ephemeralList.map((sbx) => {
-            const color = STATUS_COLOR[sbx.status] || "var(--text-muted)";
-            return (
-              <div
-                key={sbx.id}
-                style={{
-                  padding: "0.7rem",
-                  borderRadius: "var(--radius-md)",
-                  border: "1px solid var(--border-subtle)",
-                  opacity: sbx.status === "destroyed" ? 0.72 : 1,
-                  display: "grid",
-                  gap: "0.35rem",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                  <div>
-                    <strong>{sbx.name}</strong> <span className="zf-badge">{sbx.driver}</span>
-                  </div>
-                  <span className="zf-badge" style={{ color, borderColor: color }}>{sbx.status}</span>
-                </div>
-                <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", wordBreak: "break-all" }}>
-                  工作区: {sbx.workspace_path || "-"}
-                  {sbx.container_name ? ` · 容器: ${sbx.container_name}` : ""}
-                  {sbx.source_sandbox_id ? ` · 种子 CoW 派生` : ""}
-                </div>
-                <div style={{ fontSize: "0.74rem", color: "var(--text-muted)" }}>
-                  创建于 {sbx.created_at.slice(0, 19)}
-                  {sbx.destroyed_at ? ` · 自动销毁于 ${sbx.destroyed_at.slice(0, 19)}` : ""}
-                </div>
-                <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-                  {sbx.bound_run_id && (
-                    <button className="zf-btn" onClick={() => onOpenRun(sbx.bound_run_id!)}>
-                      关联 Run #{sbx.bound_run_id.slice(0, 8)}
-                    </button>
-                  )}
-                  {sbx.status !== "destroyed" && (
-                    <button className="zf-btn zf-btn-danger" onClick={() => handleAction(sbx.id, "delete")}>
-                      强制销毁
-                    </button>
-                  )}
-                </div>
+            {persistentList.length === 0 ? (
+              <div style={{ fontSize: "0.83rem", color: "var(--text-muted)" }}>
+                当前暂无常驻沙盒。常驻沙盒可跨多次 Run 持久化保留源码、依赖缓存与容器环境。
               </div>
-            );
-          })}
-        </section>
+            ) : (
+              persistentList.map((s) => (
+                <div
+                  key={s.id}
+                  style={{
+                    padding: "0.75rem",
+                    border: inspectSbxId === s.id ? "1px solid var(--accent-amber)" : "1px solid var(--border-subtle)",
+                    borderRadius: "var(--radius-md)",
+                    display: "grid",
+                    gap: "0.45rem",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <div>
+                      <strong>{s.name}</strong>{" "}
+                      <span className="zf-badge">{s.key}</span>{" "}
+                      <span className="zf-badge">{s.driver}</span>
+                      <span className="zf-badge" style={{ marginLeft: 4, color: STATUS_COLOR[s.status] || "var(--text-muted)", borderColor: STATUS_COLOR[s.status] }}>
+                        {s.status}
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
+                      {s.status !== "destroyed" && s.status !== "error" && (
+                        <button
+                          className={`zf-btn ${inspectSbxId === s.id ? "zf-btn-primary" : ""}`}
+                          onClick={() => setInspectSbxId(inspectSbxId === s.id ? null : s.id)}
+                        >
+                          工作区 IDE
+                        </button>
+                      )}
+                      {s.status === "stopped" && (
+                        <button className="zf-btn zf-btn-primary" disabled={busyId === s.id} onClick={() => void handleAction(s, "start")}>
+                          <IconPlay size={12} /> 启动
+                        </button>
+                      )}
+                      {(s.status === "ready" || s.status === "busy") && (
+                        <button className="zf-btn" disabled={busyId === s.id} onClick={() => void handleAction(s, "stop")}>
+                          <IconStop size={12} /> 停止
+                        </button>
+                      )}
+                      <button className="zf-btn" disabled={busyId === s.id} onClick={() => void handleAction(s, "reset")}>重置</button>
+                      <button className="zf-btn zf-btn-danger" disabled={busyId === s.id} onClick={() => void handleAction(s, "delete")}>
+                        <IconTrash size={12} /> 销毁
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ fontSize: "0.77rem", color: "var(--text-muted)", display: "flex", gap: "0.75rem", flexWrap: "wrap" }}>
+                    {s.image && <span>镜像: {s.image}</span>}
+                    {s.workspace_path && <span>路径: {s.workspace_path}</span>}
+                    {s.container_name && <span>容器: {s.container_name}</span>}
+                    {s.active_run_id && (
+                      <button className="zf-btn" style={{ padding: "0.1rem 0.45rem", fontSize: "0.72rem" }} onClick={() => onOpenRun(s.active_run_id!)}>
+                        运行中 Run {s.active_run_id.slice(0, 8)}
+                      </button>
+                    )}
+                  </div>
+                  {s.last_error && <div style={{ fontSize: "0.77rem", color: "var(--status-danger)" }}>异常: {s.last_error}</div>}
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="zf-card" style={{ display: "grid", gap: "0.65rem" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong style={{ fontSize: "0.95rem" }}>{dict.sandboxEphemeral}追踪（{ephemeralList.length}）</strong>
+              <label style={{ fontSize: "0.8rem", display: "flex", gap: 6, alignItems: "center" }}>
+                <input type="checkbox" checked={showDestroyed} onChange={(e) => setShowDestroyed(e.target.checked)} />
+                显示已销毁历史
+              </label>
+            </div>
+            {ephemeralList.length === 0 ? (
+              <div style={{ fontSize: "0.83rem", color: "var(--text-muted)" }}>暂无即用即销毁沙盒运行记录。</div>
+            ) : (
+              ephemeralList.slice(0, 20).map((s) => (
+                <div key={s.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0.45rem 0", borderBottom: "1px solid var(--border-subtle)", fontSize: "0.82rem", gap: 8, flexWrap: "wrap" }}>
+                  <div>
+                    <span style={{ fontWeight: 500 }}>{s.name}</span>{" "}
+                    <span className="zf-badge">{s.driver}</span>
+                    <span className="zf-badge" style={{ marginLeft: 4, color: STATUS_COLOR[s.status] || "var(--text-muted)" }}>
+                      {s.status}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    {s.status !== "destroyed" && (
+                      <button className="zf-btn" style={{ padding: "0.2rem 0.5rem", fontSize: "0.75rem" }} onClick={() => setInspectSbxId(inspectSbxId === s.id ? null : s.id)}>
+                        查看工作区
+                      </button>
+                    )}
+                    {s.bound_run_id && (
+                      <button className="zf-btn" style={{ padding: "0.2rem 0.5rem", fontSize: "0.75rem" }} onClick={() => onOpenRun(s.bound_run_id!)}>
+                        关联 Run
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
       </div>
 
-      {inspectSbxId && (
-        <section className="zf-card" style={{ display: "grid", gap: "0.65rem" }}>
+      {inspectingSandbox && (
+        <div className="zf-card" style={{ display: "grid", gap: "0.65rem" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <strong>常驻沙盒交互式工作区与终端 · #{inspectSbxId.slice(0, 8)}</strong>
-            <button className="zf-btn" onClick={() => setInspectSbxId(null)}>关闭</button>
+            <strong>沙盒工作区巡检 · {inspectingSandbox.name}</strong>
+            <button className="zf-btn" onClick={() => setInspectSbxId(null)}>关闭工作区</button>
           </div>
-          <WorkspacePane kind="sandbox" targetId={inspectSbxId} />
-        </section>
+          <WorkspacePane kind="sandbox" targetId={inspectingSandbox.id} />
+        </div>
       )}
     </div>
   );

@@ -10,6 +10,7 @@ description = "ZhuYe-Flow L1 领域内核：图校验、extends 继承、TOML �
 flow-protocol  = { workspace = true }
 zhuye-sanitize = { workspace = true }
 aes-gcm        = { workspace = true }
+chrono         = { workspace = true }
 hkdf           = { workspace = true }
 sha2           = { workspace = true }
 typenum        = { workspace = true }

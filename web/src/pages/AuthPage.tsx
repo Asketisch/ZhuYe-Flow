@@ -1,14 +1,26 @@
 import { useState, type FormEvent } from "react";
 import { flowApi, setStoredSession } from "../api/client";
-import type { I18nDict } from "../i18n/translations";
+import { IconMoon, IconSun } from "../components/ui/Icons";
+import type { I18nDict, Locale } from "../i18n/translations";
 import type { UserInfo } from "../types/flow";
 
 interface Props {
   dict: I18nDict;
+  theme?: "dark" | "light";
+  locale?: Locale;
+  onToggleTheme?: () => void;
+  onToggleLocale?: () => void;
   onAuthenticated: (user: UserInfo) => void;
 }
 
-export function AuthPage({ dict, onAuthenticated }: Props) {
+export function AuthPage({
+  dict,
+  theme = "dark",
+  locale = "zh",
+  onToggleTheme,
+  onToggleLocale,
+  onAuthenticated,
+}: Props) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -37,8 +49,22 @@ export function AuthPage({ dict, onAuthenticated }: Props) {
   return (
     <main style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: "1.5rem" }}>
       <form className="zf-card" style={{ width: "100%", maxWidth: 420 }} onSubmit={handleSubmit}>
-        <div style={{ color: "var(--accent-amber)", fontWeight: 700, fontSize: "0.9rem" }}>
-          {dict.brand}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ color: "var(--accent-amber)", fontWeight: 700, fontSize: "0.9rem" }}>
+            {dict.brand}
+          </div>
+          <div style={{ display: "flex", gap: 6 }}>
+            {onToggleTheme && (
+              <button className="zf-btn" type="button" style={{ padding: "0.22rem 0.5rem" }} onClick={onToggleTheme}>
+                {theme === "dark" ? <IconSun size={13} /> : <IconMoon size={13} />}
+              </button>
+            )}
+            {onToggleLocale && (
+              <button className="zf-btn" type="button" style={{ padding: "0.22rem 0.5rem", fontSize: "0.75rem" }} onClick={onToggleLocale}>
+                {locale === "zh" ? "EN" : "中文"}
+              </button>
+            )}
+          </div>
         </div>
         <h2 style={{ margin: "0.35rem 0 1rem" }}>
           {mode === "login" ? dict.loginTitle : dict.registerTitle}

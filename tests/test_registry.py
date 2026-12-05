@@ -46,6 +46,13 @@ TASKS: dict[str, dict] = {
         "note": "Docker Compose 配置、SOP 模板校验与前后端发布构建检验",
         "timeout_s": 1800,
     },
+    "flow.e2e.fake_llm": {
+        "coverage": "conditional",
+        "enabled": True,
+        "command": ["tests/run_all.sh", "e2e"],
+        "note": "全链路 E2E 测试（PostgreSQL + 伪装 LLM HTTP 服务 + 外部 CLI 桥接 + Web/API/Worker）",
+        "timeout_s": 1800,
+    },
 }
 
 SUITES: dict[str, list[str]] = {
@@ -65,11 +72,15 @@ SUITES: dict[str, list[str]] = {
         "flow.integration.engine",
         "flow.security",
     ],
+    "e2e": [
+        "flow.e2e.fake_llm",
+    ],
     "nightly": [
         "flow.unit.backend",
         "flow.integration.engine",
         "flow.security",
         "flow.release",
+        "flow.e2e.fake_llm",
     ],
     "release": [
         "flow.static",
@@ -77,6 +88,7 @@ SUITES: dict[str, list[str]] = {
         "flow.component.frontend",
         "flow.integration.engine",
         "flow.release",
+        "flow.e2e.fake_llm",
     ],
 }
 
@@ -87,4 +99,5 @@ CASE_INDEX: dict[str, str] = {
     "F-I01": "flow.integration.engine",
     "F-SEC": "flow.security",
     "F-REL": "flow.release",
+    "F-E2E": "flow.e2e.fake_llm",
 }

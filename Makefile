@@ -1,5 +1,5 @@
 # ── ZhuYe-Flow Makefile ────────────────────────────────────────────────────
-.PHONY: check clippy test build fmt pr main release migrate seed dev-db dev-down run-all web-install web-build gc help
+.PHONY: check clippy test build fmt pr main release e2e migrate seed dev-db dev-down run-all web-install web-build gc help
 
 ## check: 全 workspace 编译检查
 check:
@@ -32,6 +32,10 @@ main:
 ## release: 运行发布验证套件
 release:
 	python3 tests/runner.py run --suite release
+
+## e2e: 启动伪装 LLM HTTP 服务并运行全场景端到端测试
+e2e:
+	./tests/e2e/run_e2e.sh --isolated-pg
 
 ## dev-db: 启动本地开发用 PostgreSQL 17
 dev-db:
@@ -73,6 +77,7 @@ help:
 	@echo "  make test        - 运行全量 Rust 测试"
 	@echo "  make pr          - 运行 PR 门禁套件"
 	@echo "  make main        - 运行主干集成与安全门禁"
+	@echo "  make e2e         - 运行 Fake LLM 全场景端到端测试（自动托管隔离 PG）"
 	@echo "  make release     - 运行发布门禁套件"
 	@echo "  make dev-db      - 启动开发态 PostgreSQL"
 	@echo "  make migrate     - 执行数据库 Schema 迁移"

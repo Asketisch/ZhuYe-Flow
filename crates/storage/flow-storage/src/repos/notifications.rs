@@ -110,6 +110,7 @@ impl NotificationsRepo {
     #[allow(clippy::too_many_arguments)]
     pub async fn create_bot(
         &self,
+        id: Uuid,
         project_id: Option<Uuid>,
         owner_user_id: Option<Uuid>,
         scope: &str,
@@ -122,7 +123,6 @@ impl NotificationsRepo {
         message_template: &str,
         write_approval: &str,
     ) -> Result<NotificationBotRow, StorageError> {
-        let id = Uuid::new_v4();
         let client = self
             .pool
             .get()
@@ -201,6 +201,27 @@ impl NotificationsRepo {
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(n > 0)
+    }
+
+    /// 切换通知机器人启用状态。
+    pub async fn set_bot_enabled(
+        &self,
+        id: Uuid,
+        enabled: bool,
+    ) -> Result<Option<NotificationBotRow>, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = client
+            .query_opt(
+                "UPDATE notification_bots SET enabled = $2, updated_at = NOW() WHERE id = $1 RETURNING *",
+                &[&id, &enabled],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(row.as_ref().map(NotificationBotRow::from_row))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -418,5 +439,22 @@ impl NotificationsRepo {
                 created_at: r.get("created_at"),
             })
             .collect())
+    }
+
+    /// 归档删除指定项目协作室。
+    pub async fn delete_room(&self, project_id: Uuid, room_id: Uuid) -> Result<bool, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let n = client
+            .execute(
+                "UPDATE team_rooms SET archived_at = NOW(), updated_at = NOW() WHERE id = $1 AND project_id = $2",
+                &[&room_id, &project_id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(n > 0)
     }
 }

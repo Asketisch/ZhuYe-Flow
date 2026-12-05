@@ -35,7 +35,7 @@ const STATUS_BORDER: Record<string, string> = {
   reworked: "var(--accent-amber)",
 };
 
-const HANDLE_STYLE: CSSProperties = { background: "var(--accent-amber)" };
+const HANDLE_STYLE: CSSProperties = { background: "var(--accent-amber)", width: 9, height: 9 };
 const MINIMAP_STYLE: CSSProperties = {
   background: "var(--bg-surface)",
   border: "1px solid var(--border-subtle)",
@@ -63,15 +63,26 @@ const FlowNodeCard = memo(function FlowNodeCard({
             ? `SubFlow · ${spec.workflow_ref || ""}`
             : "Join";
 
+  const artifactsCount = spec.artifact_outputs?.length ?? 0;
+  const gateCount = spec.verification?.length ?? 0;
+  const hasLoop = Boolean(spec.self_loop?.enabled);
+  const rejectTarget = spec.reject_to || spec.policy?.reject_to;
+
   return (
     <div
       style={{
-        minWidth: 195,
+        minWidth: 215,
+        maxWidth: 265,
         padding: "0.65rem 0.85rem",
         borderRadius: "var(--radius-md)",
         background: isFinally ? "var(--bg-elevated)" : "var(--bg-surface)",
         border: `2px ${spec.enabled === false ? "dashed" : "solid"} ${borderColor}`,
-        boxShadow: selected ? "0 0 0 3px var(--accent-amber-soft)" : "var(--shadow-card)",
+        opacity: spec.enabled === false ? 0.68 : 1,
+        boxShadow: selected
+          ? "0 0 0 3px var(--accent-amber-soft)"
+          : liveStatus === "running"
+            ? "0 0 0 2px rgba(59,130,246,0.28)"
+            : "var(--shadow-card)",
         color: "var(--text-primary)",
         fontSize: "0.82rem",
         contain: "layout style",
@@ -79,7 +90,7 @@ const FlowNodeCard = memo(function FlowNodeCard({
     >
       <Handle type="target" position={Position.Left} style={HANDLE_STYLE} />
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-        <span style={{ fontSize: "0.7rem", color: "var(--accent-amber)", fontWeight: 700 }}>
+        <span style={{ fontSize: "0.69rem", color: "var(--accent-amber)", fontWeight: 700 }}>
           {isFinally ? `FINALLY · ${kindLabel}` : kindLabel}
         </span>
         {liveStatus && (
@@ -88,19 +99,45 @@ const FlowNodeCard = memo(function FlowNodeCard({
             style={{
               borderColor,
               color: borderColor,
-              fontSize: "0.66rem",
-              padding: "0.08rem 0.4rem",
+              fontSize: "0.65rem",
+              padding: "0.06rem 0.4rem",
             }}
           >
             {liveStatus}
           </span>
         )}
       </div>
-      <div style={{ fontWeight: 600, marginTop: 4 }}>{spec.title || spec.id}</div>
-      <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: 2 }}>
-        #{spec.id}
-        {spec.skip_condition ? " · conditional" : ""}
+      <div style={{ fontWeight: 600, marginTop: 4, lineHeight: 1.3 }}>{spec.title || spec.id}</div>
+      <div style={{ fontSize: "0.7rem", color: "var(--text-muted)", marginTop: 3, display: "flex", flexWrap: "wrap", gap: 4 }}>
+        <span>#{spec.id}</span>
+        {spec.model && <span>· {spec.model}</span>}
+        {spec.enabled === false && <span>· disabled</span>}
+        {spec.skip_condition && <span>· if</span>}
       </div>
+      {(artifactsCount > 0 || gateCount > 0 || hasLoop || rejectTarget) && (
+        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 6 }}>
+          {gateCount > 0 && (
+            <span className="zf-badge" style={{ fontSize: "0.64rem", padding: "0 0.35rem" }}>
+              gate×{gateCount}
+            </span>
+          )}
+          {artifactsCount > 0 && (
+            <span className="zf-badge" style={{ fontSize: "0.64rem", padding: "0 0.35rem" }}>
+              out×{artifactsCount}
+            </span>
+          )}
+          {hasLoop && (
+            <span className="zf-badge" style={{ fontSize: "0.64rem", padding: "0 0.35rem", color: "var(--accent-amber)" }}>
+              loop×{spec.self_loop?.max_iterations}
+            </span>
+          )}
+          {rejectTarget && (
+            <span className="zf-badge" style={{ fontSize: "0.64rem", padding: "0 0.35rem", color: "var(--status-danger)" }}>
+              ↩ {rejectTarget}
+            </span>
+          )}
+        </div>
+      )}
       <Handle type="source" position={Position.Right} style={HANDLE_STYLE} />
     </div>
   );
@@ -138,6 +175,7 @@ export function FlowCanvas({
     return applySelectionToNodes(g.nodes, selectedNodeId);
   });
   const [edges, setEdges] = useState<Edge[]>(() => irToFlowGraph(ir, liveStatuses).edges);
+  const [showMinimap, setShowMinimap] = useState(true);
 
   const isDraggingRef = useRef(false);
   const selectedRef = useRef<string | null | undefined>(selectedNodeId);
@@ -234,6 +272,7 @@ export function FlowCanvas({
   return (
     <div
       style={{
+        position: "relative",
         height,
         width: "100%",
         background: "var(--bg-canvas)",
@@ -242,6 +281,32 @@ export function FlowCanvas({
         overflow: "hidden",
       }}
     >
+      <div
+        style={{
+          position: "absolute",
+          top: 10,
+          right: 10,
+          zIndex: 5,
+          display: "flex",
+          gap: 6,
+          alignItems: "center",
+        }}
+      >
+        <button
+          className="zf-btn"
+          style={{ padding: "0.22rem 0.55rem", fontSize: "0.74rem" }}
+          onClick={() => void rfInstanceRef.current?.fitView(FIT_VIEW_OPTIONS)}
+        >
+          Fit
+        </button>
+        <button
+          className="zf-btn"
+          style={{ padding: "0.22rem 0.55rem", fontSize: "0.74rem" }}
+          onClick={() => setShowMinimap((m) => !m)}
+        >
+          {showMinimap ? "Hide Map" : "Map"}
+        </button>
+      </div>
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -263,7 +328,9 @@ export function FlowCanvas({
       >
         <Background color="var(--border-subtle)" gap={18} />
         <Controls />
-        <MiniMap style={MINIMAP_STYLE} nodeColor="var(--accent-amber)" pannable zoomable />
+        {showMinimap && (
+          <MiniMap style={MINIMAP_STYLE} nodeColor="var(--accent-amber)" pannable zoomable />
+        )}
       </ReactFlow>
     </div>
   );

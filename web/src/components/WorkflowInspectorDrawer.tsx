@@ -1,4 +1,13 @@
-import type { AgentRoleRow, EdgeCondition, EdgeSpec, HarnessDescriptor, NodeSpec } from "../types/flow";
+import { useState } from "react";
+import type {
+  AgentRoleRow,
+  EdgeCondition,
+  EdgeSpec,
+  HarnessDescriptor,
+  NodeSpec,
+  WorkflowRecord,
+} from "../types/flow";
+import { IconMaximize, IconTrash, IconX } from "./ui/Icons";
 
 interface Props {
   selectedNode: NodeSpec | null;
@@ -6,8 +15,10 @@ interface Props {
   isFinallySelected: boolean;
   roles: AgentRoleRow[];
   harnesses: HarnessDescriptor[];
+  workflows?: WorkflowRecord[];
   allNodeIds: string[];
   onPatchNode: (patch: Partial<NodeSpec>) => void;
+  onRenameNodeId?: (newId: string) => void;
   onToggleFinally: () => void;
   onDeleteNode: () => void;
   onPatchEdge: (cond: EdgeCondition) => void;
@@ -20,23 +31,30 @@ export function WorkflowInspectorDrawer({
   isFinallySelected,
   roles,
   harnesses,
+  workflows = [],
   allNodeIds,
   onPatchNode,
+  onRenameNodeId,
   onToggleFinally,
   onDeleteNode,
   onPatchEdge,
   onDeleteEdge,
 }: Props) {
+  const [subTab, setSubTab] = useState<"basic" | "exec" | "gates" | "advanced">("basic");
+  const [promptModalOpen, setPromptModalOpen] = useState(false);
+  const [draftId, setDraftId] = useState("");
+  const [editingIdFor, setEditingIdFor] = useState<string | null>(null);
+
   if (selectedEdge) {
     const cond = selectedEdge.condition;
     return (
       <div className="zf-card" style={{ display: "grid", gap: "0.65rem" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <strong>
-            连接边属性 · {selectedEdge.source} → {selectedEdge.target}
+            连接边属性 · <code>{selectedEdge.source}</code> → <code>{selectedEdge.target}</code>
           </strong>
           <button className="zf-btn zf-btn-danger" onClick={onDeleteEdge}>
-            删除此边
+            <IconTrash size={13} /> 删除此边
           </button>
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "180px 1fr", gap: "0.5rem", alignItems: "center" }}>
@@ -44,62 +62,59 @@ export function WorkflowInspectorDrawer({
             className="zf-select"
             value={cond.type}
             onChange={(e) => {
-              const t = e.target.value as EdgeCondition["type"];
-              if (t === "route_label") onPatchEdge({ type: "route_label", values: ["next"] });
-              else if (t === "artifact_pointer") {
-                onPatchEdge({ type: "artifact_pointer", artifact: "result", pointer: "/ok", equals: true });
-              } else {
-                onPatchEdge({ type: t });
-              }
+              const t = e.target.value;
+              if (t === "always") onPatchEdge({ type: "always" });
+              else if (t === "on_success") onPatchEdge({ type: "on_success" });
+              else if (t === "on_failure") onPatchEdge({ type: "on_failure" });
+              else if (t === "default") onPatchEdge({ type: "default" });
+              else if (t === "route_label") onPatchEdge({ type: "route_label", values: ["approved"] });
+              else onPatchEdge({ type: "artifact_pointer", artifact: "plan", pointer: "/decision", equals: "pass" });
             }}
           >
-            <option value="on_success">成功时触发 (on_success)</option>
-            <option value="on_failure">失败补偿 (on_failure)</option>
-            <option value="always">总是触发 (always)</option>
-            <option value="route_label">路由标签命中 (route_label)</option>
-            <option value="artifact_pointer">JSON产物指针 (artifact_pointer)</option>
-            <option value="default">兜底默认 (default)</option>
+            <option value="on_success">on_success (默认成功)</option>
+            <option value="on_failure">on_failure (失败补偿)</option>
+            <option value="always">always (无条件)</option>
+            <option value="route_label">route_label (路由标签)</option>
+            <option value="artifact_pointer">artifact_pointer (产物断言)</option>
+            <option value="default">default (兜底分支)</option>
           </select>
 
           {cond.type === "route_label" && (
             <input
               className="zf-input"
+              placeholder="逗号分隔路由标签，例如 approved,fast"
               value={cond.values.join(",")}
               onChange={(e) =>
                 onPatchEdge({
                   type: "route_label",
-                  values: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                  values: e.target.value
+                    .split(",")
+                    .map((s) => s.trim())
+                    .filter(Boolean),
                 })
               }
-              placeholder="逗号分隔路由标签 e.g. fast,approved"
             />
           )}
 
           {cond.type === "artifact_pointer" && (
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "0.4rem" }}>
+            <div style={{ display: "flex", gap: "0.4rem" }}>
               <input
                 className="zf-input"
+                placeholder="产物名"
                 value={cond.artifact}
                 onChange={(e) => onPatchEdge({ ...cond, artifact: e.target.value })}
-                placeholder="产物名"
               />
               <input
                 className="zf-input"
+                placeholder="JSON Pointer (/status)"
                 value={cond.pointer}
                 onChange={(e) => onPatchEdge({ ...cond, pointer: e.target.value })}
-                placeholder="JSON Pointer e.g. /ok"
               />
               <input
                 className="zf-input"
-                value={String(cond.equals ?? "")}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  onPatchEdge({
-                    ...cond,
-                    equals: v === "true" ? true : v === "false" ? false : v,
-                  });
-                }}
                 placeholder="期望值"
+                value={String(cond.equals ?? "")}
+                onChange={(e) => onPatchEdge({ ...cond, equals: e.target.value })}
               />
             </div>
           )}
@@ -110,348 +125,741 @@ export function WorkflowInspectorDrawer({
 
   if (!selectedNode) return null;
 
-  const arts = selectedNode.artifact_outputs || [];
-  const verifications = selectedNode.verification || [];
-  const selfLoop = selectedNode.self_loop || { enabled: false, max_iterations: 3, on_exhausted: "human" };
+  const cfg = selectedNode.config ?? {};
+  const setCfg = (patch: Record<string, unknown>) =>
+    onPatchNode({ config: { ...cfg, ...patch } });
+  const verifyGates = selectedNode.verification ?? [];
+  const artifacts = selectedNode.artifact_outputs ?? [];
+  const selfLoop = selectedNode.self_loop;
+  const executorKind = selectedNode.executor || "shell";
 
   return (
-    <div className="zf-card" style={{ display: "grid", gap: "0.6rem" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-        <strong>
-          节点属性 · #{selectedNode.id} {isFinallySelected ? "(FINALLY 收尾)" : ""}
-        </strong>
-        <div style={{ display: "flex", gap: "0.4rem" }}>
-          <button className="zf-btn" onClick={onToggleFinally}>
-            {isFinallySelected ? "移回主图 (nodes)" : "设为收尾 (finally_nodes)"}
+    <div className="zf-card" style={{ display: "grid", gap: "0.75rem" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
+        <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+          <strong>节点检查器 · #{selectedNode.id}</strong>
+          <span className="zf-badge">{selectedNode.kind}</span>
+          {selectedNode.kind === "task" && <span className="zf-badge">{executorKind}</span>}
+          {isFinallySelected && <span className="zf-badge">finally_nodes</span>}
+        </div>
+        <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
+          <button className={`zf-btn ${isFinallySelected ? "zf-btn-primary" : ""}`} onClick={onToggleFinally}>
+            {isFinallySelected ? "移出 finally 收尾" : "移入 finally 收尾"}
           </button>
           <button className="zf-btn zf-btn-danger" onClick={onDeleteNode}>
-            删除节点
+            <IconTrash size={13} /> 删除节点
           </button>
         </div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: "0.45rem", alignItems: "center" }}>
-        <input
-          className="zf-input"
-          value={selectedNode.title}
-          onChange={(e) => onPatchNode({ title: e.target.value })}
-          placeholder="节点展示标题"
-        />
-        <select
-          className="zf-select"
-          value={selectedNode.join_rule || "all_success"}
-          onChange={(e) => onPatchNode({ join_rule: e.target.value as NodeSpec["join_rule"] })}
-        >
-          <option value="all_success">全前置成功</option>
-          <option value="none_failed_min_one_success">至少一路成功</option>
-          <option value="any_success">任一前置成功</option>
-        </select>
-        <input
-          className="zf-input"
-          list={`reject-targets-${selectedNode.id}`}
-          value={selectedNode.reject_to || selectedNode.policy?.reject_to || ""}
-          onChange={(e) =>
-            onPatchNode({
-              reject_to: e.target.value || null,
-              policy: { ...selectedNode.policy, reject_to: e.target.value || null },
-            })
-          }
-          placeholder="reject_to 节点"
-        />
-        <datalist id={`reject-targets-${selectedNode.id}`}>
-          {allNodeIds.filter((id) => id !== selectedNode.id).map((id) => (
-            <option key={id} value={id} />
-          ))}
-        </datalist>
-        <label style={{ fontSize: "0.78rem", display: "flex", gap: 4, alignItems: "center" }}>
-          <input
-            type="checkbox"
-            checked={selectedNode.enabled !== false}
-            onChange={(e) => onPatchNode({ enabled: e.target.checked })}
-          />
-          启用
-        </label>
+      {/* 子检查器 Tab */}
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+        {(
+          [
+            ["basic", "基础属性 & 节点类型"],
+            ["exec", "重试 / 超时 / 返工策略"],
+            ["gates", `产物契约 (${artifacts.length}) & 门禁 (${verifyGates.length})`],
+            ["advanced", "变量注入 & JSON Config"],
+          ] as const
+        ).map(([k, label]) => (
+          <button
+            key={k}
+            className={`zf-btn ${subTab === k ? "zf-btn-primary" : ""}`}
+            style={{ padding: "0.28rem 0.65rem", fontSize: "0.77rem" }}
+            onClick={() => setSubTab(k)}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: "0.45rem" }}>
-        <input
-          className="zf-input"
-          type="number"
-          min={0}
-          value={selectedNode.policy?.max_retries ?? 0}
-          onChange={(e) =>
-            onPatchNode({ policy: { ...selectedNode.policy, max_retries: Number(e.target.value) || 0 } })
-          }
-          placeholder="max_retries"
-        />
-        <input
-          className="zf-input"
-          type="number"
-          min={0}
-          value={selectedNode.policy?.max_reworks ?? 0}
-          onChange={(e) =>
-            onPatchNode({ policy: { ...selectedNode.policy, max_reworks: Number(e.target.value) || 0 } })
-          }
-          placeholder="max_reworks"
-        />
-        <input
-          className="zf-input"
-          type="number"
-          min={0}
-          value={selectedNode.policy?.timeout_secs ?? ""}
-          onChange={(e) => {
-            const v = Number.parseInt(e.target.value, 10);
-            onPatchNode({ policy: { ...selectedNode.policy, timeout_secs: Number.isFinite(v) && v > 0 ? v : null } });
-          }}
-          placeholder="超时秒数"
-        />
-        <input
-          className="zf-input"
-          value={selectedNode.skip_condition || ""}
-          onChange={(e) => onPatchNode({ skip_condition: e.target.value || null })}
-          placeholder="skip_condition 表达式（真则跳过）"
-        />
-      </div>
-
-      {selectedNode.kind === "agent" && (
-        <div style={{ display: "grid", gap: "0.5rem" }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "0.45rem" }}>
-            <select
-              className="zf-select"
-              value={selectedNode.role_ref || ""}
-              onChange={(e) => onPatchNode({ role_ref: e.target.value || null })}
-            >
-              <option value="">-- 无绑定 Role --</option>
-              {roles.map((r) => (
-                <option key={r.id} value={r.key}>
-                  {r.name} ({r.key})
-                </option>
-              ))}
-            </select>
-            <select
-              className="zf-select"
-              value={selectedNode.harness || "zhuye"}
-              onChange={(e) => onPatchNode({ harness: e.target.value })}
-            >
-              {harnesses.map((h) => (
-                <option key={h.id} value={h.id}>
-                  {h.display_name}
-                </option>
-              ))}
-            </select>
-            <input
-              className="zf-input"
-              value={selectedNode.model || ""}
-              onChange={(e) => onPatchNode({ model: e.target.value || null })}
-              placeholder="模型覆盖 e.g. mock / claude-sonnet-4"
-            />
-          </div>
-          <textarea
-            className="zf-textarea"
-            rows={3}
-            value={selectedNode.node_prompt || ""}
-            onChange={(e) => onPatchNode({ node_prompt: e.target.value })}
-            placeholder="节点提示词（支持 Strict Jinja 变量 {{ var }}）"
-          />
-          <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap", fontSize: "0.8rem" }}>
-            <label style={{ display: "flex", gap: 4, alignItems: "center" }}>
-              <input
-                type="checkbox"
-                checked={selfLoop.enabled}
-                onChange={(e) =>
-                  onPatchNode({ self_loop: { ...selfLoop, enabled: e.target.checked } })
-                }
-              />
-              开启验证自纠错闭环 (self_loop)
-            </label>
-            {selfLoop.enabled && (
-              <>
+      {subTab === "basic" && (
+        <div style={{ display: "grid", gap: "0.65rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "0.6rem" }}>
+            <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+              <span>节点 ID（唯一锚点）</span>
+              <div style={{ display: "flex", gap: 4 }}>
                 <input
                   className="zf-input"
-                  style={{ width: 95 }}
-                  type="number"
-                  min={1}
-                  value={selfLoop.max_iterations}
+                  style={{ fontFamily: "var(--font-mono)" }}
+                  value={editingIdFor === selectedNode.id ? draftId : selectedNode.id}
+                  onFocus={() => {
+                    setEditingIdFor(selectedNode.id);
+                    setDraftId(selectedNode.id);
+                  }}
+                  onChange={(e) => setDraftId(e.target.value)}
+                />
+                {onRenameNodeId && editingIdFor === selectedNode.id && draftId.trim() && draftId.trim() !== selectedNode.id && (
+                  <button
+                    className="zf-btn zf-btn-primary"
+                    style={{ fontSize: "0.75rem" }}
+                    onClick={() => {
+                      onRenameNodeId(draftId.trim());
+                      setEditingIdFor(null);
+                    }}
+                  >
+                    重命名
+                  </button>
+                )}
+              </div>
+            </label>
+
+            <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+              <span>展示标题</span>
+              <input
+                className="zf-input"
+                value={selectedNode.title}
+                onChange={(e) => onPatchNode({ title: e.target.value })}
+              />
+            </label>
+
+            <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+              <span>上游分支汇合策略 (join_rule)</span>
+              <select
+                className="zf-select"
+                value={selectedNode.join_rule || "all_success"}
+                onChange={(e) =>
+                  onPatchNode({ join_rule: e.target.value as NodeSpec["join_rule"] })
+                }
+              >
+                <option value="all_success">all_success (全部上游成功)</option>
+                <option value="none_failed_min_one_success">none_failed_min_one_success (至少一枝成功且无失败)</option>
+                <option value="any_success">any_success (任一上游成功即推进)</option>
+              </select>
+            </label>
+
+            <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+              <span>驳回/失败返工目标 (reject_to)</span>
+              <select
+                className="zf-select"
+                value={selectedNode.reject_to || selectedNode.policy?.reject_to || ""}
+                onChange={(e) => {
+                  const next = e.target.value || null;
+                  onPatchNode({
+                    reject_to: next,
+                    policy: { ...(selectedNode.policy || {}), reject_to: next },
+                  });
+                }}
+              >
+                <option value="">无返工目标</option>
+                {allNodeIds
+                  .filter((id) => id !== selectedNode.id)
+                  .map((id) => (
+                    <option key={id} value={id}>
+                      {id}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          </div>
+
+          {selectedNode.kind === "agent" && (
+            <div style={{ display: "grid", gap: "0.55rem", padding: "0.65rem", borderRadius: 8, background: "var(--bg-subtle)" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "0.5rem" }}>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>绑定团队 Role</span>
+                  <select
+                    className="zf-select"
+                    value={selectedNode.role_ref || ""}
+                    onChange={(e) => onPatchNode({ role_ref: e.target.value || null })}
+                  >
+                    <option value="">（无显式 Role）</option>
+                    {roles.map((r) => (
+                      <option key={r.id} value={r.key}>
+                        {r.name} ({r.key})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>执行器 Harness</span>
+                  <select
+                    className="zf-select"
+                    value={selectedNode.harness || ""}
+                    onChange={(e) => onPatchNode({ harness: e.target.value || null })}
+                  >
+                    <option value="">（继承 Role / 默认）</option>
+                    {harnesses.map((h) => (
+                      <option key={h.id} value={h.id}>
+                        {h.display_name} ({h.id})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>覆盖模型 Model</span>
+                  <input
+                    className="zf-input"
+                    placeholder="如 claude-sonnet-4-5 / mock"
+                    value={selectedNode.model || ""}
+                    onChange={(e) => onPatchNode({ model: e.target.value || null })}
+                  />
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>推理深度 (effort)</span>
+                  <select
+                    className="zf-select"
+                    value={selectedNode.effort || ""}
+                    onChange={(e) => onPatchNode({ effort: e.target.value || null })}
+                  >
+                    <option value="">默认</option>
+                    <option value="low">low (快速)</option>
+                    <option value="medium">medium (均衡)</option>
+                    <option value="high">high (深度)</option>
+                    <option value="max">max (极限推理)</option>
+                  </select>
+                </label>
+              </div>
+              <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span>节点提示词 (node_prompt，支持 Jinja2 {"{{ inputs.xxx }}"})</span>
+                  <button
+                    className="zf-btn"
+                    style={{ padding: "0.18rem 0.5rem", fontSize: "0.72rem" }}
+                    onClick={() => setPromptModalOpen(true)}
+                  >
+                    <IconMaximize size={12} /> 全屏编辑
+                  </button>
+                </div>
+                <textarea
+                  className="zf-textarea"
+                  rows={4}
+                  value={selectedNode.node_prompt || ""}
+                  onChange={(e) => onPatchNode({ node_prompt: e.target.value })}
+                />
+              </label>
+            </div>
+          )}
+
+          {selectedNode.kind === "task" && (
+            <div style={{ display: "grid", gap: "0.55rem", padding: "0.65rem", borderRadius: 8, background: "var(--bg-subtle)" }}>
+              <label style={{ display: "grid", gap: 4, fontSize: "0.78rem", maxWidth: 260 }}>
+                <span>确定性执行器类型 (executor)</span>
+                <select
+                  className="zf-select"
+                  value={executorKind}
+                  onChange={(e) => onPatchNode({ executor: e.target.value })}
+                >
+                  <option value="shell">shell (沙箱命令行)</option>
+                  <option value="git">git (分支/提交/推送)</option>
+                  <option value="http">http (Webhook/REST 请求)</option>
+                  <option value="transform">transform (JSON 数据整形)</option>
+                  <option value="artifact">artifact (产物注册/导出)</option>
+                </select>
+              </label>
+
+              {executorKind === "shell" && (
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span>Shell 命令 (config.command)</span>
+                    <button
+                      className="zf-btn"
+                      style={{ padding: "0.18rem 0.5rem", fontSize: "0.72rem" }}
+                      onClick={() => setPromptModalOpen(true)}
+                    >
+                      <IconMaximize size={12} /> 全屏编辑脚本
+                    </button>
+                  </div>
+                  <textarea
+                    className="zf-textarea"
+                    rows={3}
+                    style={{ fontFamily: "var(--font-mono)" }}
+                    value={String(cfg.command || "")}
+                    onChange={(e) => setCfg({ command: e.target.value })}
+                  />
+                </label>
+              )}
+
+              {executorKind === "http" && (
+                <div style={{ display: "grid", gap: "0.45rem" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "130px 1fr", gap: 6 }}>
+                    <select
+                      className="zf-select"
+                      value={String(cfg.method || "GET")}
+                      onChange={(e) => setCfg({ method: e.target.value })}
+                    >
+                      <option value="GET">GET</option>
+                      <option value="POST">POST</option>
+                      <option value="PUT">PUT</option>
+                      <option value="DELETE">DELETE</option>
+                    </select>
+                    <input
+                      className="zf-input"
+                      placeholder="URL (e.g. https://api.example.com/hook)"
+                      value={String(cfg.url || "")}
+                      onChange={(e) => setCfg({ url: e.target.value })}
+                    />
+                  </div>
+                  <textarea
+                    className="zf-textarea"
+                    rows={2}
+                    placeholder="可选 Request Body (JSON 或文本模板)"
+                    value={typeof cfg.body === "string" ? cfg.body : cfg.body ? JSON.stringify(cfg.body, null, 2) : ""}
+                    onChange={(e) => setCfg({ body: e.target.value })}
+                  />
+                </div>
+              )}
+
+              {executorKind === "git" && (
+                <div style={{ display: "grid", gridTemplateColumns: "150px 1fr 1fr", gap: 6 }}>
+                  <select
+                    className="zf-select"
+                    value={String(cfg.action || "status")}
+                    onChange={(e) => setCfg({ action: e.target.value })}
+                  >
+                    <option value="status">status</option>
+                    <option value="checkout">checkout</option>
+                    <option value="commit">commit</option>
+                    <option value="push">push</option>
+                    <option value="diff">diff</option>
+                  </select>
+                  <input
+                    className="zf-input"
+                    placeholder="branch (可选)"
+                    value={String(cfg.branch || "")}
+                    onChange={(e) => setCfg({ branch: e.target.value })}
+                  />
+                  <input
+                    className="zf-input"
+                    placeholder="commit message (可选)"
+                    value={String(cfg.message || "")}
+                    onChange={(e) => setCfg({ message: e.target.value })}
+                  />
+                </div>
+              )}
+
+              {(executorKind === "transform" || executorKind === "artifact") && (
+                <div style={{ display: "grid", gap: 6 }}>
+                  <input
+                    className="zf-input"
+                    placeholder={executorKind === "transform" ? "提取指针或表达式 (e.g. inputs.issue_title)" : "产物路径 (e.g. dist/report.md)"}
+                    value={String(cfg.path || cfg.expression || "")}
+                    onChange={(e) =>
+                      executorKind === "transform"
+                        ? setCfg({ expression: e.target.value })
+                        : setCfg({ path: e.target.value })
+                    }
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {selectedNode.kind === "approval" && (
+            <div style={{ display: "grid", gap: "0.55rem", padding: "0.65rem", borderRadius: 8, background: "var(--bg-subtle)" }}>
+              <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                <span>审批提示词 (prompt)</span>
+                <textarea
+                  className="zf-textarea"
+                  rows={3}
+                  value={selectedNode.prompt || ""}
+                  onChange={(e) => onPatchNode({ prompt: e.target.value })}
+                />
+              </label>
+              <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                <span>指派审批角色（逗号分隔，例如 maintainer,owner）</span>
+                <input
+                  className="zf-input"
+                  value={(selectedNode.assignee_roles || []).join(", ")}
                   onChange={(e) =>
                     onPatchNode({
-                      self_loop: { ...selfLoop, max_iterations: Math.max(1, Number(e.target.value) || 3) },
+                      assignee_roles: e.target.value
+                        .split(",")
+                        .map((s) => s.trim())
+                        .filter(Boolean),
                     })
                   }
                 />
-                <select
-                  className="zf-select"
-                  style={{ width: 170 }}
-                  value={selfLoop.on_exhausted || "human"}
-                  onChange={(e) => onPatchNode({ self_loop: { ...selfLoop, on_exhausted: e.target.value } })}
-                >
-                  <option value="human">耗尽后转人工接管 (human)</option>
-                  <option value="fail">耗尽后直接失败 (fail)</option>
-                </select>
-              </>
-            )}
-            <button
-              className="zf-btn"
-              style={{ fontSize: "0.74rem", padding: "0.22rem 0.55rem" }}
-              onClick={() =>
-                onPatchNode({
-                  verification: [...verifications, { name: `gate_${verifications.length + 1}`, commands: ["echo verify"], required: true }],
-                })
-              }
-            >
-              + 校验命令门禁
-            </button>
-          </div>
-          {verifications.map((vg, idx) => (
-            <div key={idx} style={{ display: "grid", gridTemplateColumns: "130px 1fr auto", gap: "0.4rem" }}>
-              <input
-                className="zf-input"
-                value={vg.name}
-                onChange={(e) => {
-                  const next = [...verifications];
-                  next[idx] = { ...vg, name: e.target.value };
-                  onPatchNode({ verification: next });
-                }}
-              />
-              <input
-                className="zf-input"
-                value={vg.commands.join("; ")}
-                onChange={(e) => {
-                  const next = [...verifications];
-                  next[idx] = { ...vg, commands: e.target.value.split(";").map((s) => s.trim()).filter(Boolean) };
-                  onPatchNode({ verification: next });
-                }}
-                placeholder="分号分隔校验命令"
-              />
-              <button
-                className="zf-btn zf-btn-danger"
-                onClick={() => onPatchNode({ verification: verifications.filter((_, i) => i !== idx) })}
-              >
-                删
-              </button>
+              </label>
             </div>
-          ))}
+          )}
+
+          {selectedNode.kind === "sub_flow" && (
+            <div style={{ display: "grid", gap: "0.55rem", padding: "0.65rem", borderRadius: 8, background: "var(--bg-subtle)" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 140px", gap: 8 }}>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>调用子工作流 (workflow_ref)</span>
+                  <div style={{ display: "flex", gap: 4 }}>
+                    <input
+                      className="zf-input"
+                      list="studio-wf-refs"
+                      placeholder="工作流 key，如 feature-delivery"
+                      value={selectedNode.workflow_ref || ""}
+                      onChange={(e) => onPatchNode({ workflow_ref: e.target.value })}
+                    />
+                    <datalist id="studio-wf-refs">
+                      {workflows.map((w) => (
+                        <option key={w.id} value={w.key}>
+                          {w.name}
+                        </option>
+                      ))}
+                    </datalist>
+                  </div>
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>锁定版本 (可选)</span>
+                  <input
+                    className="zf-input"
+                    type="number"
+                    min={1}
+                    placeholder="latest"
+                    value={selectedNode.version_pin ?? ""}
+                    onChange={(e) =>
+                      onPatchNode({ version_pin: e.target.value ? Number(e.target.value) : null })
+                    }
+                  />
+                </label>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {selectedNode.kind === "task" && (
-        <div style={{ display: "grid", gap: "0.45rem" }}>
-          <div style={{ display: "grid", gridTemplateColumns: "150px 1fr", gap: "0.45rem" }}>
-            <select
-              className="zf-select"
-              value={selectedNode.executor || "shell"}
-              onChange={(e) => onPatchNode({ executor: e.target.value })}
-            >
-              <option value="shell">shell 脚本</option>
-              <option value="git">git 仓库操作</option>
-              <option value="http">http Webhook</option>
-              <option value="transform">transform 变量加工</option>
-              <option value="artifact">artifact 显式收集</option>
-            </select>
-            {selectedNode.executor === "http" ? (
-              <input
-                className="zf-input"
-                value={String(selectedNode.config?.url || "")}
-                onChange={(e) => onPatchNode({ config: { ...selectedNode.config, url: e.target.value } })}
-                placeholder="请求 URL e.g. https://..."
-              />
-            ) : selectedNode.executor === "git" ? (
-              <input
-                className="zf-input"
-                value={String(selectedNode.config?.action || "status")}
-                onChange={(e) => onPatchNode({ config: { ...selectedNode.config, action: e.target.value } })}
-                placeholder="git action (clone/fetch/pull/push/commit/merge/log/status)"
-              />
-            ) : (
-              <input
-                className="zf-input"
-                value={String(selectedNode.config?.command || selectedNode.config?.script || "")}
-                onChange={(e) => onPatchNode({ config: { ...selectedNode.config, command: e.target.value } })}
-                placeholder="Shell 命令（支持 {{ var }}）"
-              />
-            )}
-          </div>
-        </div>
-      )}
-
-      {selectedNode.kind === "approval" && (
-        <textarea
-          className="zf-textarea"
-          rows={2}
-          value={selectedNode.prompt || ""}
-          onChange={(e) => onPatchNode({ prompt: e.target.value })}
-          placeholder="人工审批确认提示词"
-        />
-      )}
-
-      <div style={{ display: "grid", gap: "0.35rem", borderTop: "1px solid var(--border-subtle)", paddingTop: "0.45rem" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>节点交付产物声明 ({arts.length})</span>
-          <button
-            className="zf-btn"
-            style={{ fontSize: "0.74rem", padding: "0.2rem 0.5rem" }}
-            onClick={() =>
-              onPatchNode({
-                artifact_outputs: [...arts, { name: `doc_${arts.length + 1}`, path: "reports/out.md", media_type: "text/markdown", required: false }],
-              })
-            }
-          >
-            + 产物契约
-          </button>
-        </div>
-        {arts.map((art, idx) => (
-          <div key={idx} style={{ display: "grid", gridTemplateColumns: "120px 1fr 140px auto auto", gap: "0.35rem", alignItems: "center" }}>
-            <input
-              className="zf-input"
-              value={art.name}
-              onChange={(e) => {
-                const next = [...arts];
-                next[idx] = { ...art, name: e.target.value };
-                onPatchNode({ artifact_outputs: next });
-              }}
-              placeholder="名称"
-            />
-            <input
-              className="zf-input"
-              value={art.path}
-              onChange={(e) => {
-                const next = [...arts];
-                next[idx] = { ...art, path: e.target.value };
-                onPatchNode({ artifact_outputs: next });
-              }}
-              placeholder="相对路径 e.g. reports/out.md"
-            />
-            <input
-              className="zf-input"
-              value={art.media_type || ""}
-              onChange={(e) => {
-                const next = [...arts];
-                next[idx] = { ...art, media_type: e.target.value || null };
-                onPatchNode({ artifact_outputs: next });
-              }}
-              placeholder="MIME"
-            />
-            <label style={{ fontSize: "0.74rem", display: "flex", gap: 3 }}>
+      {subTab === "exec" && (
+        <div style={{ display: "grid", gap: "0.65rem" }}>
+          <div style={{ display: "flex", gap: "0.65rem", alignItems: "center", flexWrap: "wrap", fontSize: "0.8rem" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
               <input
                 type="checkbox"
-                checked={art.required}
-                onChange={(e) => {
-                  const next = [...arts];
-                  next[idx] = { ...art, required: e.target.checked };
-                  onPatchNode({ artifact_outputs: next });
-                }}
+                checked={selectedNode.enabled !== false}
+                onChange={(e) => onPatchNode({ enabled: e.target.checked })}
               />
-              必需
+              <span>启用节点 (enabled)</span>
             </label>
-            <button
-              className="zf-btn zf-btn-danger"
-              style={{ padding: "0.2rem 0.45rem" }}
-              onClick={() => onPatchNode({ artifact_outputs: arts.filter((_, i) => i !== idx) })}
-            >
-              ×
-            </button>
+            <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <span>重试 max_retries:</span>
+              <input
+                className="zf-input"
+                type="number"
+                min={0}
+                max={5}
+                style={{ width: 65 }}
+                value={selectedNode.policy?.max_retries ?? 0}
+                onChange={(e) =>
+                  onPatchNode({
+                    policy: { ...(selectedNode.policy || {}), max_retries: Number(e.target.value) || 0 },
+                  })
+                }
+              />
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <span>返工上限 max_reworks:</span>
+              <input
+                className="zf-input"
+                type="number"
+                min={0}
+                max={5}
+                style={{ width: 65 }}
+                value={selectedNode.policy?.max_reworks ?? 2}
+                onChange={(e) =>
+                  onPatchNode({
+                    policy: { ...(selectedNode.policy || {}), max_reworks: Number(e.target.value) || 0 },
+                  })
+                }
+              />
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <span>最大执行次 max_runs:</span>
+              <input
+                className="zf-input"
+                type="number"
+                min={1}
+                placeholder="无限"
+                style={{ width: 70 }}
+                value={selectedNode.policy?.max_runs ?? ""}
+                onChange={(e) =>
+                  onPatchNode({
+                    policy: {
+                      ...(selectedNode.policy || {}),
+                      max_runs: e.target.value ? Number(e.target.value) : null,
+                    },
+                  })
+                }
+              />
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <span>超时(s):</span>
+              <input
+                className="zf-input"
+                type="number"
+                min={5}
+                placeholder="默认"
+                style={{ width: 85 }}
+                value={selectedNode.policy?.timeout_secs ?? ""}
+                onChange={(e) =>
+                  onPatchNode({
+                    policy: {
+                      ...(selectedNode.policy || {}),
+                      timeout_secs: e.target.value ? Number(e.target.value) : null,
+                    },
+                  })
+                }
+              />
+            </label>
           </div>
-        ))}
-      </div>
+          <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+            <span>条件跳过表达式 (skip_condition，例如 inputs.skip_qa)</span>
+            <input
+              className="zf-input"
+              placeholder="留空表示不跳过"
+              value={selectedNode.skip_condition || ""}
+              onChange={(e) => onPatchNode({ skip_condition: e.target.value || null })}
+            />
+          </label>
+          {selectedNode.kind === "agent" && (
+            <div style={{ display: "flex", gap: "0.6rem", alignItems: "center", flexWrap: "wrap", fontSize: "0.8rem" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(selfLoop?.enabled)}
+                  onChange={(e) =>
+                    onPatchNode({
+                      self_loop: e.target.checked
+                        ? { enabled: true, max_iterations: 3, on_exhausted: "human" }
+                        : null,
+                    })
+                  }
+                />
+                <span>启用节点内自纠错循环 (self_loop)</span>
+              </label>
+              {selfLoop?.enabled && (
+                <>
+                  <input
+                    className="zf-input"
+                    type="number"
+                    min={1}
+                    max={8}
+                    style={{ width: 70 }}
+                    value={selfLoop.max_iterations}
+                    onChange={(e) =>
+                      onPatchNode({
+                        self_loop: { ...selfLoop, max_iterations: Number(e.target.value) || 1 },
+                      })
+                    }
+                  />
+                  <select
+                    className="zf-select"
+                    style={{ width: 140 }}
+                    value={selfLoop.on_exhausted}
+                    onChange={(e) =>
+                      onPatchNode({ self_loop: { ...selfLoop, on_exhausted: e.target.value } })
+                    }
+                  >
+                    <option value="human">转人工审批 (human)</option>
+                    <option value="fail">直接失败 (fail)</option>
+                  </select>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {subTab === "gates" && (
+        <div style={{ display: "grid", gap: "0.75rem" }}>
+          <div style={{ display: "grid", gap: "0.4rem" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ fontSize: "0.8rem", fontWeight: 600 }}>产物输出契约 ({artifacts.length})</span>
+              <button
+                className="zf-btn"
+                style={{ fontSize: "0.76rem", padding: "0.2rem 0.55rem" }}
+                onClick={() =>
+                  onPatchNode({
+                    artifact_outputs: [...artifacts, { name: "summary", path: "summary.md", required: false }],
+                  })
+                }
+              >
+                + 添加产物契约
+              </button>
+            </div>
+            {artifacts.map((art, idx) => (
+              <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 1.4fr 80px auto", gap: 6, alignItems: "center" }}>
+                <input
+                  className="zf-input"
+                  placeholder="产物名称"
+                  value={art.name}
+                  onChange={(e) =>
+                    onPatchNode({
+                      artifact_outputs: artifacts.map((a, i) => (i === idx ? { ...a, name: e.target.value } : a)),
+                    })
+                  }
+                />
+                <input
+                  className="zf-input"
+                  placeholder="相对路径"
+                  value={art.path}
+                  onChange={(e) =>
+                    onPatchNode({
+                      artifact_outputs: artifacts.map((a, i) => (i === idx ? { ...a, path: e.target.value } : a)),
+                    })
+                  }
+                />
+                <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: "0.75rem" }}>
+                  <input
+                    type="checkbox"
+                    checked={art.required}
+                    onChange={(e) =>
+                      onPatchNode({
+                        artifact_outputs: artifacts.map((a, i) => (i === idx ? { ...a, required: e.target.checked } : a)),
+                      })
+                    }
+                  />
+                  必交
+                </label>
+                <button
+                  className="zf-btn zf-btn-danger"
+                  style={{ padding: "0.25rem 0.5rem" }}
+                  onClick={() =>
+                    onPatchNode({ artifact_outputs: artifacts.filter((_, i) => i !== idx) })
+                  }
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+
+          {selectedNode.kind === "agent" && (
+            <div style={{ display: "grid", gap: "0.4rem" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontSize: "0.8rem", fontWeight: 600 }}>确定性验证门禁 ({verifyGates.length})</span>
+                <button
+                  className="zf-btn"
+                  style={{ fontSize: "0.76rem", padding: "0.2rem 0.55rem" }}
+                  onClick={() =>
+                    onPatchNode({
+                      verification: [...verifyGates, { name: "gate_check", commands: ["cargo test"], required: true }],
+                    })
+                  }
+                >
+                  + 添加 Gate
+                </button>
+              </div>
+              {verifyGates.map((g, idx) => (
+                <div key={idx} style={{ display: "grid", gridTemplateColumns: "150px 1fr 70px auto", gap: 6, alignItems: "center" }}>
+                  <input
+                    className="zf-input"
+                    value={g.name}
+                    onChange={(e) =>
+                      onPatchNode({
+                        verification: verifyGates.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)),
+                      })
+                    }
+                  />
+                  <input
+                    className="zf-input"
+                    placeholder="分号分隔命令"
+                    value={g.commands.join("; ")}
+                    onChange={(e) =>
+                      onPatchNode({
+                        verification: verifyGates.map((x, i) =>
+                          i === idx
+                            ? { ...x, commands: e.target.value.split(";").map((s) => s.trim()).filter(Boolean) }
+                            : x,
+                        ),
+                      })
+                    }
+                  />
+                  <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: "0.75rem" }}>
+                    <input
+                      type="checkbox"
+                      checked={g.required}
+                      onChange={(e) =>
+                        onPatchNode({
+                          verification: verifyGates.map((x, i) => (i === idx ? { ...x, required: e.target.checked } : x)),
+                        })
+                      }
+                    />
+                    强门禁
+                  </label>
+                  <button
+                    className="zf-btn zf-btn-danger"
+                    style={{ padding: "0.25rem 0.5rem" }}
+                    onClick={() => onPatchNode({ verification: verifyGates.filter((_, i) => i !== idx) })}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {subTab === "advanced" && (
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.65rem" }}>
+          <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+            <span>节点局部 Config (JSON)</span>
+            <textarea
+              className="zf-textarea"
+              rows={5}
+              style={{ fontFamily: "var(--font-mono)", fontSize: "0.76rem" }}
+              defaultValue={JSON.stringify(selectedNode.config || {}, null, 2)}
+              key={`cfg-${selectedNode.id}`}
+              onBlur={(e) => {
+                try {
+                  const parsed = JSON.parse(e.target.value || "{}") as Record<string, unknown>;
+                  onPatchNode({ config: parsed });
+                } catch {
+                  // 忽略未完成 JSON
+                }
+              }}
+            />
+          </label>
+          <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+            <span>变量提升 inject_variables (JSON)</span>
+            <textarea
+              className="zf-textarea"
+              rows={5}
+              style={{ fontFamily: "var(--font-mono)", fontSize: "0.76rem" }}
+              defaultValue={JSON.stringify(selectedNode.inject_variables || {}, null, 2)}
+              key={`inj-${selectedNode.id}`}
+              onBlur={(e) => {
+                try {
+                  const parsed = JSON.parse(e.target.value || "{}") as Record<string, unknown>;
+                  onPatchNode({ inject_variables: parsed });
+                } catch {
+                  // 忽略未完成 JSON
+                }
+              }}
+            />
+          </label>
+        </div>
+      )}
+
+      {promptModalOpen && (
+        <div className="zf-modal-backdrop" onClick={() => setPromptModalOpen(false)}>
+          <div
+            className="zf-card"
+            style={{ width: "min(860px, 94vw)", display: "grid", gap: 10 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong>
+                全屏编辑器 · #{selectedNode.id} ({selectedNode.kind === "agent" ? "node_prompt" : "command"})
+              </strong>
+              <button className="zf-btn" onClick={() => setPromptModalOpen(false)}>
+                <IconX size={14} /> 完成
+              </button>
+            </div>
+            <textarea
+              className="zf-textarea"
+              rows={20}
+              style={{ fontFamily: "var(--font-mono)", fontSize: "0.84rem", lineHeight: 1.55 }}
+              value={
+                selectedNode.kind === "agent"
+                  ? selectedNode.node_prompt || ""
+                  : String(cfg.command || "")
+              }
+              onChange={(e) =>
+                selectedNode.kind === "agent"
+                  ? onPatchNode({ node_prompt: e.target.value })
+                  : setCfg({ command: e.target.value })
+              }
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

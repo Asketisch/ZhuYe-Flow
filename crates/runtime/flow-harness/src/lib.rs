@@ -7,6 +7,7 @@
 pub mod external;
 pub mod mcp_bridge;
 pub mod mock;
+pub mod native_endpoints;
 pub mod zhuye_native;
 pub mod zhuye_tools;
 

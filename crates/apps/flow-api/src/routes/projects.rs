@@ -2,7 +2,7 @@
 //! 项目空间与成员 RBAC 管理接口。
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use flow_domain::{PlatformRole, RbacAction};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -10,6 +10,14 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::{AuthUser, parse_project_role, require_project_permission};
 use crate::error::ApiError;
+
+#[derive(Deserialize, Default)]
+pub struct ListProjectsQuery {
+    #[serde(default)]
+    pub include_archived: bool,
+    #[serde(default)]
+    pub discover: bool,
+}
 
 #[derive(Deserialize)]
 pub struct CreateProjectReq {
@@ -29,12 +37,13 @@ pub struct UpsertMemberReq {
 pub async fn list_projects(
     State(state): State<AppState>,
     auth: AuthUser,
+    Query(q): Query<ListProjectsQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let is_admin = auth.platform_role == PlatformRole::PlatformAdmin;
     let items = state
         .storage
         .projects()
-        .list_for_user(auth.user_id, is_admin)
+        .list_for_user_filtered(auth.user_id, is_admin, q.include_archived, q.discover)
         .await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }

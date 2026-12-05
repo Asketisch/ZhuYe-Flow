@@ -17,6 +17,8 @@ pub struct ProjectRow {
     pub name: String,
     pub description: String,
     pub settings: serde_json::Value,
+    pub archived_at: Option<DateTime<Utc>>,
+    pub business_domain_id: Option<Uuid>,
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -30,6 +32,8 @@ impl ProjectRow {
             name: r.get("name"),
             description: r.get("description"),
             settings: r.get("settings"),
+            archived_at: r.get("archived_at"),
+            business_domain_id: r.get("business_domain_id"),
             created_by: r.get("created_by"),
             created_at: r.get("created_at"),
             updated_at: r.get("updated_at"),
@@ -82,7 +86,7 @@ impl ProjectsRepo {
                 r#"
                 INSERT INTO projects (id, slug, name, description, created_by)
                 VALUES ($1, $2, $3, $4, $5)
-                RETURNING id, slug, name, description, settings, created_by, created_at, updated_at
+                RETURNING id, slug, name, description, settings, archived_at, business_domain_id, created_by, created_at, updated_at
                 "#,
                 &[&id, &slug, &name, &description, &created_by],
             )
@@ -108,29 +112,48 @@ impl ProjectsRepo {
         user_id: Uuid,
         is_admin: bool,
     ) -> Result<Vec<ProjectRow>, StorageError> {
+        self.list_for_user_filtered(user_id, is_admin, false, false)
+            .await
+    }
+
+    /// 按归档/发现视图过滤列出用户可见项目。
+    pub async fn list_for_user_filtered(
+        &self,
+        user_id: Uuid,
+        is_admin: bool,
+        include_archived: bool,
+        discover: bool,
+    ) -> Result<Vec<ProjectRow>, StorageError> {
         let client = self
             .pool
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let rows = if is_admin {
+        let rows = if discover {
             client
                 .query(
-                    "SELECT id, slug, name, description, settings, created_by, created_at, updated_at FROM projects WHERE archived_at IS NULL ORDER BY created_at DESC",
+                    "SELECT id, slug, name, description, settings, archived_at, business_domain_id, created_by, created_at, updated_at FROM projects WHERE archived_at IS NULL ORDER BY created_at DESC",
                     &[],
+                )
+                .await
+        } else if is_admin {
+            client
+                .query(
+                    "SELECT id, slug, name, description, settings, archived_at, business_domain_id, created_by, created_at, updated_at FROM projects WHERE ($1::bool OR archived_at IS NULL) ORDER BY created_at DESC",
+                    &[&include_archived],
                 )
                 .await
         } else {
             client
                 .query(
                     r#"
-                    SELECT p.id, p.slug, p.name, p.description, p.settings, p.created_by, p.created_at, p.updated_at
+                    SELECT p.id, p.slug, p.name, p.description, p.settings, p.archived_at, p.business_domain_id, p.created_by, p.created_at, p.updated_at
                     FROM projects p
                     INNER JOIN project_members pm ON pm.project_id = p.id
-                    WHERE pm.user_id = $1 AND p.archived_at IS NULL
+                    WHERE pm.user_id = $1 AND ($2::bool OR p.archived_at IS NULL)
                     ORDER BY p.created_at DESC
                     "#,
-                    &[&user_id],
+                    &[&user_id, &include_archived],
                 )
                 .await
         }
@@ -147,7 +170,7 @@ impl ProjectsRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let row = client
             .query_opt(
-                "SELECT id, slug, name, description, settings, created_by, created_at, updated_at FROM projects WHERE id = $1",
+                "SELECT id, slug, name, description, settings, archived_at, business_domain_id, created_by, created_at, updated_at FROM projects WHERE id = $1",
                 &[&id],
             )
             .await

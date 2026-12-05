@@ -1,7 +1,9 @@
 #![deny(warnings)]
 //! AI 对话工作台（Workbench）：流式对话、`@` 上下文引用解析、Steer 纠偏、确认提案与工作流联动。
 
+use std::collections::HashSet;
 use std::convert::Infallible;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -16,7 +18,14 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::{AuthUser, require_project_permission};
 use crate::error::ApiError;
+use crate::routes::assistant_drafts::{SynthesisInput, synthesize_assistant_reply};
 use crate::routes::runs::{TriggerRunReq, start_workflow_run_internal};
+
+#[derive(Deserialize, Default)]
+pub struct StreamSessionQuery {
+    #[serde(default)]
+    pub follow: bool,
+}
 
 #[derive(Deserialize)]
 pub struct ListSessionsQuery {
@@ -215,42 +224,26 @@ pub async fn assistant_chat(
         )
         .await?;
 
-    // 检索当前项目上下文（工作流 / 需求 / 知识库 / 执行机），辅助生成结构化响应
-    let mut ctx_notes = Vec::new();
-    if let Some(pid) = req.project_id.or(session.project_id) {
-        if let Ok(wfs) = state
-            .storage
-            .workflows()
-            .list_for_project(Some(pid), true)
-            .await
-        {
-            ctx_notes.push(format!("可用工作流 {} 个", wfs.len()));
-        }
-        if let Ok(iss) = state.storage.issues().list_for_project(pid, None).await {
-            ctx_notes.push(format!("活跃需求 {} 条", iss.len()));
-        }
-    }
-    let refs_desc: String = if req.refs.is_empty() {
-        "无显式 @引用".to_string()
-    } else {
-        req.refs
-            .iter()
-            .map(|r| format!("@{}({})", r.kind, r.label))
-            .collect::<Vec<_>>()
-            .join("、")
-    };
-
+    let target_project_id = req.project_id.or(session.project_id);
     let needs_confirm = perm_mode == "confirm"
         && (req.message.contains("触发")
             || req.message.contains("修改")
             || req.message.to_ascii_lowercase().contains("dispatch"));
 
-    let mut activity = vec![json!({
-        "kind": "context_lookup",
-        "title": "读取项目资产与知识上下文",
-        "detail": format!("{} · {}", ctx_notes.join(" · "), refs_desc),
-        "status": "completed"
-    })];
+    let mut synthesis = synthesize_assistant_reply(
+        &state,
+        SynthesisInput {
+            user_id: auth.user_id,
+            project_id: target_project_id,
+            executor_id: &executor_id,
+            model: &model,
+            perm_mode: &perm_mode,
+            message: &req.message,
+            refs: &req.refs,
+            needs_confirm,
+        },
+    )
+    .await;
 
     let mut dispatched_run: Option<Value> = None;
     if !needs_confirm
@@ -280,7 +273,7 @@ pub async fn assistant_chat(
             .bind_workspace_run(session.id, run.id)
             .await;
         dispatched_run = Some(json!(run));
-        activity.push(json!({
+        synthesis.activity.push(json!({
             "kind": "workflow_dispatch",
             "title": "已在对话工作区拉起工作流 Run",
             "detail": format!("Run ID: {}", run.id),
@@ -288,23 +281,9 @@ pub async fn assistant_chat(
         }));
     }
 
-    let reply_text = if needs_confirm {
-        format!(
-            "当前处于 `confirm` 权限模式，已就你的请求「{}」生成执行提案，请在右侧/下方确认后继续执行。（参考：{}）",
-            req.message.trim(),
-            refs_desc
-        )
-    } else {
-        format!(
-            "已结合上下文（{}；{}）完成分析与编排规划：\n\n1. **执行引擎**：`{}` / 模型 `{}`（模式：`{}`）。\n2. **需求理解**：针对「{}」，建议优先通过对话工作区核对变更文件并触发对应工作流验证门禁。\n3. **后续动作**：你可直接在右侧预览工作区文件/Diff，或点击派发工作流进入 DAG 全自动交付。",
-            ctx_notes.join("，"),
-            refs_desc,
-            executor_id,
-            model,
-            perm_mode,
-            req.message.trim()
-        )
-    };
+    let reply_text = synthesis.reply_text;
+    let activity = synthesis.activity;
+    let assets = synthesis.assets;
 
     let gen_status = if needs_confirm {
         "waiting_confirm"
@@ -339,7 +318,7 @@ pub async fn assistant_chat(
             &model,
             json!(req.refs),
             json!(activity),
-            json!([]),
+            json!(assets),
             json!({ "input_tokens": in_tok, "output_tokens": out_tok, "cost_usd": 0.0002 }),
             in_tok,
             out_tok,
@@ -360,6 +339,7 @@ pub async fn stream_session_events(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(session_id): Path<Uuid>,
+    Query(q): Query<StreamSessionQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     let sess = state
         .storage
@@ -367,15 +347,39 @@ pub async fn stream_session_events(
         .get_session(session_id, auth.user_id)
         .await?
         .ok_or_else(|| ApiError::NotFound("会话不存在".to_string()))?;
-    let msgs = state.storage.assistant().list_messages(sess.id).await?;
-    let events: Vec<Result<Event, Infallible>> = msgs
-        .into_iter()
-        .map(|m| {
-            let data = serde_json::to_string(&m).unwrap_or_default();
-            Ok(Event::default().event("message").data(data))
-        })
-        .collect();
-    Ok(Sse::new(tokio_stream::iter(events)).keep_alive(KeepAlive::default()))
+    let storage = state.storage.clone();
+    let follow = q.follow;
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
+    tokio::spawn(async move {
+        let mut seen: HashSet<Uuid> = HashSet::new();
+        let mut ticks = 0u32;
+        loop {
+            if let Ok(msgs) = storage.assistant().list_messages(sess.id).await {
+                for m in msgs {
+                    if seen.insert(m.id) {
+                        let data = serde_json::to_string(&m).unwrap_or_default();
+                        if tx
+                            .send(Ok(Event::default()
+                                .id(m.id.to_string())
+                                .event("message")
+                                .data(data)))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+            if !follow || ticks >= 120 || tx.is_closed() {
+                break;
+            }
+            ticks += 1;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+    let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
 pub async fn steer_generation(

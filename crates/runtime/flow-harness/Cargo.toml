@@ -10,6 +10,7 @@ flow-protocol = { workspace = true }
 flow-domain = { workspace = true }
 reqwest = { workspace = true }
 zhuye = { workspace = true }
+zhuye-config = { workspace = true }
 zhuye-protocol = { workspace = true }
 zhuye-tools = { workspace = true }
 zhuye-hooks = { workspace = true }

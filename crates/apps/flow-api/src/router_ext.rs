@@ -7,7 +7,7 @@ use axum::routing::{delete, get, post, put};
 use crate::AppState;
 use crate::routes::{
     account_settings, assistant, bots_rooms, eval_evolution, governance, knowledge_markets,
-    mcp_tools_ext, previews_issues, runners, schedules_ext,
+    mcp_tools_ext, previews_issues, runners, schedules_ext, workspace,
 };
 
 /// 将个人设置、治理、知识库、市场、通知通道、预览、AI 工作台、评估/进化与 Runners 路由挂载至 `/api/v1`。
@@ -140,11 +140,19 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
             get(bots_rooms::list_bots).post(bots_rooms::create_bot),
         )
         .route("/notification-bots/{id}", delete(bots_rooms::delete_bot))
+        .route(
+            "/notification-bots/{id}/toggle",
+            post(bots_rooms::toggle_bot),
+        )
         .route("/notification-bots/{id}/test", post(bots_rooms::test_bot))
         .route("/notification-deliveries", get(bots_rooms::list_deliveries))
         .route(
             "/projects/{id}/rooms",
             get(bots_rooms::list_rooms).post(bots_rooms::create_room),
+        )
+        .route(
+            "/projects/{id}/rooms/{rid}",
+            delete(bots_rooms::delete_room),
         )
         .route(
             "/rooms/{id}/messages",
@@ -178,6 +186,18 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/projects/{id}/schedules-ext",
             get(schedules_ext::list_schedules_ext).post(schedules_ext::create_schedule_ext),
+        )
+        .route(
+            "/projects/{id}/schedules-ext/{sid}/run",
+            post(schedules_ext::run_schedule_ext_now),
+        )
+        .route(
+            "/sandboxes/{id}/workspace/search",
+            get(workspace::sbx_ws_search),
+        )
+        .route(
+            "/sandboxes/{id}/workspace/log",
+            get(workspace::sbx_ws_git_log),
         )
         .route(
             "/schedules/{id}/executions",

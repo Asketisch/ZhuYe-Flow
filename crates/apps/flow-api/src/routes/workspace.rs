@@ -387,6 +387,47 @@ pub async fn sbx_ws_diff(
     Ok(Json(val))
 }
 
+/// 在沙箱工作区中检索文本内容。
+pub async fn sbx_ws_search(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(sandbox_id): Path<Uuid>,
+    Query(q): Query<WorkspaceSearchQuery>,
+) -> Result<Json<Value>, ApiError> {
+    authorize_sandbox_ws(&state, &auth, sandbox_id, RbacAction::ReadProject).await?;
+    let val = dispatch_workspace_op(
+        &state,
+        "sandbox",
+        sandbox_id,
+        "search",
+        json!({ "q": q.q }),
+        Some(auth.user_id),
+        15,
+    )
+    .await?;
+    Ok(Json(val))
+}
+
+/// 读取沙箱工作区的最近 Git 提交记录。
+pub async fn sbx_ws_git_log(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(sandbox_id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    authorize_sandbox_ws(&state, &auth, sandbox_id, RbacAction::ReadProject).await?;
+    let val = dispatch_workspace_op(
+        &state,
+        "sandbox",
+        sandbox_id,
+        "git_log",
+        json!({}),
+        Some(auth.user_id),
+        15,
+    )
+    .await?;
+    Ok(Json(val))
+}
+
 pub async fn sbx_ws_exec(
     State(state): State<AppState>,
     auth: AuthUser,

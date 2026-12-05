@@ -10,6 +10,8 @@ export interface ProjectRecord {
   slug: string;
   name: string;
   description: string;
+  archived_at?: string | null;
+  business_domain_id?: string | null;
   created_by: string;
   created_at: string;
 }
@@ -195,8 +197,11 @@ export interface NodeSpec {
   self_loop?: AgentSelfLoopPolicy | null;
   prompt?: string;
   assignee_roles?: string[];
+  assignee_users?: string[];
   reject_to?: string | null;
   workflow_ref?: string;
+  version_pin?: number | null;
+  input_mapping?: Record<string, string>;
   enabled?: boolean;
   config?: Record<string, unknown>;
   inject_variables?: Record<string, unknown>;
@@ -249,6 +254,22 @@ export interface WorkflowMetadata {
   tags?: string[];
   repository_ref?: string | null;
   default_base_branch?: string | null;
+  target_runner?: string | null;
+  execution_pool?: string | null;
+  preview?: {
+    enabled?: boolean;
+    node_id?: string;
+    source_path?: string;
+    index_file?: string;
+    spa_fallback?: boolean;
+  } | null;
+}
+
+export interface WorkflowRequirement {
+  key: string;
+  node_id?: string | null;
+  label: string;
+  hint?: string | null;
 }
 
 export interface WorkflowIr {
@@ -258,6 +279,7 @@ export interface WorkflowIr {
   description: string;
   extends?: string | null;
   metadata?: WorkflowMetadata;
+  requirements?: WorkflowRequirement[];
   defaults: Record<string, unknown>;
   sandbox?: SandboxSpec;
   nodes: NodeSpec[];
@@ -324,6 +346,10 @@ export interface RunRecord {
   work_branch?: string | null;
   git_commit_sha?: string | null;
   issue_id?: string | null;
+  target_runner_id?: string | null;
+  execution_pool?: string;
+  run_kind?: string;
+  taken_over_by?: string | null;
   error?: string | null;
   created_at: string;
   started_at?: string | null;
@@ -340,6 +366,8 @@ export interface NodeRunRecord {
   is_finally: boolean;
   outputs: Record<string, unknown>;
   error?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
 }
 
 export interface ArtifactRecord {

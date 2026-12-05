@@ -1,9 +1,8 @@
 #![deny(warnings)]
-//! Shell 命令执行器（集成 `zhuye-sandbox::OsSandbox` 与 `$ZHUYE_FLOW_ROUTE_FILE`）。
+//! Shell 命令执行器（集成常驻/即用即销毁沙箱与 `$ZHUYE_FLOW_ROUTE_FILE`）。
 
 use std::collections::BTreeMap;
-use std::path::Path;
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -11,11 +10,9 @@ use chrono::Utc;
 use flow_protocol::{
     FlowEvent, FlowEventCategory, GateDecision, GateResult, NodeSpec, SandboxSpec,
 };
-use tokio::process::Command;
-use tokio_util::sync::CancellationToken;
-use zhuye_sandbox::{OsSandbox, OsSandboxStatus};
 use zhuye_sanitize::redact_string;
 
+use crate::sandbox::{ActiveSandbox, build_shell_command};
 use crate::{
     NodeError, NodeExecutor, NodeOutput, NodeRunContext, read_route_file, resolve_timeout,
 };
@@ -32,7 +29,25 @@ pub struct ShellCmdOutcome {
     pub route: Vec<String>,
 }
 
-/// 在给定沙箱策略与超时控制下运行一条 Shell 命令，并对输出做密钥脱敏。
+fn prepare_route_paths(
+    workspace_dir: &Path,
+    scratch_dir: &Path,
+    uses_docker: bool,
+) -> (PathBuf, String) {
+    let fname = format!("route-{}.txt", uuid::Uuid::new_v4());
+    if uses_docker {
+        let host_dir = workspace_dir.join(".zhuye_flow_scratch");
+        let host_path = host_dir.join(&fname);
+        let container_path = format!("/workspace/.zhuye_flow_scratch/{fname}");
+        (host_path, container_path)
+    } else {
+        let host_path = scratch_dir.join(&fname);
+        let env_str = host_path.to_string_lossy().into_owned();
+        (host_path, env_str)
+    }
+}
+
+/// 兼容旧签名：按 [`SandboxSpec`] 在当前工作区执行沙箱 Shell 命令。
 #[allow(clippy::too_many_arguments)]
 pub async fn run_sandboxed_shell(
     command: &str,
@@ -41,7 +56,31 @@ pub async fn run_sandboxed_shell(
     sandbox_spec: &SandboxSpec,
     extra_env: &BTreeMap<String, String>,
     timeout: Duration,
-    cancel: &CancellationToken,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<ShellCmdOutcome, NodeError> {
+    let sandbox = ActiveSandbox::from_spec(sandbox_spec, workspace_dir);
+    run_sandboxed_shell_in(
+        command,
+        workspace_dir,
+        scratch_dir,
+        &sandbox,
+        extra_env,
+        timeout,
+        cancel,
+    )
+    .await
+}
+
+/// 在已解析的 [`ActiveSandbox`] 与超时控制下运行一条 Shell 命令，并对输出做密钥脱敏。
+#[allow(clippy::too_many_arguments)]
+pub async fn run_sandboxed_shell_in(
+    command: &str,
+    workspace_dir: &Path,
+    scratch_dir: &Path,
+    sandbox: &ActiveSandbox,
+    extra_env: &BTreeMap<String, String>,
+    timeout: Duration,
+    cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<ShellCmdOutcome, NodeError> {
     if cancel.is_cancelled() {
         return Err(NodeError::Cancelled);
@@ -49,59 +88,21 @@ pub async fn run_sandboxed_shell(
 
     tokio::fs::create_dir_all(workspace_dir).await?;
     tokio::fs::create_dir_all(scratch_dir).await?;
-    let route_file = scratch_dir.join(format!("route-{}.txt", uuid::Uuid::new_v4()));
 
-    let cfg_os_level = match sandbox_spec.driver.trim() {
-        "passthrough" => Some(false),
-        _ => Some(true),
-    };
-    let allow_network = !sandbox_spec.allowed_domains.is_empty();
-    let sandbox = OsSandbox::resolve(
-        cfg_os_level,
-        vec![workspace_dir.to_path_buf(), scratch_dir.to_path_buf()],
-        allow_network,
-    );
-    sandbox
-        .enforce_or_fail()
-        .map_err(|e| NodeError::Execution(format!("OS 沙箱初始化失败: {e}")))?;
+    let (route_host_path, route_env_val) =
+        prepare_route_paths(workspace_dir, scratch_dir, sandbox.uses_docker());
+    if let Some(parent) = route_host_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
 
-    let mut seatbelt_profile_path = None;
-    let mut cmd = match sandbox.status() {
-        OsSandboxStatus::Seatbelt => {
-            let (bin, args) = sandbox
-                .seatbelt_argv(workspace_dir, command)
-                .map_err(|e| NodeError::Execution(format!("生成 Seatbelt 策略失败: {e}")))?;
-            if args.len() >= 2 && args[0] == "-f" {
-                seatbelt_profile_path = Some(std::path::PathBuf::from(&args[1]));
-            }
-            let mut c = Command::new(bin);
-            c.args(args);
-            c
-        }
-        #[cfg(target_os = "linux")]
-        OsSandboxStatus::Landlock => {
-            let mut c = Command::new("sh");
-            c.args(["-c", command]);
-            let hook = sandbox.landlock_pre_exec(workspace_dir.to_path_buf());
-            unsafe {
-                c.pre_exec(hook);
-            }
-            c
-        }
-        _ => {
-            let mut c = Command::new("sh");
-            c.args(["-c", command]);
-            c
-        }
-    };
-
-    cmd.current_dir(workspace_dir)
-        .env("ZHUYE_FLOW_ROUTE_FILE", &route_file)
-        .envs(extra_env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    let (mut cmd, seatbelt_profile_path) = build_shell_command(
+        command,
+        workspace_dir,
+        scratch_dir,
+        sandbox,
+        extra_env,
+        &route_env_val,
+    )?;
 
     let child = cmd.spawn()?;
     let wait_res = tokio::select! {
@@ -120,8 +121,8 @@ pub async fn run_sandboxed_shell(
         Err(_) => return Err(NodeError::Timeout(timeout.as_secs())),
     };
 
-    let route = read_route_file(&route_file).await;
-    cleanup_temp(Some(&route_file)).await;
+    let route = read_route_file(&route_host_path).await;
+    cleanup_temp(Some(&route_host_path)).await;
 
     Ok(ShellCmdOutcome {
         exit_code: output.status.code().unwrap_or(-1),
@@ -184,11 +185,11 @@ impl NodeExecutor for ShellExecutor {
         let mut last_exit = 0i32;
 
         for cmd_str in &commands {
-            let outcome = run_sandboxed_shell(
+            let outcome = run_sandboxed_shell_in(
                 cmd_str,
                 &ctx.workspace_dir,
                 &ctx.scratch_dir,
-                &ctx.snapshot.workflow.sandbox,
+                &ctx.sandbox,
                 &ctx.env,
                 timeout,
                 &ctx.cancel,
@@ -225,6 +226,8 @@ impl NodeExecutor for ShellExecutor {
                     payload: serde_json::json!({
                         "command": redact_string(cmd_str),
                         "exit_code": last_exit,
+                        "sandbox_mode": ctx.sandbox.mode.as_str(),
+                        "sandbox_driver": ctx.sandbox.driver.as_str(),
                         "stdout": outcome.stdout,
                         "stderr": outcome.stderr,
                     }),
@@ -274,6 +277,7 @@ mod tests {
     use flow_harness::HarnessRegistry;
     use flow_protocol::{NodeKind, WorkflowIr, WorkflowSnapshot};
     use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
 
     use super::*;
 
@@ -303,10 +307,12 @@ mod tests {
                 roles: BTreeMap::new(),
                 skills: BTreeMap::new(),
                 mcp_servers: BTreeMap::new(),
+                rules: BTreeMap::new(),
                 frozen_at: Utc::now(),
             },
             workspace_dir: ws.to_path_buf(),
             scratch_dir: ws.join(".scratch"),
+            sandbox: ActiveSandbox::from_spec(&SandboxSpec::default(), ws),
             harnesses: Arc::new(HarnessRegistry::with_defaults()),
             event_tx: tx,
             cancel: CancellationToken::new(),

@@ -8,11 +8,19 @@
 
 ## Core Capabilities
 
-- **Composable Task + Agent Workflows**: Unified `WorkflowIr` combining deterministic tasks (Shell / HTTP / Git / Artifact / Transform), AI Agents (in-process `ZhuYe`, offline `Mock`, and external CLIs: `claude-code` / `codex` / `cursor` / `opencode`), and control nodes (Human Approval gates / `SubFlow` / `Join` / `finally_nodes`).
-- **Bidirectional Canvas & TOML Studio**: React 19 + `@xyflow/react` visual designer synced losslessly with TOML definitions (including multi-level `extends` inheritance) and pre-launch Preflight checks.
-- **Native `ZhuYe` Embedding**: Zero-subprocess in-process execution via `zhuye-agent/`, registering `submit_gate_result` and `workflow_get_var` host tools and reusing `zhuye-sandbox` & `zhuye-sanitize`.
-- **Isolated External CLI Adapters**: Drives external Agent CLIs inside isolated per-node `HOME` directories with scrubbed host environments and stdio `flow-gate-mcp` (zero reverse HTTP calls).
-- **Team Collaboration & Governance**: Dual-layer RBAC, AES-256-GCM 3-tier encrypted credential vault, PostgreSQL 17 lease-based scheduling, `LISTEN/NOTIFY` SSE streaming, and optimistic-locking approval inbox.
+- **Composable Task + Agent Workflows**: Unified `WorkflowIr` combining deterministic tasks (Shell / HTTP / Git / Artifact / Transform), AI Agents (in-process `ZhuYe`, offline `Mock`, and 10 external CLIs: `claude-code` / `codex` / `cursor` / `opencode` / `codebuddy` / `kimi-code` / `deepseek` / `pi` / `antigravity` / `zcode`), and control nodes (Human Approval gates / `SubFlow` / `Join` / `finally_nodes`).
+- **AI Chat Workbench & Team Rooms**: Conversational assistant supporting `@role` / `@workflow` / `@repository` references, executor/model/reasoning-effort switching, `Auto / Confirm / Plan` permission proposals, instant workflow dispatch into linked workspace Run IDEs, and persistent multi-user collaboration rooms.
+- **Knowledge Connectors, MCP Market & SkillHub Store**: Read-only connectors for WeKnora / Obsidian / Notion / SiYuan / Feishu / local docs with health probes & search injection, plus curated MCP Marketplace & SkillHub skill browser with one-click project installation.
+- **Remote Runners, Notification Bots & AI Schedules**: One-time bind codes and `zhuye-flow runner` remote agent daemon (runtime probing + heartbeats), WeCom / Feishu / DingTalk / Webhook bots (with HMAC signing & delivery logs), prompt-direct AI scheduled tasks (`ai_prompt`) + Cron 5x preview, and a Shared Schedule template catalog.
+- **Static Site Previews, Run Quality Evaluation & RSI Evolution**: `[metadata.preview]` archives static build artifacts cleanly for inline SPA serving; 6-dimension Run quality evaluator generates actionable findings with one-click rule adoption; RSI workbench manages Findings & Proposals through `Replay → Canary → Release / Rollback`.
+- **Personal API Tokens (`zf_pat_`), Governance & CLI Tools**: PAT creation/reveal/revocation, personal Git SSH/HTTP & GitHub tokens, Business Domain delivery P50/P95 & MR reports, project archive/restore & join request workflows, plus `zhuye-flow mcp` stdio proxy, `⌘K` Command Palette, and 4-step Quick Access Onboarding Wizard.
+- **Bidirectional Canvas & TOML Studio**: React 19 + `@xyflow/react` visual designer synced losslessly with TOML definitions (including multi-level `extends` inheritance), featuring topological auto-layout, node/edge deletion & condition editing, revision rollback/publish, and extended preflight checks.
+- **Native `ZhuYe` Embedding & Asset Injection**: Zero-subprocess in-process execution via `zhuye-agent/` with priority-ordered `Rules`, multi-file `Skills`, and bridged stdio/Streamable HTTP `MCP Servers` (supporting JSON bulk import & live `Probe`), reusing `zhuye-sandbox` & `zhuye-sanitize`.
+- **Isolated External CLI Adapters**: Drives external Agent CLIs inside isolated per-node `HOME` directories with materialized MCP/Rules/Skills, scrubbed host environments, optional `docker exec` sandbox execution, and stdio `flow-gate-mcp` (zero reverse HTTP calls).
+- **Git Repository Registry & Automated Work Branches**: Project Git repo binding & connectivity verification, pre-run repository clone/fetch into isolated `work_branch` via ephemeral non-interactive auth (`GIT_ASKPASS` / `GIT_SSH_COMMAND`), and extended `GitExecutor` (`clone/fetch/pull/push/merge/log/worktree_*`).
+- **Dual-Mode Sandboxes (Persistent & Ephemeral)**: Supports **Persistent Sandboxes** (`persistent`, long-lived workspaces/caches/containers across runs) and **Ephemeral Sandboxes** (`ephemeral`, per-run isolated environments with optional CoW seeding from a persistent sandbox, automatically destroyed on success/cancellation while retaining failed workspaces for inspection/retry).
+- **Workspace Remote IDE & Granular Run Control**: Control-plane <-> Worker `workspace_ops` RPC over PostgreSQL enables live file trees, SHA-256 optimistic-lock editing, text search, Git Diff/Log inspection, and sandbox terminal execution (`exec`), alongside `wait` long-polling, failed-node `pass`, `retry` / `rerun-from`, pre-escalation artifact capture, `logs.txt` export, and inline artifact preview.
+- **Team Collaboration, Issues, Analytics & MCP Gateway**: Dual-layer RBAC, Issue/Requirement tracking & dispatch, AES-256-GCM 3-tier encrypted credential vault, PostgreSQL 17 lease scheduling, Cron toggle/run-now, `POST /mcp` Streamable HTTP MCP gateway, analytics metrics, and optimistic-locking approval inbox.
 
 ## Quick Start
 
@@ -32,12 +40,23 @@ Open `http://localhost:8090` in your browser; the first registered user automati
 
 ### Docker Compose Deployment
 
+Use the one-click deployment script (initializes `.env`, builds images, runs explicit migrations & seeds blueprints):
+
+```bash
+./deploy.sh build        # Build Docker image
+./deploy.sh start        # Build if missing, migrate, seed blueprints, and start all services
+./deploy.sh status       # Show service status and probe /healthz
+./deploy.sh stop         # Stop service containers (add --clean to remove volumes & local image)
+```
+
+Or run manually step by step:
+
 ```bash
 cp .env.example .env
 docker compose build
 docker compose up -d postgres
 docker compose run --rm api zhuye-flow migrate
-docker compose run --rm api zhuye-flow seed-blueprints
+docker compose run --rm api zhuye-flow seed-blueprints --templates-dir /app/templates
 docker compose up -d api worker
 ```
 

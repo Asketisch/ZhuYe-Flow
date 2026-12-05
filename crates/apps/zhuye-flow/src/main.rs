@@ -1,6 +1,8 @@
 #![deny(warnings)]
 //! `ZhuYe-Flow` 统一入口命令行。
 
+pub mod mcp_stdio;
+pub mod runner_daemon;
 pub mod seed;
 
 use std::net::SocketAddr;
@@ -113,6 +115,26 @@ enum Commands {
         artifacts_dir: Option<PathBuf>,
         #[arg(long)]
         workspace_dir: Option<PathBuf>,
+    },
+    /// 启动本地 stdio MCP 代理桥接控制面 `/mcp` 网关
+    Mcp {
+        #[arg(long, default_value = "http://127.0.0.1:8090")]
+        url: String,
+        #[arg(long)]
+        token: Option<String>,
+    },
+    /// 注册并运行远程执行机 Runner 守护进程
+    Runner {
+        #[arg(long, default_value = "http://127.0.0.1:8090")]
+        url: String,
+        #[arg(long)]
+        bind_code: Option<String>,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long, default_value = "local-runner")]
+        name: String,
+        #[arg(long)]
+        once: bool,
     },
 }
 
@@ -380,6 +402,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 roles: Default::default(),
                 skills: Default::default(),
                 mcp_servers: Default::default(),
+                rules: Default::default(),
                 frozen_at: chrono::Utc::now(),
             };
             let run = storage
@@ -420,6 +443,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 out.status.as_str(),
                 out.error
             );
+        }
+        Commands::Mcp { url, token } => {
+            let resolved_url = std::env::var("ZHUYE_FLOW_URL").unwrap_or(url);
+            let resolved_tok = token
+                .or_else(|| std::env::var("ZHUYE_FLOW_TOKEN").ok())
+                .unwrap_or_default();
+            mcp_stdio::run_mcp_stdio_bridge(resolved_url, resolved_tok).await?;
+        }
+        Commands::Runner {
+            url,
+            bind_code,
+            token,
+            name,
+            once,
+        } => {
+            let resolved_url = std::env::var("ZHUYE_FLOW_URL").unwrap_or(url);
+            runner_daemon::run_runner_daemon(resolved_url, bind_code, token, name, once).await?;
         }
     }
     Ok(())

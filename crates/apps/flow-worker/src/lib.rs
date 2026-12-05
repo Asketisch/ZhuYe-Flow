@@ -5,17 +5,20 @@
 //! 认领待调度 Run、按 generation 围栏续期租约、推进 `WorkflowEngine` 并触发到期 Cron 定时任务。
 
 pub mod cron;
+pub mod post_run;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
 use flow_domain::CredentialVault;
 use flow_engine::{EngineConfig, WorkflowEngine};
 use flow_harness::HarnessRegistry;
 use flow_nodes::NodeRegistry;
-use flow_storage::{PgEventBus, PgStorage, RUN_QUEUED_CHANNEL, RunRow, StorageConfig};
+use flow_storage::{
+    PgEventBus, PgStorage, RUN_QUEUED_CHANNEL, RunRow, SANDBOX_OPS_CHANNEL, StorageConfig,
+    WORKSPACE_OPS_CHANNEL,
+};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
@@ -32,38 +35,7 @@ pub struct WorkerConfig {
 }
 
 async fn run_due_schedules(engine: &WorkflowEngine) {
-    let storage = engine.storage();
-    let Ok(due) = storage.ops().list_due_schedules().await else {
-        return;
-    };
-    for sched in due {
-        let Ok(Some(wf)) = storage.workflows().get_by_id(sched.workflow_id).await else {
-            continue;
-        };
-        if let Ok((_, rev, snapshot)) = engine
-            .freeze_snapshot(Some(sched.project_id), &wf.key)
-            .await
-            && let Ok(snap_json) = serde_json::to_value(&snapshot)
-        {
-            let _ = storage
-                .runs()
-                .create_run(
-                    Some(sched.project_id),
-                    wf.id,
-                    rev,
-                    None,
-                    None,
-                    snap_json,
-                    sched.default_inputs.clone(),
-                    serde_json::json!({}),
-                )
-                .await;
-            let _ = storage.event_bus().notify_run_queued().await;
-        }
-        let next = cron::next_cron_occurrence(&sched.cron_expr, Utc::now())
-            .unwrap_or_else(|_| Utc::now() + chrono::Duration::hours(1));
-        let _ = storage.ops().advance_schedule(sched.id, next).await;
-    }
+    post_run::run_due_schedules_ext(engine).await;
 }
 
 async fn execute_claimed_run(
@@ -105,6 +77,32 @@ async fn execute_claimed_run(
 
     match engine.execute_run(&run, run_cancel.clone()).await {
         Ok(outcome) => {
+            post_run::handle_post_run(&engine, &run, &outcome).await;
+            if let Some(issue_id) = run.issue_id {
+                let next_issue_st = match outcome.status {
+                    flow_protocol::RunStatus::Succeeded => Some("in_review"),
+                    flow_protocol::RunStatus::Failed => Some("blocked"),
+                    _ => None,
+                };
+                if let Some(st) = next_issue_st {
+                    let _ = engine
+                        .storage()
+                        .issues()
+                        .update(
+                            issue_id,
+                            None,
+                            None,
+                            Some(st),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                        )
+                        .await;
+                }
+            }
             tracing::info!(
                 run_id = %run.id,
                 status = outcome.status.as_str(),
@@ -161,6 +159,64 @@ pub async fn run_worker_with_shutdown(
     let mut wake_rx = PgEventBus::spawn_channel_listener(&cfg.database_url, RUN_QUEUED_CHANNEL)
         .await
         .ok();
+    let mut sbx_rx = PgEventBus::spawn_channel_listener(&cfg.database_url, SANDBOX_OPS_CHANNEL)
+        .await
+        .ok();
+    let mut ws_rx = PgEventBus::spawn_channel_listener(&cfg.database_url, WORKSPACE_OPS_CHANNEL)
+        .await
+        .ok();
+
+    if let Err(err) = flow_engine::sandbox_reconcile::reconcile_pending_sandboxes(&engine).await {
+        tracing::warn!(error = %err, "启动时沙盒对账遭遇错误");
+    }
+
+    let ws_engine = engine.clone();
+    let ws_cancel = shutdown.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(2));
+        loop {
+            tokio::select! {
+                _ = ws_cancel.cancelled() => break,
+                _ = tick.tick() => {}
+                _ = async {
+                    if let Some(rx) = &mut ws_rx {
+                        let _ = rx.recv().await;
+                    } else {
+                        futures_wait_pending().await;
+                    }
+                } => {}
+            }
+            if let Err(err) =
+                flow_engine::workspace_ops::process_pending_workspace_ops(&ws_engine).await
+            {
+                tracing::warn!(error = %err, "后台工作区协同操作执行报错");
+            }
+        }
+    });
+
+    let sbx_engine = engine.clone();
+    let sbx_cancel = shutdown.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(10));
+        loop {
+            tokio::select! {
+                _ = sbx_cancel.cancelled() => break,
+                _ = tick.tick() => {}
+                _ = async {
+                    if let Some(rx) = &mut sbx_rx {
+                        let _ = rx.recv().await;
+                    } else {
+                        futures_wait_pending().await;
+                    }
+                } => {}
+            }
+            if let Err(err) =
+                flow_engine::sandbox_reconcile::reconcile_pending_sandboxes(&sbx_engine).await
+            {
+                tracing::warn!(error = %err, "后台沙盒运维与清理巡检报错");
+            }
+        }
+    });
 
     let sched_engine = engine.clone();
     let sched_cancel = shutdown.clone();

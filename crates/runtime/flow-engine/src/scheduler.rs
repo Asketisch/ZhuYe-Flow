@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use chrono::Utc;
 use flow_domain::{redact_json_value, resolve_effective_edges, worst_case_step_budget};
+use flow_nodes::ActiveSandbox;
 use flow_protocol::{
     FlowEventCategory, NodeRunStatus, NodeSpec, RunStatus, TokenUsage, WorkflowSnapshot,
 };
@@ -20,12 +21,14 @@ use crate::step::{process_joined_outcome, propagate_and_collect_ready};
 use crate::{EngineError, EngineOutcome, WorkflowEngine};
 
 /// 运行持久化 DAG 调度主循环。
+#[allow(clippy::too_many_arguments)]
 pub async fn run_scheduler_loop(
     engine: &WorkflowEngine,
     run: &RunRow,
     snapshot: WorkflowSnapshot,
     decrypted_env: BTreeMap<String, String>,
     workspace_dir: std::path::PathBuf,
+    sandbox: ActiveSandbox,
     cancel: CancellationToken,
     depth: u8,
 ) -> Result<EngineOutcome, EngineError> {
@@ -166,6 +169,7 @@ pub async fn run_scheduler_loop(
             let vars_clone = state.variables.clone();
             let env_clone = decrypted_env.clone();
             let ws_clone = workspace_dir.clone();
+            let sbx_clone = sandbox.clone();
             let tok = node_cancel.clone();
             let nid = node.id.clone();
 
@@ -179,6 +183,7 @@ pub async fn run_scheduler_loop(
                     &vars_clone,
                     &env_clone,
                     &ws_clone,
+                    &sbx_clone,
                     &tok,
                     depth,
                 )
@@ -268,6 +273,7 @@ pub async fn run_scheduler_loop(
         &mut state,
         &decrypted_env,
         &workspace_dir,
+        &sandbox,
         &cancel,
         depth,
         main_node_status,
@@ -284,6 +290,16 @@ pub async fn run_scheduler_loop(
     } else {
         final_status
     };
+
+    if resolved_final == RunStatus::Succeeded {
+        crate::preview_archive::archive_run_preview_if_enabled(
+            engine.storage(),
+            run,
+            &snapshot,
+            &workspace_dir,
+        )
+        .await;
+    }
 
     let vars_json = redact_json_value(&json!(state.variables));
     let usage_json = json!(state.usage_totals);

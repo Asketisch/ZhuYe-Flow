@@ -116,7 +116,7 @@ impl ProjectsRepo {
         let rows = if is_admin {
             client
                 .query(
-                    "SELECT id, slug, name, description, settings, created_by, created_at, updated_at FROM projects ORDER BY created_at DESC",
+                    "SELECT id, slug, name, description, settings, created_by, created_at, updated_at FROM projects WHERE archived_at IS NULL ORDER BY created_at DESC",
                     &[],
                 )
                 .await
@@ -127,7 +127,7 @@ impl ProjectsRepo {
                     SELECT p.id, p.slug, p.name, p.description, p.settings, p.created_by, p.created_at, p.updated_at
                     FROM projects p
                     INNER JOIN project_members pm ON pm.project_id = p.id
-                    WHERE pm.user_id = $1
+                    WHERE pm.user_id = $1 AND p.archived_at IS NULL
                     ORDER BY p.created_at DESC
                     "#,
                     &[&user_id],

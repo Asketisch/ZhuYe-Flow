@@ -4,13 +4,21 @@
 //! 职责边界：仅通过 `flow-storage`（PostgreSQL）与 Worker 协调状态，
 //! 严禁反向依赖 `flow-api` 或发起任何 HTTP 控制面回调。
 
+pub mod git_prep;
 pub mod node_exec;
+pub mod preview_archive;
 pub mod resume;
 pub mod rework;
+pub mod sandbox;
+pub mod sandbox_driver;
+pub mod sandbox_reconcile;
 pub mod scheduler;
 pub mod state;
 pub mod step;
 pub mod subflow;
+pub mod workspace_fs;
+pub mod workspace_git;
+pub mod workspace_ops;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -20,7 +28,7 @@ use flow_domain::CredentialVault;
 use flow_harness::HarnessRegistry;
 use flow_nodes::NodeRegistry;
 use flow_protocol::{
-    CredentialScope, RunStatus, SkillSpec, TokenUsage, WorkflowIr, WorkflowSnapshot,
+    CredentialScope, RuleSpec, RunStatus, SkillSpec, TokenUsage, WorkflowIr, WorkflowSnapshot,
     WorkflowTomlDocument,
 };
 use flow_storage::{PgStorage, RunRow, StorageError};
@@ -119,20 +127,48 @@ impl WorkflowEngine {
             let snapshot: WorkflowSnapshot = serde_json::from_value(run.workflow_snapshot.clone())
                 .map_err(|e| EngineError::InvalidSnapshot(e.to_string()))?;
 
-            let decrypted_env = self.resolve_env_secrets(run).await?;
-            let workspace_dir = self.config.workspace_base.join(format!("run_{}", run.id));
-            tokio::fs::create_dir_all(&workspace_dir).await?;
+            let mut run_copy = run.clone();
+            let mut decrypted_env = self.resolve_env_secrets(&run_copy).await?;
+            let prepared =
+                sandbox::prepare_run_sandbox(self, &run_copy, &snapshot, &decrypted_env, &cancel)
+                    .await?;
+            let workspace_dir = prepared.active.workspace_dir.clone();
+            let active_sandbox = prepared.active.clone();
 
-            scheduler::run_scheduler_loop(
+            let res = match git_prep::prepare_run_repository(
                 self,
-                run,
-                snapshot,
-                decrypted_env,
-                workspace_dir,
-                cancel,
-                depth,
+                &mut run_copy,
+                &snapshot,
+                &mut decrypted_env,
+                &workspace_dir,
+                &active_sandbox,
+                &cancel,
             )
             .await
+            {
+                Ok(()) => {
+                    scheduler::run_scheduler_loop(
+                        self,
+                        &run_copy,
+                        snapshot,
+                        decrypted_env,
+                        workspace_dir,
+                        active_sandbox,
+                        cancel,
+                        depth,
+                    )
+                    .await
+                }
+                Err(err) => Err(err),
+            };
+
+            let finalize_status = match &res {
+                Ok(outcome) => outcome.status,
+                Err(_) => RunStatus::Failed,
+            };
+            sandbox_reconcile::finalize_run_sandbox(self, &run_copy, &prepared, finalize_status)
+                .await;
+            res
         })
     }
 
@@ -165,6 +201,7 @@ impl WorkflowEngine {
         let all_roles = catalog.list_roles(project_id).await?;
         let all_skills = catalog.list_skills(project_id).await?;
         let all_mcps = catalog.list_mcps(project_id).await?;
+        let all_rules = catalog.list_rules(project_id).await?;
 
         let mut roles = BTreeMap::new();
         for r in all_roles {
@@ -174,12 +211,15 @@ impl WorkflowEngine {
         }
         let mut skills = BTreeMap::new();
         for s in all_skills {
+            let files: BTreeMap<String, String> =
+                serde_json::from_value(s.files_json).unwrap_or_default();
             skills.insert(
                 s.key.clone(),
                 SkillSpec {
                     key: s.key,
                     name: s.name,
                     content: s.content,
+                    files,
                 },
             );
         }
@@ -189,12 +229,27 @@ impl WorkflowEngine {
                 mcp_servers.insert(m.key, spec);
             }
         }
+        let mut rules = BTreeMap::new();
+        for rl in all_rules {
+            rules.insert(
+                rl.key.clone(),
+                RuleSpec {
+                    key: rl.key,
+                    name: rl.name,
+                    description: rl.description,
+                    content: rl.content,
+                    priority: rl.priority,
+                    shared: rl.shared,
+                },
+            );
+        }
 
         let snapshot = WorkflowSnapshot {
             workflow: wf_ir,
             roles,
             skills,
             mcp_servers,
+            rules,
             frozen_at: chrono::Utc::now(),
         };
         let rev = root_wf
@@ -255,7 +310,7 @@ impl WorkflowEngine {
         Ok(base_ir)
     }
 
-    async fn resolve_env_secrets(
+    pub(crate) async fn resolve_env_secrets(
         &self,
         run: &RunRow,
     ) -> Result<BTreeMap<String, String>, EngineError> {

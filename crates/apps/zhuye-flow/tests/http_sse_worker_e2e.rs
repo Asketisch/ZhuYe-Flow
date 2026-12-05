@@ -335,6 +335,8 @@ done = "true"
     assert_eq!(approve_res.status(), 200);
 
     let final_detail = poll_run_status(&client, &base, &owner_token, &run_id, &["succeeded"]).await;
+    assert_eq!(final_detail["sandbox"]["mode"], "ephemeral");
+    assert_eq!(final_detail["sandbox"]["status"], "destroyed");
     let artifacts = final_detail["artifacts"].as_array().unwrap();
     assert_eq!(artifacts.len(), 2);
     assert_eq!(
@@ -367,6 +369,53 @@ done = "true"
     let sse_body = sse_resp.text().await.unwrap();
     assert!(sse_body.contains("run.finished"));
     assert!(sse_body.contains("approval.decided"));
+    assert!(sse_body.contains("sandbox.destroyed"));
+
+    // 9. 常驻沙盒 API 创建、Worker 异步建置就绪与销毁闭环
+    let created_sbx: Value = client
+        .post(format!("{base}/api/v1/sandboxes"))
+        .bearer_auth(&owner_token)
+        .json(&json!({
+            "project_id": proj_id,
+            "key": format!("persist_{suffix}"),
+            "name": "E2E 常驻沙盒",
+            "driver": "passthrough",
+            "init_commands": ["echo persistent-ok > .ready"]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sbx_id = created_sbx["id"].as_str().unwrap().to_string();
+
+    let mut became_ready = false;
+    for _ in 0..40 {
+        let sbx_res: Value = client
+            .get(format!("{base}/api/v1/sandboxes/{sbx_id}"))
+            .bearer_auth(&owner_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if sbx_res["status"] == "ready" {
+            became_ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(became_ready, "常驻沙盒应由 Worker 自动建置为 ready");
+
+    let del_res = client
+        .delete(format!("{base}/api/v1/sandboxes/{sbx_id}"))
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_res.status(), 200);
 
     shutdown.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), worker_handle).await;

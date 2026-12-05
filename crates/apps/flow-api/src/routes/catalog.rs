@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use flow_domain::{
-    PlatformRole, RbacAction, merge_workflow_inheritance, parse_toml_document, run_preflight,
-    to_toml_pretty, validate_workflow_ir,
+    PlatformRole, RbacAction, merge_workflow_inheritance, parse_toml_document,
+    run_preflight_with_sandboxes, to_toml_pretty, validate_workflow_ir,
 };
 use flow_protocol::{AgentRoleSpec, McpServerSpec, SkillSpec, WorkflowIr, WorkflowTomlDocument};
 use serde::Deserialize;
@@ -24,6 +24,12 @@ pub const SUPPORTED_HARNESSES: &[(&str, &str, bool)] = &[
     ("codex", "Codex CLI", false),
     ("cursor", "Cursor Agent CLI", false),
     ("opencode", "OpenCode CLI", false),
+    ("codebuddy", "CodeBuddy CLI", false),
+    ("kimi-code", "Kimi Code CLI", false),
+    ("deepseek", "DeepSeek CLI", false),
+    ("pi", "Pi Coding Agent CLI", false),
+    ("antigravity", "Antigravity CLI", false),
+    ("zcode", "ZCode CLI", false),
 ];
 
 pub fn available_harness_keys() -> BTreeSet<String> {
@@ -381,7 +387,21 @@ pub async fn validate_workflow(
         .into_iter()
         .map(|c| c.name)
         .collect();
-    let preflight = run_preflight(&ir, &role_keys, &available_harness_keys(), &cred_keys);
+    let sandbox_keys: BTreeSet<String> = state
+        .storage
+        .sandboxes()
+        .list_for_project(req.project_id, Some("persistent"), false, 200)
+        .await?
+        .into_iter()
+        .map(|s| s.key)
+        .collect();
+    let preflight = run_preflight_with_sandboxes(
+        &ir,
+        &role_keys,
+        &available_harness_keys(),
+        &cred_keys,
+        Some(&sandbox_keys),
+    );
 
     Ok(Json(serde_json::json!({
         "valid": true,

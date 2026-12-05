@@ -13,6 +13,12 @@ use crate::{EventBus, StorageError};
 
 /// `run_queued` 通知频道名（用于立即唤醒空闲 Worker）。
 pub const RUN_QUEUED_CHANNEL: &str = "zhuye_flow_run_queued";
+/// `sandbox_ops` 通知频道名（用于立即唤醒 Worker 处理常驻/销毁沙盒运维动作）。
+pub const SANDBOX_OPS_CHANNEL: &str = "zhuye_flow_sandbox_ops";
+/// `workspace_ops` 请求通知频道名（用于唤醒 Worker 处理工作区文件/Diff/终端/仓库探针请求）。
+pub const WORKSPACE_OPS_CHANNEL: &str = "zhuye_flow_workspace_ops";
+/// `workspace_ops` 完成回执频道名（用于唤醒等待中的控制面 API 请求）。
+pub const WORKSPACE_OPS_DONE_CHANNEL: &str = "zhuye_flow_workspace_ops_done";
 
 /// PostgreSQL 事件总线：先落库 `run_events`（含脱敏），再触发 `NOTIFY`。
 #[derive(Clone)]
@@ -41,6 +47,52 @@ impl PgEventBus {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         client
             .execute("SELECT pg_notify($1, 'wake')", &[&RUN_QUEUED_CHANNEL])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(())
+    }
+
+    /// 广播沙盒运维操作信号（建置/启停/重置/销毁），唤醒 Worker 执行物理编排。
+    pub async fn notify_sandbox_ops(&self) -> Result<(), StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        client
+            .execute("SELECT pg_notify($1, 'wake')", &[&SANDBOX_OPS_CHANNEL])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(())
+    }
+
+    /// 广播工作区协同操作请求，立即唤醒执行面 Worker。
+    pub async fn notify_workspace_ops(&self) -> Result<(), StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        client
+            .execute("SELECT pg_notify($1, 'wake')", &[&WORKSPACE_OPS_CHANNEL])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(())
+    }
+
+    /// 广播工作区协同操作完成通知，唤醒控制面挂起等待。
+    pub async fn notify_workspace_op_done(&self, op_id: Uuid) -> Result<(), StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let payload = op_id.to_string();
+        client
+            .execute(
+                "SELECT pg_notify($1, $2)",
+                &[&WORKSPACE_OPS_DONE_CHANNEL, &payload],
+            )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(())

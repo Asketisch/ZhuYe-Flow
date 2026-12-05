@@ -11,10 +11,10 @@ use flow_domain::render_str_strict;
 use flow_harness::{HarnessInvocation, MemoryGateSink};
 use flow_protocol::{
     FlowEvent, FlowEventCategory, GateDecision, GateFinding, GateResult, McpServerSpec, NodeKind,
-    NodeSpec, SkillSpec, TokenUsage,
+    NodeSpec, RuleSpec, SkillSpec, TokenUsage,
 };
 
-use crate::shell::run_sandboxed_shell;
+use crate::shell::run_sandboxed_shell_in;
 use crate::{
     NodeError, NodeExecutor, NodeOutput, NodeRunContext, read_route_file, resolve_timeout,
 };
@@ -37,11 +37,11 @@ async fn run_verification_gates(
             let rendered_cmd = render_str_strict(cmd, &ctx.workflow_vars)
                 .map_err(|e| NodeError::InvalidConfig(format!("验证门禁模板渲染失败: {e}")))?;
 
-            let out = run_sandboxed_shell(
+            let out = run_sandboxed_shell_in(
                 &rendered_cmd,
                 &ctx.workspace_dir,
                 &ctx.scratch_dir,
-                &ctx.snapshot.workflow.sandbox,
+                &ctx.sandbox,
                 &ctx.env,
                 timeout,
                 &ctx.cancel,
@@ -172,6 +172,7 @@ impl NodeExecutor for AgentNodeExecutor {
 
         let mut skills: Vec<SkillSpec> = Vec::new();
         let mut mcp_servers: Vec<McpServerSpec> = Vec::new();
+        let mut rules: Vec<RuleSpec> = Vec::new();
         if let Some(r) = &role {
             for sk in &r.skills {
                 if let Some(spec) = ctx.snapshot.skills.get(sk) {
@@ -181,6 +182,18 @@ impl NodeExecutor for AgentNodeExecutor {
             for mk in &r.mcp_servers {
                 if let Some(spec) = ctx.snapshot.mcp_servers.get(mk) {
                     mcp_servers.push(spec.clone());
+                }
+            }
+            for rk in &r.rules {
+                if let Some(spec) = ctx.snapshot.rules.get(rk) {
+                    rules.push(spec.clone());
+                } else {
+                    rules.push(RuleSpec {
+                        key: rk.clone(),
+                        name: rk.clone(),
+                        content: rk.clone(),
+                        ..Default::default()
+                    });
                 }
             }
         }
@@ -219,6 +232,8 @@ impl NodeExecutor for AgentNodeExecutor {
                 readonly,
                 skills: skills.clone(),
                 mcp_servers: mcp_servers.clone(),
+                rules: rules.clone(),
+                docker_container: ctx.sandbox.container_name.clone(),
                 workflow_vars: ctx.workflow_vars.clone(),
                 env,
                 gate_sink: sink.clone(),
@@ -406,10 +421,12 @@ mod tests {
                 roles: BTreeMap::new(),
                 skills: BTreeMap::new(),
                 mcp_servers: BTreeMap::new(),
+                rules: BTreeMap::new(),
                 frozen_at: Utc::now(),
             },
             workspace_dir: dir.path().to_path_buf(),
             scratch_dir: dir.path().join(".scratch"),
+            sandbox: crate::ActiveSandbox::from_spec(&Default::default(), dir.path()),
             harnesses: Arc::new(HarnessRegistry::with_defaults()),
             event_tx: tx,
             cancel: CancellationToken::new(),

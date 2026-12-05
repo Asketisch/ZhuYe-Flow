@@ -2,39 +2,68 @@
 //! Git 操作任务执行器（`executor = "git"`）。
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::process::Stdio;
 
 use async_trait::async_trait;
 use chrono::Utc;
+use flow_domain::{validate_branch_name, validate_repo_url};
 use flow_protocol::{FlowEvent, FlowEventCategory, GateDecision, GateResult, NodeSpec};
 use tokio::process::Command;
 use zhuye_sanitize::redact_string;
 
+use crate::git_auth::EphemeralGitAuth;
+use crate::sandbox::{ActiveSandbox, build_docker_exec_command};
 use crate::{NodeError, NodeExecutor, NodeOutput, NodeRunContext, resolve_timeout};
 
 /// 确定性 Git 操作执行器。
 pub struct GitExecutor;
 
-async fn run_git(
+/// 在指定工作区或 Docker 沙箱内安全执行一次带临时凭据注入的 Git 命令。
+#[allow(clippy::too_many_arguments)]
+pub async fn run_git_in_sandbox(
     args: &[&str],
-    ctx: &NodeRunContext,
+    workspace_dir: &Path,
+    scratch_dir: &Path,
+    sandbox: &ActiveSandbox,
+    env_map: &BTreeMap<String, String>,
     timeout: std::time::Duration,
+    cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<(i32, String, String), NodeError> {
-    let mut cmd = Command::new("git");
-    cmd.args(args)
-        .current_dir(&ctx.workspace_dir)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .envs(&ctx.env)
-        .stdin(Stdio::null())
+    let auth =
+        EphemeralGitAuth::prepare(workspace_dir, scratch_dir, sandbox, env_map, None, None).await?;
+    let pair_refs: Vec<(&str, &str)> = auth
+        .env_pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+
+    let mut cmd = if sandbox.uses_docker() {
+        let cname = sandbox.container_name.as_deref().unwrap_or_default();
+        build_docker_exec_command(cname, env_map, &pair_refs, "git", args)
+    } else {
+        let mut c = Command::new("git");
+        c.args(args)
+            .current_dir(workspace_dir)
+            .envs(env_map)
+            .envs(auth.env_pairs.iter().map(|(k, v)| (k, v)));
+        c
+    };
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
     let child = cmd.spawn()?;
     let res = tokio::select! {
-        _ = ctx.cancel.cancelled() => return Err(NodeError::Cancelled),
+        _ = cancel.cancelled() => {
+            auth.cleanup().await;
+            return Err(NodeError::Cancelled);
+        }
         r = tokio::time::timeout(timeout, child.wait_with_output()) => r,
     };
+    auth.cleanup().await;
+
     let out = match res {
         Ok(Ok(o)) => o,
         Ok(Err(e)) => return Err(NodeError::Io(e)),
@@ -45,6 +74,23 @@ async fn run_git(
         redact_string(&String::from_utf8_lossy(&out.stdout)),
         redact_string(&String::from_utf8_lossy(&out.stderr)),
     ))
+}
+
+async fn run_git(
+    args: &[&str],
+    ctx: &NodeRunContext,
+    timeout: std::time::Duration,
+) -> Result<(i32, String, String), NodeError> {
+    run_git_in_sandbox(
+        args,
+        &ctx.workspace_dir,
+        &ctx.scratch_dir,
+        &ctx.sandbox,
+        &ctx.env,
+        timeout,
+        &ctx.cancel,
+    )
+    .await
 }
 
 #[async_trait]
@@ -81,23 +127,164 @@ impl NodeExecutor for GitExecutor {
                 "HEAD".to_string(),
             ],
             "checkout" => {
-                let branch = ctx
+                let raw_branch = ctx
                     .rendered_config
                     .get("branch")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
                         NodeError::InvalidConfig("git checkout 缺少 branch".to_string())
                     })?;
+                let branch = validate_branch_name(raw_branch).map_err(NodeError::InvalidConfig)?;
                 let create = ctx
                     .rendered_config
                     .get("create")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 if create {
-                    vec!["checkout".to_string(), "-b".to_string(), branch.to_string()]
+                    vec!["checkout".to_string(), "-b".to_string(), branch]
                 } else {
-                    vec!["checkout".to_string(), branch.to_string()]
+                    vec!["checkout".to_string(), branch]
                 }
+            }
+            "clone" => {
+                let raw_url = ctx
+                    .rendered_config
+                    .get("repo_url")
+                    .or_else(|| ctx.rendered_config.get("url"))
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        NodeError::InvalidConfig("git clone 缺少 repo_url".to_string())
+                    })?;
+                let repo_url = validate_repo_url(raw_url).map_err(NodeError::InvalidConfig)?;
+                let mut v = vec!["clone".to_string()];
+                if let Some(b) = ctx
+                    .rendered_config
+                    .get("branch")
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    let br = validate_branch_name(b).map_err(NodeError::InvalidConfig)?;
+                    v.push("--branch".to_string());
+                    v.push(br);
+                }
+                v.push("--".to_string());
+                v.push(repo_url);
+                let target_dir = ctx
+                    .rendered_config
+                    .get("dir")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or(".");
+                v.push(target_dir.to_string());
+                v
+            }
+            "fetch" => {
+                let remote = ctx
+                    .rendered_config
+                    .get("remote")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("origin");
+                vec![
+                    "fetch".to_string(),
+                    "--prune".to_string(),
+                    remote.to_string(),
+                ]
+            }
+            "pull" => {
+                let remote = ctx
+                    .rendered_config
+                    .get("remote")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("origin");
+                let mut v = vec![
+                    "pull".to_string(),
+                    "--ff-only".to_string(),
+                    remote.to_string(),
+                ];
+                if let Some(b) = ctx
+                    .rendered_config
+                    .get("branch")
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    v.push(validate_branch_name(b).map_err(NodeError::InvalidConfig)?);
+                }
+                v
+            }
+            "push" => {
+                let remote = ctx
+                    .rendered_config
+                    .get("remote")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("origin");
+                let branch = ctx
+                    .rendered_config
+                    .get("branch")
+                    .and_then(|x| x.as_str())
+                    .ok_or_else(|| NodeError::InvalidConfig("git push 缺少 branch".to_string()))?;
+                let br = validate_branch_name(branch).map_err(NodeError::InvalidConfig)?;
+                vec!["push".to_string(), "-u".to_string(), remote.to_string(), br]
+            }
+            "merge" => {
+                let branch = ctx
+                    .rendered_config
+                    .get("branch")
+                    .and_then(|x| x.as_str())
+                    .ok_or_else(|| NodeError::InvalidConfig("git merge 缺少 branch".to_string()))?;
+                let br = validate_branch_name(branch).map_err(NodeError::InvalidConfig)?;
+                vec!["merge".to_string(), "--no-edit".to_string(), br]
+            }
+            "log" => {
+                let limit = ctx
+                    .rendered_config
+                    .get("limit")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(20)
+                    .clamp(1, 100);
+                vec![
+                    "log".to_string(),
+                    format!("-n{limit}"),
+                    "--oneline".to_string(),
+                ]
+            }
+            "worktree_list" => vec!["worktree".to_string(), "list".to_string()],
+            "worktree_add" => {
+                let path = ctx
+                    .rendered_config
+                    .get("path")
+                    .and_then(|x| x.as_str())
+                    .ok_or_else(|| {
+                        NodeError::InvalidConfig("git worktree_add 缺少 path".to_string())
+                    })?;
+                let branch = ctx
+                    .rendered_config
+                    .get("branch")
+                    .and_then(|x| x.as_str())
+                    .ok_or_else(|| {
+                        NodeError::InvalidConfig("git worktree_add 缺少 branch".to_string())
+                    })?;
+                let br = validate_branch_name(branch).map_err(NodeError::InvalidConfig)?;
+                vec![
+                    "worktree".to_string(),
+                    "add".to_string(),
+                    "-B".to_string(),
+                    br,
+                    path.to_string(),
+                ]
+            }
+            "worktree_remove" => {
+                let path = ctx
+                    .rendered_config
+                    .get("path")
+                    .and_then(|x| x.as_str())
+                    .ok_or_else(|| {
+                        NodeError::InvalidConfig("git worktree_remove 缺少 path".to_string())
+                    })?;
+                vec![
+                    "worktree".to_string(),
+                    "remove".to_string(),
+                    "--force".to_string(),
+                    path.to_string(),
+                ]
             }
             "commit" => {
                 let msg = ctx

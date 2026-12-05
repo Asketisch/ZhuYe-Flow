@@ -6,6 +6,7 @@ use std::path::Path;
 
 use chrono::Utc;
 use flow_domain::select_outgoing_edges;
+use flow_nodes::ActiveSandbox;
 use flow_protocol::{
     EdgeSpec, FlowEventCategory, GateDecision, GateResult, NodeKind, NodeRunStatus, NodeSpec,
     RouteDecision, TokenUsage, WorkflowIr, WorkflowSnapshot,
@@ -332,6 +333,7 @@ pub async fn execute_finally_queue(
     state: &mut RunRuntimeState,
     decrypted_env: &BTreeMap<String, String>,
     workspace_dir: &Path,
+    sandbox: &ActiveSandbox,
     cancel: &CancellationToken,
     depth: u8,
     main_status: NodeRunStatus,
@@ -379,6 +381,7 @@ pub async fn execute_finally_queue(
             &state.variables,
             decrypted_env,
             workspace_dir,
+            sandbox,
             cancel,
             depth,
         )

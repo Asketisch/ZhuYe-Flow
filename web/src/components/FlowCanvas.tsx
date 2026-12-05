@@ -1,5 +1,7 @@
-import { useMemo } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import {
+  applyEdgeChanges,
+  applyNodeChanges,
   Background,
   Controls,
   Handle,
@@ -8,10 +10,20 @@ import {
   ReactFlow,
   type Connection,
   type Edge,
+  type FitViewOptions,
   type Node,
   type NodeProps,
+  type OnEdgesChange,
+  type OnNodesChange,
+  type ReactFlowInstance,
 } from "@xyflow/react";
-import { irToFlowGraph, type FlowNodeData } from "../studio/graphCodec";
+import {
+  applySelectionToNodes,
+  irToFlowGraph,
+  reconcileFlowEdges,
+  reconcileFlowNodes,
+  type FlowNodeData,
+} from "../studio/graphCodec";
 import type { WorkflowIr } from "../types/flow";
 
 const STATUS_BORDER: Record<string, string> = {
@@ -23,7 +35,18 @@ const STATUS_BORDER: Record<string, string> = {
   reworked: "var(--accent-amber)",
 };
 
-function FlowNodeCard({ data, selected }: NodeProps<Node<FlowNodeData>>) {
+const HANDLE_STYLE: CSSProperties = { background: "var(--accent-amber)" };
+const MINIMAP_STYLE: CSSProperties = {
+  background: "var(--bg-surface)",
+  border: "1px solid var(--border-subtle)",
+};
+const FIT_VIEW_OPTIONS: FitViewOptions<Node<FlowNodeData>> = { padding: 0.2 };
+const PRO_OPTIONS = { hideAttribution: true };
+
+const FlowNodeCard = memo(function FlowNodeCard({
+  data,
+  selected,
+}: NodeProps<Node<FlowNodeData>>) {
   const { spec, isFinally, liveStatus } = data;
   const borderColor =
     (liveStatus && STATUS_BORDER[liveStatus]) ||
@@ -51,9 +74,10 @@ function FlowNodeCard({ data, selected }: NodeProps<Node<FlowNodeData>>) {
         boxShadow: selected ? "0 0 0 3px var(--accent-amber-soft)" : "var(--shadow-card)",
         color: "var(--text-primary)",
         fontSize: "0.82rem",
+        contain: "layout style",
       }}
     >
-      <Handle type="target" position={Position.Left} style={{ background: "var(--accent-amber)" }} />
+      <Handle type="target" position={Position.Left} style={HANDLE_STYLE} />
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
         <span style={{ fontSize: "0.7rem", color: "var(--accent-amber)", fontWeight: 700 }}>
           {isFinally ? `FINALLY · ${kindLabel}` : kindLabel}
@@ -77,10 +101,10 @@ function FlowNodeCard({ data, selected }: NodeProps<Node<FlowNodeData>>) {
         #{spec.id}
         {spec.skip_condition ? " · conditional" : ""}
       </div>
-      <Handle type="source" position={Position.Right} style={{ background: "var(--accent-amber)" }} />
+      <Handle type="source" position={Position.Right} style={HANDLE_STYLE} />
     </div>
   );
-}
+});
 
 const nodeTypes = { flowNode: FlowNodeCard };
 
@@ -89,27 +113,123 @@ interface Props {
   liveStatuses?: Record<string, string>;
   height?: string | number;
   selectedNodeId?: string | null;
+  selectedEdgeId?: string | null;
   onSelectNode?: (nodeId: string | null) => void;
+  onSelectEdge?: (edgeId: string | null) => void;
   onConnectEdge?: (conn: Connection) => void;
   onMoveNodes?: (nodes: Node<FlowNodeData>[]) => void;
 }
 
+const EMPTY_STATUSES: Record<string, string> = {};
+
 export function FlowCanvas({
   ir,
-  liveStatuses = {},
+  liveStatuses = EMPTY_STATUSES,
   height = 460,
   selectedNodeId,
+  selectedEdgeId,
   onSelectNode,
+  onSelectEdge,
   onConnectEdge,
   onMoveNodes,
 }: Props) {
-  const { nodes, edges } = useMemo(() => {
+  const [nodes, setNodes] = useState<Node<FlowNodeData>[]>(() => {
     const g = irToFlowGraph(ir, liveStatuses);
-    return {
-      nodes: g.nodes.map((n) => ({ ...n, selected: n.id === selectedNodeId })),
-      edges: g.edges,
-    };
-  }, [ir, liveStatuses, selectedNodeId]);
+    return applySelectionToNodes(g.nodes, selectedNodeId);
+  });
+  const [edges, setEdges] = useState<Edge[]>(() => irToFlowGraph(ir, liveStatuses).edges);
+
+  const isDraggingRef = useRef(false);
+  const selectedRef = useRef<string | null | undefined>(selectedNodeId);
+  selectedRef.current = selectedNodeId;
+  const lastWorkflowKeyRef = useRef<string>(ir.key);
+  const rfInstanceRef = useRef<ReactFlowInstance<Node<FlowNodeData>, Edge> | null>(null);
+
+  useEffect(() => {
+    const workflowSwitched = lastWorkflowKeyRef.current !== ir.key;
+    lastWorkflowKeyRef.current = ir.key;
+
+    const g = irToFlowGraph(ir, liveStatuses);
+    if (workflowSwitched) {
+      setNodes(applySelectionToNodes(g.nodes, selectedRef.current));
+      setEdges(g.edges);
+      requestAnimationFrame(() => {
+        void rfInstanceRef.current?.fitView(FIT_VIEW_OPTIONS);
+      });
+      return;
+    }
+
+    setNodes((prev) =>
+      reconcileFlowNodes(prev, g.nodes, selectedRef.current, isDraggingRef.current),
+    );
+    setEdges((prev) =>
+      reconcileFlowEdges(
+        prev,
+        g.edges.map((e) =>
+          e.id === selectedEdgeId
+            ? { ...e, selected: true, style: { ...e.style, strokeWidth: 3 } }
+            : e,
+        ),
+      ),
+    );
+  }, [ir, liveStatuses, selectedEdgeId]);
+
+  useEffect(() => {
+    setNodes((prev) => applySelectionToNodes(prev, selectedNodeId));
+  }, [selectedNodeId]);
+
+  const handleNodesChange = useCallback<OnNodesChange<Node<FlowNodeData>>>((changes) => {
+    setNodes((nds) => applyNodeChanges(changes, nds));
+  }, []);
+
+  const handleEdgesChange = useCallback<OnEdgesChange<Edge>>((changes) => {
+    setEdges((eds) => applyEdgeChanges(changes, eds));
+  }, []);
+
+  const handleNodeDragStart = useCallback(() => {
+    isDraggingRef.current = true;
+  }, []);
+
+  const handleNodeDragStop = useCallback(
+    (_event: unknown, _node: Node<FlowNodeData>, allNodes: Node<FlowNodeData>[]) => {
+      isDraggingRef.current = false;
+      onMoveNodes?.(allNodes);
+    },
+    [onMoveNodes],
+  );
+
+  const handleNodeClick = useCallback(
+    (_event: unknown, node: Node<FlowNodeData>) => {
+      onSelectEdge?.(null);
+      onSelectNode?.(node.id);
+    },
+    [onSelectNode, onSelectEdge],
+  );
+
+  const handleEdgeClick = useCallback(
+    (_event: unknown, edge: Edge) => {
+      if (edge.id.startsWith("rework_")) return;
+      onSelectNode?.(null);
+      onSelectEdge?.(edge.id);
+    },
+    [onSelectNode, onSelectEdge],
+  );
+
+  const handlePaneClick = useCallback(() => {
+    onSelectNode?.(null);
+    onSelectEdge?.(null);
+  }, [onSelectNode, onSelectEdge]);
+
+  const handleConnect = useCallback(
+    (conn: Connection) => {
+      onConnectEdge?.(conn);
+    },
+    [onConnectEdge],
+  );
+
+  const handleInit = useCallback((instance: ReactFlowInstance<Node<FlowNodeData>, Edge>) => {
+    rfInstanceRef.current = instance;
+  }, []);
 
   return (
     <div
@@ -127,17 +247,23 @@ export function FlowCanvas({
         edges={edges}
         nodeTypes={nodeTypes}
         fitView
-        onNodeClick={(_, n) => onSelectNode?.(n.id)}
-        onPaneClick={() => onSelectNode?.(null)}
-        onConnect={(c) => onConnectEdge?.(c)}
-        onNodeDragStop={(_, __, all) => onMoveNodes?.(all)}
+        fitViewOptions={FIT_VIEW_OPTIONS}
+        minZoom={0.2}
+        maxZoom={2}
+        proOptions={PRO_OPTIONS}
+        onInit={handleInit}
+        onNodesChange={handleNodesChange}
+        onEdgesChange={handleEdgesChange}
+        onNodeClick={handleNodeClick}
+        onEdgeClick={handleEdgeClick}
+        onPaneClick={handlePaneClick}
+        onConnect={handleConnect}
+        onNodeDragStart={handleNodeDragStart}
+        onNodeDragStop={handleNodeDragStop}
       >
         <Background color="var(--border-subtle)" gap={18} />
         <Controls />
-        <MiniMap
-          style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)" }}
-          nodeColor="var(--accent-amber)"
-        />
+        <MiniMap style={MINIMAP_STYLE} nodeColor="var(--accent-amber)" pannable zoomable />
       </ReactFlow>
     </div>
   );

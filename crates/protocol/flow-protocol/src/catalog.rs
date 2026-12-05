@@ -62,15 +62,77 @@ pub struct McpServerSpec {
 }
 
 /// 技能包目录引用。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillSpec {
     /// 技能唯一键。
     pub key: String,
     /// 展示名称。
     pub name: String,
-    /// 技能说明或 Markdown 正文。
+    /// 技能说明或主 `SKILL.md` Markdown 正文。
     #[serde(default)]
     pub content: String,
+    /// 附带的多文件相对路径及内容映射（如 `scripts/check.sh`、`references/guide.md`）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, String>,
+}
+
+/// 可复用工程规则资产（按优先级注入 Agent 提示词与角色约束）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleSpec {
+    /// 规则唯一键。
+    pub key: String,
+    /// 规则展示名称。
+    pub name: String,
+    /// 规则说明。
+    #[serde(default)]
+    pub description: String,
+    /// 规则约束正文。
+    #[serde(default)]
+    pub content: String,
+    /// 注入优先级（数值越大越靠前，默认 100）。
+    #[serde(default = "default_rule_priority")]
+    pub priority: i32,
+    /// 是否跨项目只读共享。
+    #[serde(default)]
+    pub shared: bool,
+}
+
+fn default_rule_priority() -> i32 {
+    100
+}
+
+/// 项目关联 Git 代码仓库规格。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepositorySpec {
+    /// 仓库标识（新建时可省略，由存储层分配 UUID）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<uuid::Uuid>,
+    /// 所属项目 ID。
+    pub project_id: uuid::Uuid,
+    /// 仓库名称（在项目内唯一，同时作为多仓库检出子目录名）。
+    pub name: String,
+    /// 远端克隆地址（支持 `https://`、`ssh://`、`git@...` 或本地路径）。
+    pub repo_url: String,
+    /// 默认基准分支（如 `main`）。
+    #[serde(default = "default_repo_branch")]
+    pub default_branch: String,
+    /// 自动创建工作分支时的前缀（如 `flow/`）。
+    #[serde(default = "default_work_branch_prefix")]
+    pub work_branch_prefix: String,
+    /// 可选绑定的凭据 ID（用于 HTTPS 令牌或 SSH 私钥鉴权）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<uuid::Uuid>,
+    /// 可选本地镜像或预置路径。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_path: Option<String>,
+}
+
+fn default_repo_branch() -> String {
+    "main".to_string()
+}
+
+fn default_work_branch_prefix() -> String {
+    "flow/".to_string()
 }
 
 /// 可复用的 Agent 角色定义（与具体工作流节点解耦）。

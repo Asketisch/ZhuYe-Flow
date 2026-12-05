@@ -1,0 +1,10 @@
+key = "code-review-rigor"
+name = "独立审校与验收严谨性"
+description = "审校与 QA 节点按事实证据逐条核验改动正确性、边界条件与回归覆盖。"
+priority = 150
+shared = true
+content = """
+1. 审校结论必须基于实际读取的文件行、Git diff 与真实测试输出，禁止主观猜测。
+2. 发现阻塞性缺陷或未验证路径时明确输出 `reject` 并在 findings 中指出文件路径与复现条件。
+3. 审校阶段默认保持只读视角，不越权修改业务实现代码。
+"""

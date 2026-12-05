@@ -18,6 +18,8 @@ pub enum GraphValidationError {
     UnknownRejectTarget { node_id: String, target: String },
     #[error("检测到非法有向环: {0}")]
     CycleDetected(String),
+    #[error("沙箱配置无效: {0}")]
+    InvalidSandboxConfig(String),
 }
 
 /// 当显式 `edges` 为空时，按 `nodes` 列表顺序生成默认线性执行边。
@@ -41,6 +43,17 @@ pub fn resolve_effective_edges(ir: &WorkflowIr) -> Vec<EdgeSpec> {
 pub fn validate_workflow_ir(ir: &WorkflowIr) -> Result<(), GraphValidationError> {
     if ir.nodes.is_empty() {
         return Err(GraphValidationError::EmptyWorkflow);
+    }
+    if ir.sandbox.resolved_driver().is_none() {
+        return Err(GraphValidationError::InvalidSandboxConfig(format!(
+            "不支持的沙箱驱动 `{}`（可选: auto / os_sandbox / docker / cow / passthrough）",
+            ir.sandbox.driver
+        )));
+    }
+    if ir.sandbox.memory_mb == Some(0) {
+        return Err(GraphValidationError::InvalidSandboxConfig(
+            "沙箱内存限制 memory_mb 必须大于 0".to_string(),
+        ));
     }
 
     let mut ids = BTreeSet::new();

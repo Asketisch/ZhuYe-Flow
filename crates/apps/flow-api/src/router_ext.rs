@@ -1,0 +1,283 @@
+#![deny(warnings)]
+//! 扩展控制面路由注册（保持 `lib.rs` 精简在 500 行以内）。
+
+use axum::Router;
+use axum::routing::{delete, get, post, put};
+
+use crate::AppState;
+use crate::routes::{
+    account_settings, assistant, bots_rooms, eval_evolution, governance, knowledge_markets,
+    mcp_tools_ext, previews_issues, runners, schedules_ext,
+};
+
+/// 将个人设置、治理、知识库、市场、通知通道、预览、AI 工作台、评估/进化与 Runners 路由挂载至 `/api/v1`。
+pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
+    router
+        // 个人配置、PAT 揭示、Git 凭据、GitHub 连接与执行器模型目录
+        .route(
+            "/users/me/preferences",
+            get(account_settings::get_my_preferences).put(account_settings::update_my_preferences),
+        )
+        .route(
+            "/users/me/git-credentials",
+            get(account_settings::list_my_git_credentials)
+                .post(account_settings::add_my_git_credential),
+        )
+        .route(
+            "/users/me/git-credentials/{id}",
+            delete(account_settings::delete_my_git_credential),
+        )
+        .route(
+            "/auth/github",
+            put(account_settings::connect_github).delete(account_settings::disconnect_github),
+        )
+        .route(
+            "/auth/api-tokens/{id}/reveal",
+            get(account_settings::reveal_api_token),
+        )
+        .route(
+            "/platform/accounts/{id}/disable",
+            post(account_settings::disable_platform_account),
+        )
+        .route(
+            "/platform/accounts/{id}/enable",
+            post(account_settings::enable_platform_account),
+        )
+        .route(
+            "/platform/accounts/{id}/reset-password",
+            post(account_settings::reset_account_password),
+        )
+        .route(
+            "/platform/hosts",
+            get(account_settings::list_host_trust).post(account_settings::save_host_trust),
+        )
+        .route(
+            "/platform/hosts/{id}",
+            delete(account_settings::delete_host_trust),
+        )
+        .route(
+            "/executor-models",
+            get(account_settings::list_executor_models),
+        )
+        // 业务域、项目归档恢复与入组申请
+        .route(
+            "/business-domains",
+            get(governance::list_business_domains).post(governance::create_business_domain),
+        )
+        .route(
+            "/business-domains/{id}",
+            delete(governance::delete_business_domain),
+        )
+        .route(
+            "/projects/{id}/business-domain",
+            post(governance::assign_project_domain),
+        )
+        .route(
+            "/projects/{id}/business-domain-assignments",
+            get(governance::list_project_domain_assignments),
+        )
+        .route(
+            "/business-domain-report",
+            get(governance::get_business_domain_report),
+        )
+        .route("/projects/{id}", delete(governance::archive_project))
+        .route("/projects/{id}/restore", post(governance::restore_project))
+        .route(
+            "/projects/{id}/join-requests",
+            get(governance::list_join_requests).post(governance::create_join_request),
+        )
+        .route(
+            "/project-join-requests/{id}/approve",
+            post(governance::approve_join_request),
+        )
+        .route(
+            "/project-join-requests/{id}/reject",
+            post(governance::reject_join_request),
+        )
+        .route(
+            "/project-join-requests/{id}/withdraw",
+            post(governance::withdraw_join_request),
+        )
+        // 知识库连接器、MCP 市场与 SkillHub 商店
+        .route(
+            "/knowledge/connectors",
+            get(knowledge_markets::list_knowledge_connectors)
+                .post(knowledge_markets::create_knowledge_connector),
+        )
+        .route(
+            "/knowledge/connectors/{id}",
+            delete(knowledge_markets::delete_knowledge_connector),
+        )
+        .route(
+            "/knowledge/connectors/{id}/toggle",
+            post(knowledge_markets::toggle_knowledge_connector),
+        )
+        .route(
+            "/knowledge/connectors/{id}/check",
+            post(knowledge_markets::check_knowledge_connector),
+        )
+        .route(
+            "/knowledge/search",
+            post(knowledge_markets::search_knowledge),
+        )
+        .route(
+            "/knowledge/usage",
+            get(knowledge_markets::list_knowledge_usage),
+        )
+        .route("/mcp-market", get(knowledge_markets::list_mcp_market))
+        .route(
+            "/mcp-market/{slug}/install",
+            post(knowledge_markets::install_mcp_market),
+        )
+        .route("/skillhub/skills", get(knowledge_markets::list_skillhub))
+        .route(
+            "/skillhub/install",
+            post(knowledge_markets::install_skillhub),
+        )
+        // 通知机器人与团队协作室
+        .route(
+            "/notification-bots",
+            get(bots_rooms::list_bots).post(bots_rooms::create_bot),
+        )
+        .route("/notification-bots/{id}", delete(bots_rooms::delete_bot))
+        .route("/notification-bots/{id}/test", post(bots_rooms::test_bot))
+        .route("/notification-deliveries", get(bots_rooms::list_deliveries))
+        .route(
+            "/projects/{id}/rooms",
+            get(bots_rooms::list_rooms).post(bots_rooms::create_room),
+        )
+        .route(
+            "/rooms/{id}/messages",
+            get(bots_rooms::list_room_messages).post(bots_rooms::post_room_message),
+        )
+        // 静态产物预览、Run 接管、需求澄清与 MR 交付
+        .route("/runs/{id}/preview", get(previews_issues::get_run_preview))
+        .route(
+            "/runs/{id}/preview/stop",
+            post(previews_issues::stop_run_preview),
+        )
+        .route(
+            "/runs/{id}/preview/site/",
+            get(previews_issues::serve_preview_index),
+        )
+        .route(
+            "/runs/{id}/preview/site/{*path}",
+            get(previews_issues::serve_preview_path),
+        )
+        .route("/runs/{id}/takeover", post(previews_issues::takeover_run))
+        .route("/runs/{id}/release", post(previews_issues::release_run))
+        .route("/issues/{id}/reopen", post(previews_issues::reopen_issue))
+        .route("/issues/{id}/close", post(previews_issues::close_issue))
+        .route("/issues/{id}/clarify", post(previews_issues::clarify_issue))
+        .route(
+            "/projects/{id}/mrs",
+            get(previews_issues::list_mrs).post(previews_issues::create_mr),
+        )
+        .route("/mrs/{id}/sync", post(previews_issues::sync_mr_status))
+        // 扩展 AI 定时任务与共享市场
+        .route(
+            "/projects/{id}/schedules-ext",
+            get(schedules_ext::list_schedules_ext).post(schedules_ext::create_schedule_ext),
+        )
+        .route(
+            "/schedules/{id}/executions",
+            get(schedules_ext::list_schedule_executions),
+        )
+        .route("/schedules/cron-preview", post(schedules_ext::preview_cron))
+        .route(
+            "/shared-schedule-tasks",
+            get(schedules_ext::list_shared_schedules),
+        )
+        .route(
+            "/shared-schedule-tasks/publish",
+            post(schedules_ext::publish_shared_schedule),
+        )
+        .route(
+            "/shared-schedule-tasks/{id}/install",
+            post(schedules_ext::install_shared_schedule),
+        )
+        // Run 评估与 RSI 进化提案
+        .route(
+            "/runs/{id}/eval",
+            get(eval_evolution::get_run_eval).post(eval_evolution::evaluate_run_now),
+        )
+        .route(
+            "/runs/{id}/eval/recommendations/{rec_id}/apply",
+            post(eval_evolution::apply_run_eval_recommendation),
+        )
+        .route(
+            "/projects/{id}/evolution/findings",
+            get(eval_evolution::list_findings).post(eval_evolution::create_finding),
+        )
+        .route(
+            "/projects/{id}/evolution/proposals",
+            get(eval_evolution::list_proposals).post(eval_evolution::create_proposal),
+        )
+        .route(
+            "/evolution/proposals/{id}/replay",
+            post(eval_evolution::replay_proposal),
+        )
+        .route(
+            "/evolution/proposals/{id}/canary",
+            post(eval_evolution::canary_proposal),
+        )
+        .route(
+            "/evolution/proposals/{id}/release",
+            post(eval_evolution::release_proposal),
+        )
+        .route(
+            "/evolution/proposals/{id}/rollback",
+            post(eval_evolution::rollback_proposal),
+        )
+        // 远程执行机 Runners 平面
+        .route("/runners/bind-codes", post(runners::create_bind_code))
+        .route("/runners/register", post(runners::register_runner))
+        .route("/runners", get(runners::list_runners))
+        .route(
+            "/runners/{id}",
+            put(runners::update_runner).delete(runners::delete_runner),
+        )
+        .route("/runners/heartbeat", post(runners::runner_heartbeat))
+        .route("/runners/tasks/poll", post(runners::poll_runner_task))
+        .route(
+            "/runners/tasks/{task_id}/complete",
+            post(runners::complete_runner_task),
+        )
+        .route(
+            "/runners/{id}/tasks",
+            get(runners::list_runner_tasks).post(runners::enqueue_runner_task),
+        )
+        // AI 对话工作台
+        .route("/assistant/models", get(assistant::list_assistant_models))
+        .route(
+            "/assistant/sessions",
+            get(assistant::list_sessions).post(assistant::create_session),
+        )
+        .route(
+            "/assistant/sessions/{id}",
+            delete(assistant::delete_session),
+        )
+        .route(
+            "/assistant/sessions/{id}/messages",
+            get(assistant::list_messages),
+        )
+        .route(
+            "/assistant/sessions/{id}/stream",
+            get(assistant::stream_session_events),
+        )
+        .route("/assistant/chat", post(assistant::assistant_chat))
+        .route(
+            "/assistant/generations/{id}/steer",
+            post(assistant::steer_generation),
+        )
+        .route(
+            "/assistant/generations/{id}/cancel",
+            post(assistant::cancel_generation),
+        )
+        .route(
+            "/assistant/generations/{id}/confirm",
+            post(assistant::confirm_generation),
+        )
+        // 平台能力清单（MCP / OpenAPI 发现）
+        .route("/capabilities", get(mcp_tools_ext::capabilities_manifest))
+}

@@ -255,6 +255,70 @@ impl OpsRepo {
         Ok(())
     }
 
+    pub async fn get_schedule(&self, id: Uuid) -> Result<Option<ScheduleRow>, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = client
+            .query_opt(
+                "SELECT id, project_id, workflow_id, name, cron_expr, enabled, default_inputs, last_run_at, next_run_at, created_at, updated_at FROM schedules WHERE id = $1",
+                &[&id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(row.as_ref().map(ScheduleRow::from_row))
+    }
+
+    pub async fn toggle_schedule(
+        &self,
+        id: Uuid,
+        enabled: bool,
+    ) -> Result<ScheduleRow, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = client
+            .query_opt(
+                "UPDATE schedules SET enabled = $2, updated_at = NOW() WHERE id = $1 RETURNING id, project_id, workflow_id, name, cron_expr, enabled, default_inputs, last_run_at, next_run_at, created_at, updated_at",
+                &[&id, &enabled],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        row.as_ref()
+            .map(ScheduleRow::from_row)
+            .ok_or_else(|| StorageError::NotFound("定时任务不存在".to_string()))
+    }
+
+    pub async fn delete_schedule(&self, id: Uuid) -> Result<bool, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let n = client
+            .execute("DELETE FROM schedules WHERE id = $1", &[&id])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(n > 0)
+    }
+
+    pub async fn delete_webhook(&self, id: Uuid) -> Result<bool, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let n = client
+            .execute("DELETE FROM webhooks WHERE id = $1", &[&id])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(n > 0)
+    }
+
     pub async fn record_audit(
         &self,
         actor_user_id: Option<Uuid>,

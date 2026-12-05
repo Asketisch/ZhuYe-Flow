@@ -161,7 +161,7 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
         ui: None,
     };
 
-    let n_finally = task_node(
+    let mut n_finally = task_node(
         "cleanup",
         "shell",
         BTreeMap::from([(
@@ -169,6 +169,12 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
             json!("echo status={{ _workflow_status }} > finally_ran.txt"),
         )]),
     );
+    n_finally.artifact_outputs.push(ArtifactContract {
+        name: "finally_marker".to_string(),
+        path: "finally_ran.txt".to_string(),
+        media_type: Some("text/plain".to_string()),
+        required: true,
+    });
 
     let ir = WorkflowIr {
         schema_version: "v1".to_string(),
@@ -232,6 +238,7 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
         roles: BTreeMap::new(),
         skills: BTreeMap::new(),
         mcp_servers: BTreeMap::new(),
+        rules: BTreeMap::new(),
         frozen_at: chrono::Utc::now(),
     };
     let created_run = storage
@@ -376,10 +383,39 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
         .unwrap();
     assert_eq!(out3.status, RunStatus::Succeeded);
 
-    let finally_marker = ws
-        .path()
-        .join(format!("run_{}", run1.id))
-        .join("finally_ran.txt");
-    let finally_text = std::fs::read_to_string(finally_marker).unwrap();
+    let arts3 = storage
+        .artifacts()
+        .list_for_run(run1.id, false)
+        .await
+        .unwrap();
+    let finally_art = arts3
+        .iter()
+        .find(|a| a.node_id == "cleanup" && a.name == "finally_marker")
+        .expect("finally_nodes 产物应归档");
+    let finally_bytes = storage
+        .blob_store()
+        .read_uri(&finally_art.storage_uri)
+        .await
+        .unwrap();
+    let finally_text = String::from_utf8(finally_bytes).unwrap();
     assert!(finally_text.contains("status=succeeded"));
+
+    // 默认即用即销毁沙盒在 Run 终态后必须自动清理目录与状态
+    let eph_dir = ws
+        .path()
+        .join("sandboxes")
+        .join("ephemeral")
+        .join(format!("run_{}", run1.id));
+    assert!(
+        !eph_dir.exists(),
+        "即用即销毁沙盒目录应在 Run 结束后自动删除"
+    );
+    let sbx = storage
+        .sandboxes()
+        .get_for_run(run1.id)
+        .await
+        .unwrap()
+        .expect("Run 应关联沙盒记录");
+    assert_eq!(sbx.mode, "ephemeral");
+    assert_eq!(sbx.status, "destroyed");
 }

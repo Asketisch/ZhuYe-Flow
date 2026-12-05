@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 flow-protocol = { workspace = true }
+flow-domain = { workspace = true }
+reqwest = { workspace = true }
 zhuye = { workspace = true }
 zhuye-protocol = { workspace = true }
 zhuye-tools = { workspace = true }
@@ -19,6 +21,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
+tracing = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 

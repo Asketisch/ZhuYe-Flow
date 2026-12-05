@@ -78,6 +78,8 @@ EOF
         readonly: true,
         skills: vec![],
         mcp_servers: vec![],
+        rules: vec![],
+        docker_container: None,
         workflow_vars: BTreeMap::from([("branch".into(), serde_json::json!("develop"))]),
         env: BTreeMap::from([("ALLOWED_RUN_VAR".into(), "ok".into())]),
         gate_sink: sink.clone(),

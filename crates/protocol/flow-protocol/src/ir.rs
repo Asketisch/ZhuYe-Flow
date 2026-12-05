@@ -8,6 +8,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub use crate::governance::PreviewContract;
+pub use crate::sandbox::SandboxSpec;
+
 fn default_schema_version() -> String {
     "v1".to_string()
 }
@@ -28,6 +31,21 @@ pub struct WorkflowMetadata {
     /// 自定义检索标签。
     #[serde(default)]
     pub tags: Vec<String>,
+    /// 可选：默认关联的项目代码仓库名称或 UUID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_ref: Option<String>,
+    /// 可选：默认基准分支（覆盖仓库 `default_branch`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_base_branch: Option<String>,
+    /// 可选：静态构建产物预览站点契约。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<PreviewContract>,
+    /// 可选：首选执行机名称或 UUID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_runner: Option<String>,
+    /// 可选：执行池策略（`auto` / `cloud` / `runner`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_pool: Option<String>,
 }
 
 /// 工作流启动前预检依赖声明。
@@ -43,20 +61,6 @@ pub struct WorkflowRequirement {
     /// 缺失时的引导提示。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
-}
-
-/// 运行隔离与沙箱策略声明。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SandboxSpec {
-    /// 隔离驱动标识（默认 `os_sandbox`；预留 `cow` / `docker` / `remote`）。
-    #[serde(default)]
-    pub driver: String,
-    /// 网络出口允许域名白名单（空表示沿用默认策略）。
-    #[serde(default)]
-    pub allowed_domains: Vec<String>,
-    /// 是否启用只读保护或写时复制隔离。
-    #[serde(default)]
-    pub isolated_workspace: bool,
 }
 
 /// 节点声明的产物输出契约（路径相对节点工作区根目录）。

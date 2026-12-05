@@ -17,6 +17,7 @@ flow-api           = { workspace = true }
 flow-worker        = { workspace = true }
 clap               = { workspace = true }
 chrono             = { workspace = true }
+reqwest            = { workspace = true }
 serde_json         = { workspace = true }
 toml               = { workspace = true }
 tokio              = { workspace = true }

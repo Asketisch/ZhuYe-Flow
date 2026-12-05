@@ -30,7 +30,7 @@ pub struct WorkflowRow {
 }
 
 impl WorkflowRow {
-    fn from_row(r: &Row) -> Self {
+    pub(crate) fn from_row(r: &Row) -> Self {
         Self {
             id: r.get("id"),
             project_id: r.get("project_id"),
@@ -73,6 +73,10 @@ pub struct WorkflowsRepo {
 impl WorkflowsRepo {
     pub fn new(pool: Pool) -> Self {
         Self { pool }
+    }
+
+    pub(crate) fn pool(&self) -> &Pool {
+        &self.pool
     }
 
     #[allow(clippy::too_many_arguments)]

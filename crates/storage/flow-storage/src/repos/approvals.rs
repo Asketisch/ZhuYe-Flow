@@ -212,4 +212,21 @@ impl ApprovalsRepo {
             StorageError::Conflict("审批记录已被他人处理或版本已变更，请刷新重试".to_string())
         })
     }
+
+    /// 取消指定 Run 下所有尚在等待中的审批记录。
+    pub async fn cancel_pending_for_run(&self, run_id: Uuid) -> Result<(), StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        client
+            .execute(
+                "UPDATE approvals SET status = 'cancelled', lock_version = lock_version + 1, updated_at = NOW() WHERE run_id = $1 AND status = 'pending'",
+                &[&run_id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(())
+    }
 }

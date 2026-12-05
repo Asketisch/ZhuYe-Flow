@@ -5,6 +5,7 @@
 //! 为节点执行器提供统一的任务投递、上下文注入、事件标准化与门禁回收接口。
 
 pub mod external;
+pub mod mcp_bridge;
 pub mod mock;
 pub mod zhuye_native;
 pub mod zhuye_tools;
@@ -20,7 +21,9 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use flow_protocol::{AgentRoleSpec, FlowEvent, GateResult, McpServerSpec, SkillSpec, TokenUsage};
+use flow_protocol::{
+    AgentRoleSpec, FlowEvent, GateResult, McpServerSpec, RuleSpec, SkillSpec, TokenUsage,
+};
 
 pub use external::{ExternalCliHarness, ExternalProvider};
 pub use mock::MockHarness;
@@ -120,6 +123,10 @@ pub struct HarnessInvocation {
     pub skills: Vec<SkillSpec>,
     /// 节点关联的 MCP Server 清单。
     pub mcp_servers: Vec<McpServerSpec>,
+    /// 按优先级解析后的角色工程规则清单。
+    pub rules: Vec<RuleSpec>,
+    /// 可选：若在 Docker 沙箱容器内运行，则指定目标容器名。
+    pub docker_container: Option<String>,
     /// 供原生工具 `workflow_get_var` 读取的工作流只读变量快照。
     pub workflow_vars: BTreeMap<String, serde_json::Value>,
     /// 已解密的运行期环境变量（供工具或子进程安全消费）。
@@ -179,6 +186,20 @@ impl HarnessRegistry {
         reg.register(Arc::new(ExternalCliHarness::new(
             ExternalProvider::OpenCode,
         )));
+        reg.register(Arc::new(ExternalCliHarness::new(
+            ExternalProvider::CodeBuddy,
+        )));
+        reg.register(Arc::new(ExternalCliHarness::new(
+            ExternalProvider::KimiCode,
+        )));
+        reg.register(Arc::new(ExternalCliHarness::new(
+            ExternalProvider::DeepSeek,
+        )));
+        reg.register(Arc::new(ExternalCliHarness::new(ExternalProvider::Pi)));
+        reg.register(Arc::new(ExternalCliHarness::new(
+            ExternalProvider::Antigravity,
+        )));
+        reg.register(Arc::new(ExternalCliHarness::new(ExternalProvider::ZCode)));
         reg
     }
 

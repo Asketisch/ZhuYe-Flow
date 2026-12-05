@@ -1,0 +1,165 @@
+#![deny(warnings)]
+//! `GitExecutor` 离线端到端单元测试（裸仓库 clone / commit / push / log）。
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use chrono::Utc;
+use flow_harness::HarnessRegistry;
+use flow_nodes::git::GitExecutor;
+use flow_nodes::sandbox::ActiveSandbox;
+use flow_nodes::{NodeExecutor, NodeRunContext};
+use flow_protocol::{
+    NodeExecutionPolicy, NodeKind, NodeSpec, SandboxSpec, WorkflowIr, WorkflowSnapshot,
+};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+fn git_ctx(work: &Path, scratch: &Path, cfg: serde_json::Value) -> NodeRunContext {
+    let (tx, _rx) = mpsc::channel(32);
+    std::fs::create_dir_all(scratch).unwrap();
+    let workflow = WorkflowIr {
+        schema_version: "v1".into(),
+        key: "git-test".into(),
+        name: "git-test".into(),
+        description: String::new(),
+        extends: None,
+        metadata: Default::default(),
+        requirements: vec![],
+        defaults: BTreeMap::new(),
+        sandbox: SandboxSpec::default(),
+        nodes: vec![],
+        edges: vec![],
+        finally_nodes: vec![],
+    };
+    NodeRunContext {
+        run_id: uuid::Uuid::new_v4(),
+        attempt: 1,
+        rendered_config: cfg,
+        workflow_vars: BTreeMap::new(),
+        env: BTreeMap::new(),
+        snapshot: WorkflowSnapshot {
+            workflow,
+            roles: BTreeMap::new(),
+            skills: BTreeMap::new(),
+            mcp_servers: BTreeMap::new(),
+            rules: BTreeMap::new(),
+            frozen_at: Utc::now(),
+        },
+        workspace_dir: work.to_path_buf(),
+        scratch_dir: scratch.to_path_buf(),
+        sandbox: ActiveSandbox::from_spec(&SandboxSpec::default(), work),
+        harnesses: Arc::new(HarnessRegistry::with_defaults()),
+        event_tx: tx,
+        cancel: CancellationToken::new(),
+    }
+}
+
+#[tokio::test]
+async fn git_executor_handles_clone_commit_push_and_log_offline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (bare, work, scratch) = (
+        tmp.path().join("remote.git"),
+        tmp.path().join("work"),
+        tmp.path().join("scratch"),
+    );
+    std::fs::create_dir_all(&bare).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "--bare"])
+            .arg(&bare)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let node = NodeSpec {
+        id: "g".into(),
+        title: "Git".into(),
+        kind: NodeKind::Task {
+            executor: "git".into(),
+        },
+        enabled: true,
+        config: BTreeMap::new(),
+        inject_variables: BTreeMap::new(),
+        skip_condition: None,
+        artifact_outputs: vec![],
+        join_rule: Default::default(),
+        policy: NodeExecutionPolicy::default(),
+        ui: None,
+    };
+    let bare_url = format!("file://{}", bare.display());
+    let out = GitExecutor
+        .execute(
+            &node,
+            git_ctx(
+                &work,
+                &scratch,
+                serde_json::json!({ "action": "clone", "url": bare_url, "dir": "." }),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.outputs["action"], serde_json::json!("clone"));
+
+    std::fs::write(work.join("README.md"), "hello zhuye-flow\n").unwrap();
+    for args in [
+        ["config", "user.name", "Test"],
+        ["config", "user.email", "test@zhuye.dev"],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&work)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    let commit_out = GitExecutor
+        .execute(
+            &node,
+            git_ctx(
+                &work,
+                &scratch,
+                serde_json::json!({ "action": "commit", "message": "init commit" }),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(commit_out.outputs["action"], serde_json::json!("commit"));
+
+    let push_out = GitExecutor
+        .execute(
+            &node,
+            git_ctx(
+                &work,
+                &scratch,
+                serde_json::json!({ "action": "push", "branch": "HEAD" }),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(push_out.outputs["action"], serde_json::json!("push"));
+
+    let log_out = GitExecutor
+        .execute(
+            &node,
+            git_ctx(
+                &work,
+                &scratch,
+                serde_json::json!({ "action": "log", "limit": 5 }),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(
+        log_out.outputs["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("init commit")
+    );
+}

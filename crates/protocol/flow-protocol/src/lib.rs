@@ -5,25 +5,51 @@
 
 #![deny(warnings)]
 
+pub mod assistant;
 pub mod catalog;
+pub mod eval_runner;
 pub mod event;
 pub mod gate;
+pub mod governance;
 pub mod inheritance;
 pub mod ir;
 pub mod run;
+pub mod sandbox;
+pub mod workspace;
 
-pub use catalog::{AgentHookSpec, AgentRoleSpec, McpServerSpec, McpTransport, SkillSpec};
+pub use assistant::{
+    AssistantActivityEvent, AssistantAssetRef, AssistantChatRequest, AssistantPermissionMode,
+    AssistantRef, AssistantSessionSummary, ExecutorDescriptor, ExecutorModelOption,
+};
+pub use catalog::{
+    AgentHookSpec, AgentRoleSpec, McpServerSpec, McpTransport, RepositorySpec, RuleSpec, SkillSpec,
+};
+pub use eval_runner::{
+    RunEvalDimension, RunEvalRecommendation, RunEvaluationReport, RunnerRuntimeInfo,
+    RunnerTaskBrief,
+};
 pub use event::{FlowEvent, FlowEventCategory, from_zhuye_event};
 pub use gate::{GateDecision, GateFinding, GateResult};
+pub use governance::{
+    BusinessDeliveryMetrics, BusinessDomainReportItem, KnowledgeConnectorSummary,
+    KnowledgeSearchHit, PreviewContract, RunPreviewSummary, ScheduleParameterSpec,
+};
 pub use inheritance::{
     AnchoredNodeSpec, NodeOverridePatch, WorkflowDeltaSpec, WorkflowTomlDocument,
 };
 pub use ir::{
     AgentSelfLoopPolicy, ArtifactContract, EdgeCondition, EdgeSpec, JoinRule, NodeExecutionPolicy,
-    NodeKind, NodeSpec, NodeUiMeta, SandboxSpec, VerificationGate, WorkflowIr, WorkflowMetadata,
+    NodeKind, NodeSpec, NodeUiMeta, VerificationGate, WorkflowIr, WorkflowMetadata,
     WorkflowRequirement,
 };
 pub use run::{
     ApprovalDecision, ApprovalStatus, CredentialScope, NodeRunRecord, NodeRunStatus,
-    PreflightIssue, PreflightReport, RouteDecision, RunStatus, TokenUsage, WorkflowSnapshot,
+    PreflightIssue, PreflightReport, RouteDecision, RunGitContext, RunStatus, TokenUsage,
+    WorkflowSnapshot,
+};
+pub use sandbox::{SandboxDriver, SandboxMode, SandboxSpec, SandboxStatus};
+pub use workspace::{
+    AnalyticsSnapshot, AnalyticsTrendPoint, WorkflowMetricItem, WorkspaceDiffSummary,
+    WorkspaceExecResult, WorkspaceFileContent, WorkspaceGitChange, WorkspaceSearchHit,
+    WorkspaceTreeEntry,
 };

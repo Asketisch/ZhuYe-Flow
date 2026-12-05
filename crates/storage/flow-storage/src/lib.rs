@@ -20,13 +20,25 @@ use tokio_postgres::NoTls;
 use uuid::Uuid;
 
 pub use blob_store::LocalFsBlobStore;
-pub use event_bus::{PgEventBus, RUN_QUEUED_CHANNEL};
+pub use event_bus::{
+    PgEventBus, RUN_QUEUED_CHANNEL, SANDBOX_OPS_CHANNEL, WORKSPACE_OPS_CHANNEL,
+    WORKSPACE_OPS_DONE_CHANNEL,
+};
 pub use repos::{
-    AgentRoleRow, ApiTokenRow, ApprovalRow, ApprovalsRepo, ArtifactRow, ArtifactsRepo, AuditLogRow,
-    CatalogRepo, CredentialSecretRow, CredentialSummaryRow, CredentialsRepo, McpServerRow,
-    NodeRunRow, OpsRepo, ProjectMemberRow, ProjectRow, ProjectsRepo, RunEventRow, RunRow, RunsRepo,
-    ScheduleRow, SkillRow, UserRow, UsersRepo, WebhookRow, WorkflowRevisionRow, WorkflowRow,
-    WorkflowsRepo,
+    AgentRoleRow, AnalyticsRepo, ApiTokenRow, ApprovalRow, ApprovalsRepo, ArtifactRow,
+    ArtifactsRepo, AssistantGenerationRow, AssistantMessageRow, AssistantRepo, AssistantSessionRow,
+    AuditLogRow, BusinessDomainRow, CatalogRepo, CredentialSecretRow, CredentialSummaryRow,
+    CredentialsRepo, DomainAssignmentRow, EvalEvolutionRepo, EvolutionFindingRow,
+    EvolutionProposalRow, GovernanceRepo, HostTrustRow, IssueAttachmentRow, IssueCommentRow,
+    IssueRow, IssuesRepo, KnowledgeConnectorRow, KnowledgeRepo, KnowledgeUsageRow, McpServerRow,
+    MrDeliveryRow, NewSandboxParams, NodeRunRow, NotificationBotRow, NotificationDeliveryRow,
+    NotificationsRepo, OpsRepo, PreviewsMrsRepo, ProjectJoinRequestRow, ProjectMemberRow,
+    ProjectRow, ProjectsRepo, RepositoriesRepo, RepositoryRow, RoleRevisionRow, RoomMessageRow,
+    RuleRow, RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow, RunnerRow,
+    RunnerTaskRow, RunnersRepo, RunsRepo, SandboxRow, SandboxesRepo, ScheduleExecRow,
+    ScheduleExtRow, ScheduleRow, SchedulesExtRepo, SharedScheduleTaskRow, SharedScheduleVersionRow,
+    SkillRow, TeamRoomRow, TokensCredsRepo, UserGitCredRow, UserRow, UsersRepo, WebhookRow,
+    WorkflowRevisionRow, WorkflowRow, WorkflowsRepo, WorkspaceOpRow, WorkspaceOpsRepo,
 };
 
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -49,6 +61,22 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "005_init_approvals_schedules_audit",
         include_str!("../../../../migrations/005_init_approvals_schedules_audit.sql"),
+    ),
+    (
+        "006_init_sandboxes",
+        include_str!("../../../../migrations/006_init_sandboxes.sql"),
+    ),
+    (
+        "007_repositories_rules_and_ops",
+        include_str!("../../../../migrations/007_repositories_rules_and_ops.sql"),
+    ),
+    (
+        "008_platform_auth_governance_knowledge",
+        include_str!("../../../../migrations/008_platform_auth_governance_knowledge.sql"),
+    ),
+    (
+        "009_assistant_runners_eval_evolution",
+        include_str!("../../../../migrations/009_assistant_runners_eval_evolution.sql"),
     ),
 ];
 
@@ -248,5 +276,61 @@ impl PgStorage {
 
     pub fn ops(&self) -> OpsRepo {
         OpsRepo::new(self.pool.clone())
+    }
+
+    pub fn sandboxes(&self) -> SandboxesRepo {
+        SandboxesRepo::new(self.pool.clone())
+    }
+
+    pub fn repositories(&self) -> RepositoriesRepo {
+        RepositoriesRepo::new(self.pool.clone())
+    }
+
+    pub fn issues(&self) -> IssuesRepo {
+        IssuesRepo::new(self.pool.clone())
+    }
+
+    pub fn workspace_ops(&self) -> WorkspaceOpsRepo {
+        WorkspaceOpsRepo::new(self.pool.clone())
+    }
+
+    pub fn analytics(&self) -> AnalyticsRepo {
+        AnalyticsRepo::new(self.pool.clone())
+    }
+
+    pub fn tokens_creds(&self) -> TokensCredsRepo {
+        TokensCredsRepo::new(self.pool.clone())
+    }
+
+    pub fn governance(&self) -> GovernanceRepo {
+        GovernanceRepo::new(self.pool.clone())
+    }
+
+    pub fn knowledge(&self) -> KnowledgeRepo {
+        KnowledgeRepo::new(self.pool.clone())
+    }
+
+    pub fn notifications(&self) -> NotificationsRepo {
+        NotificationsRepo::new(self.pool.clone())
+    }
+
+    pub fn previews_mrs(&self) -> PreviewsMrsRepo {
+        PreviewsMrsRepo::new(self.pool.clone())
+    }
+
+    pub fn schedules_ext(&self) -> SchedulesExtRepo {
+        SchedulesExtRepo::new(self.pool.clone())
+    }
+
+    pub fn runners(&self) -> RunnersRepo {
+        RunnersRepo::new(self.pool.clone())
+    }
+
+    pub fn assistant(&self) -> AssistantRepo {
+        AssistantRepo::new(self.pool.clone())
+    }
+
+    pub fn eval_evolution(&self) -> EvalEvolutionRepo {
+        EvalEvolutionRepo::new(self.pool.clone())
     }
 }

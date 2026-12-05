@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use flow_domain::{render_str_strict, resolve_node_scope};
-use flow_nodes::{NodeError, NodeOutput, NodeRunContext};
+use flow_nodes::{ActiveSandbox, NodeError, NodeOutput, NodeRunContext};
 use flow_protocol::{
     FlowEvent, FlowEventCategory, GateDecision, GateResult, NodeKind, NodeRunStatus, NodeSpec,
     TokenUsage, WorkflowSnapshot,
@@ -121,6 +121,7 @@ pub async fn run_node_attempt(
     global_vars: &BTreeMap<String, Value>,
     decrypted_env: &BTreeMap<String, String>,
     workspace_dir: &Path,
+    sandbox: &ActiveSandbox,
     cancel: &CancellationToken,
     depth: u8,
 ) -> Result<SingleNodeOutcome, EngineError> {
@@ -195,7 +196,31 @@ pub async fn run_node_attempt(
             .map(ToString::to_string)
             .or_else(|| node_prompt.clone())
             .unwrap_or_else(|| node.title.clone());
-        let augmented = build_prompt_with_feedback(node, &base_prompt, &prompt_vars);
+        let mut augmented = build_prompt_with_feedback(node, &base_prompt, &prompt_vars);
+        if let Ok(connectors) = engine
+            .storage()
+            .knowledge()
+            .list_connectors(run.project_id, run.triggered_by)
+            .await
+        {
+            let active: Vec<String> = connectors
+                .into_iter()
+                .filter(|c| c.enabled)
+                .take(8)
+                .map(|c| {
+                    format!(
+                        "- {} [{}]: {} (kb_id={})",
+                        c.name, c.provider, c.description, c.kb_id
+                    )
+                })
+                .collect();
+            if !active.is_empty() {
+                augmented.push_str(&format!(
+                    "\n\n# 可用只读知识库上下文连接器\n{}",
+                    active.join("\n")
+                ));
+            }
+        }
         if let Value::Object(map) = &mut effective_config {
             map.insert("prompt".to_string(), json!(augmented));
         }
@@ -232,6 +257,7 @@ pub async fn run_node_attempt(
             snapshot: snapshot.clone(),
             workspace_dir: workspace_dir.to_path_buf(),
             scratch_dir,
+            sandbox: sandbox.clone(),
             harnesses: engine.config().harnesses.clone(),
             event_tx: tx,
             cancel: cancel.clone(),
@@ -300,28 +326,6 @@ pub async fn run_node_attempt(
     };
     out.usage = total_usage;
 
-    if let Some(gate) = &out.gate_result
-        && gate.decision == GateDecision::Human
-    {
-        let prompt = gate
-            .action_required
-            .as_deref()
-            .unwrap_or(&gate.reason)
-            .to_string();
-        return create_pending_approval_outcome(
-            engine,
-            run,
-            &node.id,
-            &prompt,
-            json!({ "roles": [], "users": [] }),
-            node.policy.reject_to.as_deref(),
-            out.outputs,
-            Some(gate.clone()),
-            out.usage,
-        )
-        .await;
-    }
-
     let artifacts_json =
         match collect_node_artifacts(engine, run.id, attempt, node, workspace_dir).await {
             Ok(map) => map,
@@ -344,6 +348,28 @@ pub async fn run_node_attempt(
                 });
             }
         };
+
+    if let Some(gate) = &out.gate_result
+        && gate.decision == GateDecision::Human
+    {
+        let prompt = gate
+            .action_required
+            .as_deref()
+            .unwrap_or(&gate.reason)
+            .to_string();
+        return create_pending_approval_outcome(
+            engine,
+            run,
+            &node.id,
+            &prompt,
+            json!({ "roles": [], "users": [] }),
+            node.policy.reject_to.as_deref(),
+            out.outputs,
+            Some(gate.clone()),
+            out.usage,
+        )
+        .await;
+    }
 
     let status = match out.gate_result.as_ref().map(|g| g.decision) {
         Some(GateDecision::Fail) => NodeRunStatus::Failed,

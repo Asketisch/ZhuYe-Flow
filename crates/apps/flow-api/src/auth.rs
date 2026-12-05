@@ -52,7 +52,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex
 }
 
-fn hash_password(password: &str) -> Result<String, ApiError> {
+pub(crate) fn hash_password(password: &str) -> Result<String, ApiError> {
     let entropy = Uuid::new_v4();
     let salt = SaltString::encode_b64(entropy.as_bytes())
         .map_err(|e| ApiError::Internal(format!("生成盐值失败: {e}")))?;
@@ -378,6 +378,17 @@ pub async fn create_api_token(
             serde_json::json!(req.scopes),
         )
         .await?;
+    if let Ok(sealed) =
+        state
+            .vault
+            .encrypt_hex(row.id, flow_protocol::CredentialScope::UserPersonal, &plain)
+    {
+        let _ = state
+            .storage
+            .tokens_creds()
+            .set_api_token_sealed(row.id, "", &sealed)
+            .await;
+    }
     Ok(Json(serde_json::json!({
         "token": plain,
         "record": row,

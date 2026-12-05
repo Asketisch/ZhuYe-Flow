@@ -32,17 +32,36 @@ impl ZhuYeNativeHarness {
 
 fn compose_system_prompt(inv: &HarnessInvocation) -> String {
     let mut sections = Vec::new();
-    if let Some(role) = &inv.role {
-        if !role.prompt.trim().is_empty() {
-            sections.push(format!(
-                "# 角色设定 ({})\n{}",
-                role.name,
-                role.prompt.trim()
-            ));
+    if let Some(role) = &inv.role
+        && !role.prompt.trim().is_empty()
+    {
+        sections.push(format!(
+            "# 角色设定 ({})\n{}",
+            role.name,
+            role.prompt.trim()
+        ));
+    }
+    if !inv.rules.is_empty() {
+        let mut sorted = inv.rules.clone();
+        sorted.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.key.cmp(&b.key)));
+        let mut rule_blocks = Vec::with_capacity(sorted.len());
+        for rl in &sorted {
+            if rl.content.trim().is_empty() {
+                rule_blocks.push(format!("- {}: {}", rl.name, rl.description));
+            } else {
+                rule_blocks.push(format!(
+                    "## {} ({})\n{}",
+                    rl.name,
+                    rl.key,
+                    rl.content.trim()
+                ));
+            }
         }
-        if !role.rules.is_empty() {
-            sections.push(format!("# 强制规范\n- {}", role.rules.join("\n- ")));
-        }
+        sections.push(format!("# 强制工程规范\n{}", rule_blocks.join("\n\n")));
+    } else if let Some(role) = &inv.role
+        && !role.rules.is_empty()
+    {
+        sections.push(format!("# 强制规范\n- {}", role.rules.join("\n- ")));
     }
     if inv.readonly {
         sections.push(
@@ -77,6 +96,15 @@ async fn materialize_skills(skills: &[SkillSpec], dir: &Path) -> Result<bool, Ha
         tokio::fs::create_dir_all(&skill_dir).await?;
         let md = format!("# {}\n\n{}\n", skill.name, skill.content);
         tokio::fs::write(skill_dir.join("SKILL.md"), md).await?;
+        for (rel, body) in &skill.files {
+            if let Ok(clean_rel) = flow_domain::validate_workspace_rel_path(rel, false) {
+                let target = skill_dir.join(clean_rel);
+                if let Some(parent) = target.parent() {
+                    tokio::fs::create_dir_all(parent).await?;
+                }
+                tokio::fs::write(target, body.as_bytes()).await?;
+            }
+        }
     }
     Ok(true)
 }
@@ -172,10 +200,17 @@ impl AgentHarness for ZhuYeNativeHarness {
             .build()
             .map_err(|e| HarnessError::Init(e.to_string()))?;
 
-        // 直接以 Builtin source 注册工作流宿主控制工具，免除多余审批阻塞并保留内部只读门控一致性。
+        // 直接以 Builtin source 注册工作流宿主控制工具与关联外部 MCP 工具，保留只读门控一致性。
         let tools_reg = agent.thread().tools();
         tools_reg.register(Arc::new(SubmitGateResultTool::new(inv.gate_sink.clone())));
         tools_reg.register(Arc::new(WorkflowGetVarTool::new(inv.workflow_vars.clone())));
+        if !inv.mcp_servers.is_empty() {
+            let bridged =
+                crate::mcp_bridge::build_tools_for_servers(&inv.mcp_servers, &inv.env).await;
+            for tool in bridged {
+                tools_reg.register(tool);
+            }
+        }
 
         let retained_tools = apply_tool_policy(&agent, inv.role.as_ref(), effective_readonly);
         if effective_readonly {
@@ -312,8 +347,11 @@ mod tests {
                 key: "audit-skill".to_string(),
                 name: "Audit Skill".to_string(),
                 content: "Always report evidence.".to_string(),
+                files: Default::default(),
             }],
             mcp_servers: vec![],
+            rules: vec![],
+            docker_container: None,
             workflow_vars: BTreeMap::from([("branch".to_string(), serde_json::json!("develop"))]),
             env: BTreeMap::new(),
             gate_sink: sink.clone(),

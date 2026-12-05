@@ -1,0 +1,40 @@
+# 内置常驻沙盒演示 SOP（跨 Run 持久化工作区与依赖缓存）
+schema_version = "v1"
+key = "generic-persistent-sandbox-demo"
+name = "平台验收 · 常驻沙盒持久化演练"
+description = "绑定常驻沙盒环境（mode = persistent），跨多次 Run 保留缓存、仓库与历史产物。"
+
+[metadata]
+metric_category = "demo"
+sop_lane = "ops"
+tags = ["builtin", "demo", "persistent-sandbox"]
+
+[sandbox]
+mode = "persistent"
+driver = "auto"
+sandbox_ref = "default"
+init_commands = ["mkdir -p cache && touch cache/run_history.log"]
+
+[[nodes]]
+id = "append_history"
+title = "写入常驻沙盒记录"
+kind = "task"
+executor = "shell"
+[nodes.config]
+script = "mkdir -p cache && date -u +%Y-%m-%dT%H:%M:%SZ >> cache/run_history.log && wc -l cache/run_history.log > cache/latest_count.txt"
+[[nodes.artifact_outputs]]
+name = "run_history"
+path = "cache/run_history.log"
+media_type = "text/plain"
+required = true
+[[nodes.artifact_outputs]]
+name = "latest_count"
+path = "cache/latest_count.txt"
+media_type = "text/plain"
+required = true
+
+[[finally_nodes]]
+id = "summary"
+title = "汇总常驻沙盒记录"
+kind = "task"
+executor = "transform"

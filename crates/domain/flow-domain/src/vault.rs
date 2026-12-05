@@ -149,6 +149,31 @@ impl CredentialVault {
             .expect("HKDF length is valid");
         okm
     }
+
+    /// 加密 UTF-8 明文并返回十六进制密文信封（便于存入 TEXT 字段）。
+    pub fn encrypt_hex(
+        &self,
+        credential_id: Uuid,
+        scope: CredentialScope,
+        plaintext: &str,
+    ) -> Result<String, VaultError> {
+        let bytes = self.encrypt(credential_id, scope, plaintext.as_bytes())?;
+        Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    /// 解析十六进制密文信封并解密为 UTF-8 明文。
+    pub fn decrypt_hex(
+        &self,
+        credential_id: Uuid,
+        scope: CredentialScope,
+        key_version: i32,
+        hex_str: &str,
+    ) -> Result<String, VaultError> {
+        let bytes = decode_hex(hex_str.trim())?;
+        let raw = self.decrypt(credential_id, scope, key_version, &bytes)?;
+        String::from_utf8(raw)
+            .map_err(|e| VaultError::CorruptEnvelope(format!("UTF-8 解码失败: {e}")))
+    }
 }
 
 /// 生成供界面安全展示的脱敏预览串（如 `sk-****a1b2`）。

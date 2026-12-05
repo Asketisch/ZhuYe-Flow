@@ -179,6 +179,34 @@ impl CredentialsRepo {
             .collect())
     }
 
+    pub async fn get_secret_by_id(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<CredentialSecretRow>, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = client
+            .query_opt(
+                "SELECT id, scope, owner_user_id, project_id, name, kind, key_version, encrypted_payload FROM credentials WHERE id = $1",
+                &[&id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(row.map(|r| CredentialSecretRow {
+            id: r.get("id"),
+            scope: r.get("scope"),
+            owner_user_id: r.get("owner_user_id"),
+            project_id: r.get("project_id"),
+            name: r.get("name"),
+            kind: r.get("kind"),
+            key_version: r.get("key_version"),
+            encrypted_payload: r.get("encrypted_payload"),
+        }))
+    }
+
     pub async fn get_summary(
         &self,
         id: Uuid,

@@ -1,9 +1,27 @@
 #![deny(warnings)]
 //! 控制面 REST 与 SSE 路由模块化入口。
 
+pub mod account_settings;
+pub mod analytics;
 pub mod approvals;
+pub mod assets_extra;
+pub mod assistant;
+pub mod bots_rooms;
 pub mod catalog;
 pub mod credentials;
+pub mod eval_evolution;
+pub mod governance;
+pub mod issues;
+pub mod knowledge_markets;
+pub mod mcp_gateway;
+pub mod mcp_tools_ext;
 pub mod ops;
+pub mod previews_issues;
 pub mod projects;
+pub mod repositories;
+pub mod run_control;
+pub mod runners;
 pub mod runs;
+pub mod sandboxes;
+pub mod schedules_ext;
+pub mod workspace;

@@ -66,6 +66,79 @@ export interface AgentRoleRow {
   is_builtin: boolean;
 }
 
+export interface RoleRevisionRecord {
+  id: string;
+  role_id: string;
+  revision: number;
+  spec_json: AgentRoleSpec;
+  summary: string;
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface RuleSpec {
+  key: string;
+  name: string;
+  description?: string;
+  content: string;
+  priority: number;
+  shared?: boolean;
+}
+
+export interface RuleRecord {
+  id: string;
+  project_id?: string | null;
+  key: string;
+  name: string;
+  description: string;
+  content: string;
+  priority: number;
+  shared: boolean;
+  is_builtin: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SkillSpec {
+  key: string;
+  name: string;
+  content: string;
+  files?: Record<string, string>;
+}
+
+export interface SkillRecord {
+  id: string;
+  project_id?: string | null;
+  key: string;
+  name: string;
+  content: string;
+  files_json?: Record<string, string>;
+  is_builtin: boolean;
+}
+
+export interface McpServerRecord {
+  id: string;
+  project_id?: string | null;
+  key: string;
+  name: string;
+  transport: string;
+  spec_json: Record<string, unknown>;
+  is_builtin: boolean;
+}
+
+export interface RepositoryRecord {
+  id: string;
+  project_id: string;
+  name: string;
+  repo_url: string;
+  default_branch: string;
+  work_branch_prefix: string;
+  credential_id?: string | null;
+  local_path?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export type EdgeCondition =
   | { type: "always" }
   | { type: "on_success" }
@@ -85,6 +158,12 @@ export interface VerificationGate {
   name: string;
   commands: string[];
   required: boolean;
+}
+
+export interface AgentSelfLoopPolicy {
+  enabled: boolean;
+  max_iterations: number;
+  on_exhausted: string;
 }
 
 export interface NodeExecutionPolicy {
@@ -113,6 +192,7 @@ export interface NodeSpec {
   effort?: string | null;
   node_prompt?: string | null;
   verification?: VerificationGate[];
+  self_loop?: AgentSelfLoopPolicy | null;
   prompt?: string;
   assignee_roles?: string[];
   reject_to?: string | null;
@@ -127,14 +207,59 @@ export interface NodeSpec {
   ui?: { x: number; y: number } | null;
 }
 
+export interface SandboxSpec {
+  mode?: "ephemeral" | "persistent";
+  driver: string;
+  sandbox_ref?: string | null;
+  image?: string | null;
+  allowed_domains?: string[];
+  isolated_workspace?: boolean;
+  init_commands?: string[];
+  cpu_limit?: string | null;
+  memory_mb?: number | null;
+}
+
+export interface SandboxRecord {
+  id: string;
+  project_id?: string | null;
+  key: string;
+  name: string;
+  mode: "persistent" | "ephemeral";
+  driver: string;
+  status: string;
+  image?: string | null;
+  workspace_path?: string | null;
+  container_name?: string | null;
+  container_id?: string | null;
+  source_sandbox_id?: string | null;
+  bound_run_id?: string | null;
+  active_run_id?: string | null;
+  worker_id?: string | null;
+  spec_json: SandboxSpec;
+  last_error?: string | null;
+  last_used_at?: string | null;
+  destroyed_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkflowMetadata {
+  metric_category?: string | null;
+  sop_lane?: string | null;
+  tags?: string[];
+  repository_ref?: string | null;
+  default_base_branch?: string | null;
+}
+
 export interface WorkflowIr {
   schema_version: string;
   key: string;
   name: string;
   description: string;
   extends?: string | null;
+  metadata?: WorkflowMetadata;
   defaults: Record<string, unknown>;
-  sandbox?: { driver: string; isolated_workspace?: boolean };
+  sandbox?: SandboxSpec;
   nodes: NodeSpec[];
   edges: EdgeSpec[];
   finally_nodes: NodeSpec[];
@@ -154,6 +279,16 @@ export interface WorkflowRecord {
   source_toml: string;
   resolved_ir: WorkflowIr;
   updated_at: string;
+}
+
+export interface WorkflowRevisionRecord {
+  id: string;
+  workflow_id: string;
+  revision: number;
+  source_toml: string;
+  summary: string;
+  created_by?: string | null;
+  created_at: string;
 }
 
 export interface PreflightReport {
@@ -184,6 +319,11 @@ export interface RunRecord {
   inputs: Record<string, unknown>;
   variables: Record<string, unknown>;
   usage_totals: TokenUsage;
+  repository_id?: string | null;
+  base_branch?: string | null;
+  work_branch?: string | null;
+  git_commit_sha?: string | null;
+  issue_id?: string | null;
   error?: string | null;
   created_at: string;
   started_at?: string | null;
@@ -237,4 +377,168 @@ export interface RunEventRecord {
   event_type: string;
   payload: unknown;
   created_at: string;
+}
+
+export interface IssueRecord {
+  id: string;
+  project_id: string;
+  seq_num: number;
+  title: string;
+  description: string;
+  status: string;
+  priority: string;
+  workflow_id?: string | null;
+  repository_id?: string | null;
+  base_branch?: string | null;
+  latest_run_id?: string | null;
+  delivery_url?: string | null;
+  assignee_id?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IssueCommentRecord {
+  id: string;
+  issue_id: string;
+  author_user_id?: string | null;
+  body: string;
+  created_at: string;
+}
+
+export interface WorkspaceTreeEntry {
+  path: string;
+  name: string;
+  kind: "file" | "dir";
+  size_bytes: number;
+}
+
+export interface WorkspaceFileContent {
+  path: string;
+  sha256: string;
+  size_bytes: number;
+  is_text: boolean;
+  content: string;
+}
+
+export interface WorkspaceSearchHit {
+  path: string;
+  line: number;
+  snippet: string;
+}
+
+export interface WorkspaceGitChange {
+  index_status: string;
+  worktree_status: string;
+  path: string;
+}
+
+export interface WorkspaceDiffSummary {
+  is_git_repo: boolean;
+  branch?: string | null;
+  head_sha?: string | null;
+  base_branch?: string | null;
+  ahead_count: number;
+  changes: WorkspaceGitChange[];
+  unified_diff: string;
+}
+
+export interface WorkspaceGitLogCommit {
+  sha: string;
+  author: string;
+  date: string;
+  subject: string;
+}
+
+export interface WorkspaceExecResult {
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  duration_ms: number;
+}
+
+export interface BusinessDeliveryMetrics {
+  p50_execution_ms: number;
+  p95_execution_ms: number;
+  merged_mrs: number;
+  open_mrs: number;
+  closed_issues: number;
+  tokens_per_issue: number;
+}
+
+export interface BusinessDomainReportItem {
+  domain_id?: string | null;
+  domain_name: string;
+  project_count: number;
+  total_runs: number;
+  succeeded_runs: number;
+  failed_runs: number;
+  merged_mrs: number;
+  total_tokens: number;
+  total_cost_usd: number;
+  p50_cycle_ms: number;
+  p95_cycle_ms: number;
+}
+
+export interface AnalyticsTrendPoint {
+  day: string;
+  total: number;
+  succeeded: number;
+  failed: number;
+  tokens: number;
+  cost_usd: number;
+}
+
+export interface AnalyticsOverview {
+  total_runs: number;
+  active_runs: number;
+  waiting_approvals: number;
+  succeeded_runs: number;
+  failed_runs: number;
+  cancelled_runs: number;
+  success_rate: number;
+  avg_duration_ms: number;
+  total_reworks: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_cache_read_tokens: number;
+  total_cost_usd: number;
+  delivery?: BusinessDeliveryMetrics;
+  by_domain?: BusinessDomainReportItem[];
+  trend?: AnalyticsTrendPoint[];
+}
+
+export interface WorkflowMetricRow {
+  workflow_id: string;
+  workflow_key: string;
+  workflow_name: string;
+  total_runs: number;
+  succeeded_runs: number;
+  failed_runs: number;
+  cancelled_runs: number;
+  active_runs: number;
+  success_rate: number;
+  avg_duration_ms: number;
+  total_reworks: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_cost_usd: number;
+}
+
+export interface ScheduleRecord {
+  id: string;
+  project_id: string;
+  workflow_id: string;
+  name: string;
+  cron_expr: string;
+  enabled: boolean;
+  next_run_at?: string | null;
+  last_run_at?: string | null;
+}
+
+export interface WebhookRecord {
+  id: string;
+  project_id: string;
+  workflow_id: string;
+  name: string;
+  enabled: boolean;
 }

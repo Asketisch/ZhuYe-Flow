@@ -4,6 +4,7 @@
 //! 为每次节点调用分配独立沙箱 `HOME` 并物化 `flow-gate-mcp` 本地桥接配置，
 //! 将子进程 `stream-json` 输出归一化为标准 [`FlowEvent`] 流并回收 `GateResult`。
 
+pub mod provider_extra;
 pub mod providers;
 pub mod sandbox;
 
@@ -76,34 +77,103 @@ impl AgentHarness for ExternalCliHarness {
         let gate_file = inv.scratch_dir.join("gate_result.json");
         let vars_file = inv.scratch_dir.join("workflow_vars.json");
         let route_file = inv.scratch_dir.join("route.txt");
-        tokio::fs::create_dir_all(&isolated_home).await?;
+        tokio::fs::create_dir_all(isolated_home.join(".config")).await?;
+        tokio::fs::create_dir_all(isolated_home.join(".local/share")).await?;
+        tokio::fs::create_dir_all(isolated_home.join(".tmp")).await?;
         tokio::fs::create_dir_all(&inv.workspace_dir).await?;
 
         let vars_bytes = serde_json::to_vec_pretty(&inv.workflow_vars).unwrap_or_default();
         tokio::fs::write(&vars_file, vars_bytes).await?;
 
+        let compiled_prompt = providers::materialize_cli_assets(
+            &isolated_home,
+            &inv.skills,
+            &inv.rules,
+            inv.role.as_ref().map(|r| r.prompt.as_str()),
+            &inv.prompt,
+        )?;
+
         let effective_ro = inv.readonly || inv.role.as_ref().is_some_and(|r| r.readonly);
-        let gate_mcp_bin = sandbox::resolve_gate_mcp_bin();
+        let in_docker = inv
+            .docker_container
+            .as_deref()
+            .filter(|s| !s.trim().is_empty());
+
+        let (runtime_home_str, runtime_gate_str, runtime_vars_str, runtime_route_str, gate_bin) =
+            if in_docker.is_some()
+                && let Ok(rel_scratch) = inv.scratch_dir.strip_prefix(&inv.workspace_dir)
+            {
+                let base = format!(
+                    "/workspace/{}",
+                    rel_scratch.to_string_lossy().replace('\\', "/")
+                );
+                let clean_base = base.trim_end_matches('/');
+                (
+                    format!("{clean_base}/isolated_home"),
+                    format!("{clean_base}/gate_result.json"),
+                    format!("{clean_base}/workflow_vars.json"),
+                    format!("{clean_base}/route.txt"),
+                    std::path::PathBuf::from("flow-gate-mcp"),
+                )
+            } else {
+                (
+                    isolated_home.to_string_lossy().into_owned(),
+                    gate_file.to_string_lossy().into_owned(),
+                    vars_file.to_string_lossy().into_owned(),
+                    route_file.to_string_lossy().into_owned(),
+                    sandbox::resolve_gate_mcp_bin(),
+                )
+            };
+
         let args = providers::prepare_provider_invocation(
             self.provider,
             &isolated_home,
-            &gate_mcp_bin,
-            &gate_file,
-            &vars_file,
-            &inv.prompt,
+            &runtime_home_str,
+            &gate_bin,
+            &runtime_gate_str,
+            &runtime_vars_str,
+            &inv.mcp_servers,
+            &inv.env,
+            &compiled_prompt,
             inv.model.as_deref(),
             effective_ro,
         )?;
-        let scrubbed_env =
-            sandbox::build_scrubbed_env(&isolated_home, &inv.env, &gate_file, &route_file)?;
 
         let bin = self.provider.default_binary();
-        let mut cmd = Command::new(&bin);
-        cmd.args(&args)
-            .current_dir(&inv.workspace_dir)
-            .env_clear()
-            .envs(&scrubbed_env)
-            .stdin(Stdio::null())
+        let mut cmd = if let Some(cname) = in_docker {
+            let mut c = Command::new("docker");
+            c.arg("exec")
+                .arg("-i")
+                .arg("-w")
+                .arg("/workspace")
+                .arg("-e")
+                .arg(format!("HOME={runtime_home_str}"))
+                .arg("-e")
+                .arg(format!("XDG_CONFIG_HOME={runtime_home_str}/.config"))
+                .arg("-e")
+                .arg(format!("XDG_DATA_HOME={runtime_home_str}/.local/share"))
+                .arg("-e")
+                .arg(format!("TMPDIR={runtime_home_str}/.tmp"))
+                .arg("-e")
+                .arg(format!("ZHUYE_FLOW_GATE_FILE={runtime_gate_str}"))
+                .arg("-e")
+                .arg(format!("ZHUYE_FLOW_ROUTE_FILE={runtime_route_str}"));
+            for (k, v) in &inv.env {
+                c.arg("-e").arg(format!("{k}={v}"));
+            }
+            c.arg(cname).arg(&bin).args(&args);
+            c
+        } else {
+            let scrubbed_env =
+                sandbox::build_scrubbed_env(&isolated_home, &inv.env, &gate_file, &route_file)?;
+            let mut c = Command::new(&bin);
+            c.args(&args)
+                .current_dir(&inv.workspace_dir)
+                .env_clear()
+                .envs(&scrubbed_env);
+            c
+        };
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);

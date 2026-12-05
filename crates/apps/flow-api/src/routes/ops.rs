@@ -143,6 +143,22 @@ pub async fn trigger_webhook(
     ))
 }
 
+pub async fn delete_webhook(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((project_id, webhook_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_project_permission(
+        &state,
+        &auth,
+        project_id,
+        RbacAction::EditWorkflowAndCatalog,
+    )
+    .await?;
+    state.storage.ops().delete_webhook(webhook_id).await?;
+    Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
 pub async fn list_schedules(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -190,6 +206,90 @@ pub async fn create_schedule(
     Ok(Json(serde_json::json!(row)))
 }
 
+#[derive(Deserialize)]
+pub struct ToggleScheduleReq {
+    pub enabled: bool,
+}
+
+pub async fn toggle_schedule(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((project_id, schedule_id)): Path<(Uuid, Uuid)>,
+    Json(req): Json<ToggleScheduleReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_project_permission(
+        &state,
+        &auth,
+        project_id,
+        RbacAction::EditWorkflowAndCatalog,
+    )
+    .await?;
+    let row = state
+        .storage
+        .ops()
+        .toggle_schedule(schedule_id, req.enabled)
+        .await?;
+    Ok(Json(serde_json::json!(row)))
+}
+
+pub async fn delete_schedule(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((project_id, schedule_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_project_permission(
+        &state,
+        &auth,
+        project_id,
+        RbacAction::EditWorkflowAndCatalog,
+    )
+    .await?;
+    state.storage.ops().delete_schedule(schedule_id).await?;
+    Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+pub async fn trigger_schedule_now(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((project_id, schedule_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_project_permission(&state, &auth, project_id, RbacAction::TriggerAndOperateRun).await?;
+    let sched = state
+        .storage
+        .ops()
+        .get_schedule(schedule_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("定时任务不存在".to_string()))?;
+    let wf = state
+        .storage
+        .workflows()
+        .get_by_id(sched.workflow_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("关联工作流不存在".to_string()))?;
+    let snapshot = build_frozen_snapshot(&state, &wf).await?;
+    let snap_json = serde_json::to_value(&snapshot)
+        .map_err(|e| ApiError::Internal(format!("快照序列化失败: {e}")))?;
+    let rev = wf.published_revision.unwrap_or(wf.current_revision);
+    let run = state
+        .storage
+        .runs()
+        .create_run(
+            Some(project_id),
+            wf.id,
+            rev,
+            None,
+            Some(auth.user_id),
+            snap_json,
+            sched.default_inputs,
+            serde_json::json!({}),
+        )
+        .await?;
+    let _ = state.storage.event_bus().notify_run_queued().await;
+    Ok(Json(
+        serde_json::json!({ "run_id": run.id, "status": run.status }),
+    ))
+}
+
 pub async fn list_audit_logs(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -224,6 +324,8 @@ pub async fn openapi_spec() -> Json<serde_json::Value> {
             "/api/v1/workflows": {},
             "/api/v1/workflows/{id}/runs": {},
             "/api/v1/runs/{id}/events": {},
+            "/api/v1/sandboxes": {},
+            "/api/v1/sandboxes/{id}": {},
             "/api/v1/approvals": {},
             "/api/v1/approvals/{id}/decide": {}
         }

@@ -12,6 +12,7 @@ flow-domain    = { workspace = true }
 flow-storage   = { workspace = true }
 flow-harness   = { workspace = true }
 flow-nodes     = { workspace = true }
+zhuye-sandbox  = { workspace = true }
 chrono         = { workspace = true }
 serde          = { workspace = true }
 serde_json     = { workspace = true }
@@ -20,9 +21,10 @@ tokio          = { workspace = true }
 tokio-util     = { workspace = true }
 tracing        = { workspace = true }
 uuid           = { workspace = true }
+sha2           = { workspace = true }
+tempfile       = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 
 [lints]
 workspace = true

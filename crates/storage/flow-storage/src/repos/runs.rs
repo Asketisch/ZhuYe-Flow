@@ -18,6 +18,12 @@ pub struct RunRow {
     pub workflow_revision: i32,
     pub parent_run_id: Option<Uuid>,
     pub triggered_by: Option<Uuid>,
+    pub sandbox_id: Option<Uuid>,
+    pub repository_id: Option<Uuid>,
+    pub base_branch: Option<String>,
+    pub work_branch: Option<String>,
+    pub git_commit_sha: Option<String>,
+    pub issue_id: Option<Uuid>,
     pub status: String,
     pub workflow_snapshot: serde_json::Value,
     pub inputs: serde_json::Value,
@@ -36,7 +42,7 @@ pub struct RunRow {
 }
 
 impl RunRow {
-    fn from_row(r: &Row) -> Self {
+    pub(crate) fn from_row(r: &Row) -> Self {
         Self {
             id: r.get("id"),
             project_id: r.get("project_id"),
@@ -44,6 +50,12 @@ impl RunRow {
             workflow_revision: r.get("workflow_revision"),
             parent_run_id: r.get("parent_run_id"),
             triggered_by: r.get("triggered_by"),
+            sandbox_id: r.get("sandbox_id"),
+            repository_id: r.get("repository_id"),
+            base_branch: r.get("base_branch"),
+            work_branch: r.get("work_branch"),
+            git_commit_sha: r.get("git_commit_sha"),
+            issue_id: r.get("issue_id"),
             status: r.get("status"),
             workflow_snapshot: r.get("workflow_snapshot"),
             inputs: r.get("inputs"),
@@ -63,7 +75,7 @@ impl RunRow {
     }
 }
 
-const RUN_COLS: &str = "id, project_id, workflow_id, workflow_revision, parent_run_id, triggered_by, status, workflow_snapshot, inputs, variables, owner_worker_id, lease_until, execution_generation, pause_requested, cancel_requested, usage_totals, error, started_at, finished_at, created_at, updated_at";
+const RUN_COLS: &str = "id, project_id, workflow_id, workflow_revision, parent_run_id, triggered_by, sandbox_id, repository_id, base_branch, work_branch, git_commit_sha, issue_id, status, workflow_snapshot, inputs, variables, owner_worker_id, lease_until, execution_generation, pause_requested, cancel_requested, usage_totals, error, started_at, finished_at, created_at, updated_at";
 
 /// Run 调度与节点执行状态仓储。
 #[derive(Clone)]
@@ -431,6 +443,23 @@ impl RunsRepo {
                 WHERE id = $1 AND status IN ('waiting_approval', 'paused', 'failed')
                 "#,
                 &[&run_id, &variables],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(())
+    }
+
+    /// 绑定当前 Run 实际运行的沙盒实例。
+    pub async fn set_sandbox_id(&self, run_id: Uuid, sandbox_id: Uuid) -> Result<(), StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        client
+            .execute(
+                "UPDATE runs SET sandbox_id = $2, updated_at = NOW() WHERE id = $1",
+                &[&run_id, &sandbox_id],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;

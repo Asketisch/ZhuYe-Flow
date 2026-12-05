@@ -5,22 +5,37 @@
 
 #![deny(warnings)]
 
+pub mod executors;
+pub mod git_repo;
 pub mod graph;
 pub mod inheritance;
+pub mod notify;
 pub mod preflight;
 pub mod rbac;
+pub mod run_eval;
 pub mod sanitize;
 pub mod template;
 pub mod toml_codec;
 pub mod vault;
 
+pub use executors::{builtin_executor_catalog, is_supported_executor};
+pub use git_repo::{
+    derive_repo_name, generate_work_branch, normalize_work_branch_prefix, validate_branch_name,
+    validate_repo_url, validate_workspace_rel_path,
+};
 pub use graph::{
     GraphValidationError, compute_rework_reset_set, evaluate_join_readiness,
     resolve_effective_edges, select_outgoing_edges, validate_workflow_ir, worst_case_step_budget,
 };
 pub use inheritance::{InheritanceError, merge_workflow_inheritance, resolve_inheritance_chain};
-pub use preflight::run_preflight;
+pub use notify::{
+    NotifyTemplateVars, build_channel_payload, hmac_sha256_hex, render_notification_text,
+};
+pub use preflight::{
+    ExtendedPreflightInput, run_preflight, run_preflight_extended, run_preflight_with_sandboxes,
+};
 pub use rbac::{PlatformRole, ProjectRole, RbacAction, check_project_permission};
+pub use run_eval::{ComputedRunEval, RunEvalInput, compute_run_evaluation};
 pub use sanitize::{redact_json_value, redact_secrets};
 pub use template::{
     RenderedNodeScope, TemplateError, eval_skip_condition_strict, render_str_strict,

@@ -257,6 +257,8 @@ mod tests {
             readonly: false,
             skills: vec![],
             mcp_servers: vec![],
+            rules: vec![],
+            docker_container: None,
             workflow_vars: BTreeMap::new(),
             env: BTreeMap::new(),
             gate_sink: sink.clone(),

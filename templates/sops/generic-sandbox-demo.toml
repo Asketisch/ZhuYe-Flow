@@ -9,6 +9,10 @@ metric_category = "demo"
 sop_lane = "ops"
 tags = ["builtin", "demo"]
 
+[sandbox]
+mode = "ephemeral"
+driver = "auto"
+
 [[nodes]]
 id = "prepare_report"
 title = "生成验收报告"

@@ -1,0 +1,172 @@
+#![deny(warnings)]
+//! 节点级沙箱上下文与命令构造辅助（支持 OS Seatbelt/Landlock、Docker 容器与直通模式）。
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use flow_protocol::{SandboxDriver, SandboxMode, SandboxSpec};
+use tokio::process::Command;
+use uuid::Uuid;
+use zhuye_sandbox::{OsSandbox, OsSandboxStatus};
+
+use crate::NodeError;
+
+/// 已解析并就绪的节点沙箱运行时视图。
+#[derive(Debug, Clone)]
+pub struct ActiveSandbox {
+    /// 持久化沙盒记录 ID（单测直跑时可为 `None`）。
+    pub sandbox_id: Option<Uuid>,
+    /// 沙盒逻辑键名。
+    pub key: String,
+    /// 生命周期模式（`ephemeral` 即用即销毁 / `persistent` 常驻）。
+    pub mode: SandboxMode,
+    /// 实际生效的隔离驱动。
+    pub driver: SandboxDriver,
+    /// 宿主/Worker 侧工作区绝对路径。
+    pub workspace_dir: PathBuf,
+    /// Docker 容器名称（仅 `driver == Docker` 时存在）。
+    pub container_name: Option<String>,
+    /// Docker 镜像名（仅 `driver == Docker` 时存在）。
+    pub image: Option<String>,
+    /// 允许访问的网络域名列表。
+    pub allowed_domains: Vec<String>,
+}
+
+impl ActiveSandbox {
+    /// 从工作流 [`SandboxSpec`] 与工作区路径构造默认沙箱上下文（供离线节点测试与直连调用）。
+    pub fn from_spec(spec: &SandboxSpec, workspace_dir: &Path) -> Self {
+        let parsed = spec.resolved_driver().unwrap_or(SandboxDriver::OsSandbox);
+        let effective = match parsed {
+            SandboxDriver::Auto => SandboxDriver::OsSandbox,
+            other => other,
+        };
+        Self {
+            sandbox_id: None,
+            key: spec
+                .sandbox_ref
+                .clone()
+                .unwrap_or_else(|| "inline".to_string()),
+            mode: spec.mode,
+            driver: effective,
+            workspace_dir: workspace_dir.to_path_buf(),
+            container_name: None,
+            image: spec.image.clone(),
+            allowed_domains: spec.allowed_domains.clone(),
+        }
+    }
+
+    /// 判定当前沙箱是否应使用 Docker 容器执行。
+    pub fn uses_docker(&self) -> bool {
+        self.driver == SandboxDriver::Docker && self.container_name.is_some()
+    }
+}
+
+/// 为指定沙箱构建待执行的子进程 [`Command`]，并在需要时返回待清理的 Seatbelt 策略文件路径。
+pub fn build_shell_command(
+    command: &str,
+    workspace_dir: &Path,
+    scratch_dir: &Path,
+    sandbox: &ActiveSandbox,
+    extra_env: &BTreeMap<String, String>,
+    route_file_env: &str,
+) -> Result<(Command, Option<PathBuf>), NodeError> {
+    if sandbox.uses_docker() {
+        let cname = sandbox.container_name.as_deref().unwrap_or_default();
+        let mut cmd = build_docker_exec_command(
+            cname,
+            extra_env,
+            &[("ZHUYE_FLOW_ROUTE_FILE", route_file_env)],
+            "sh",
+            &["-c", command],
+        );
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        return Ok((cmd, None));
+    }
+
+    if sandbox.driver == SandboxDriver::Passthrough {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", command])
+            .current_dir(workspace_dir)
+            .env("ZHUYE_FLOW_ROUTE_FILE", route_file_env)
+            .envs(extra_env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        return Ok((cmd, None));
+    }
+
+    let allow_network = !sandbox.allowed_domains.is_empty();
+    let os_sandbox = OsSandbox::resolve(
+        Some(true),
+        vec![workspace_dir.to_path_buf(), scratch_dir.to_path_buf()],
+        allow_network,
+    );
+    os_sandbox
+        .enforce_or_fail()
+        .map_err(|e| NodeError::Execution(format!("OS 沙箱初始化失败: {e}")))?;
+
+    let mut seatbelt_profile_path = None;
+    let mut cmd = match os_sandbox.status() {
+        OsSandboxStatus::Seatbelt => {
+            let (bin, args) = os_sandbox
+                .seatbelt_argv(workspace_dir, command)
+                .map_err(|e| NodeError::Execution(format!("生成 Seatbelt 策略失败: {e}")))?;
+            if args.len() >= 2 && args[0] == "-f" {
+                seatbelt_profile_path = Some(PathBuf::from(&args[1]));
+            }
+            let mut c = Command::new(bin);
+            c.args(args);
+            c
+        }
+        #[cfg(target_os = "linux")]
+        OsSandboxStatus::Landlock => {
+            let mut c = Command::new("sh");
+            c.args(["-c", command]);
+            let hook = os_sandbox.landlock_pre_exec(workspace_dir.to_path_buf());
+            unsafe {
+                c.pre_exec(hook);
+            }
+            c
+        }
+        _ => {
+            let mut c = Command::new("sh");
+            c.args(["-c", command]);
+            c
+        }
+    };
+
+    cmd.current_dir(workspace_dir)
+        .env("ZHUYE_FLOW_ROUTE_FILE", route_file_env)
+        .envs(extra_env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    Ok((cmd, seatbelt_profile_path))
+}
+
+/// 构造 `docker exec` 命令，隔离注入环境变量并在容器 `/workspace` 下执行命令。
+pub fn build_docker_exec_command(
+    container_name: &str,
+    extra_env: &BTreeMap<String, String>,
+    system_env: &[(&str, &str)],
+    prog: &str,
+    args: &[&str],
+) -> Command {
+    let mut cmd = Command::new("docker");
+    cmd.args(["exec", "-i", "-w", "/workspace"]);
+    for (k, v) in system_env {
+        cmd.arg("-e").arg(format!("{k}={v}"));
+    }
+    for (k, v) in extra_env {
+        cmd.arg("-e").arg(format!("{k}={v}"));
+    }
+    cmd.arg(container_name).arg(prog).args(args);
+    cmd
+}

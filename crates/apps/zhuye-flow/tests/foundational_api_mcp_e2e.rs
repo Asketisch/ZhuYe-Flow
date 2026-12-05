@@ -1,0 +1,378 @@
+#![deny(warnings)]
+//! 控制面 API + Worker + PostgreSQL + MCP Gateway 全功能端到端测试（完全离线）。
+
+use std::time::Duration;
+
+use flow_api::{ApiConfig, AppState, build_router};
+use flow_domain::CredentialVault;
+use flow_storage::{PgStorage, StorageConfig};
+use flow_worker::{WorkerConfig, run_worker_with_shutdown};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+fn pg_url() -> String {
+    std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://zhuye_flow:zhuye_flow_dev@localhost:5432/zhuye_flow".to_string()
+    })
+}
+
+async fn poll_run(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    run_id: &str,
+    expected: &[&str],
+) -> Value {
+    for _ in 0..80 {
+        let resp = client
+            .get(format!("{base}/api/v1/runs/{run_id}"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let detail: Value = resp.json().await.unwrap();
+        let st = detail["run"]["status"].as_str().unwrap_or("");
+        if expected.contains(&st) {
+            return detail;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("等待 Run {run_id} 进入 {expected:?} 超时");
+}
+
+#[tokio::test]
+async fn foundational_api_rules_repos_issues_run_control_workspace_and_mcp_e2e() {
+    let artifacts_dir = tempfile::tempdir().unwrap();
+    let workspace_dir = tempfile::tempdir().unwrap();
+    let db_url = pg_url();
+    let master_key = "zhuye-flow-e2e-test-master-key-32b";
+
+    let storage = PgStorage::connect(&StorageConfig {
+        database_url: db_url.clone(),
+        artifact_root_dir: artifacts_dir.path().to_path_buf(),
+    })
+    .await
+    .expect("需要可用的 PostgreSQL 17");
+    storage.migrate().await.unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let app = build_router(AppState {
+        storage: storage.clone(),
+        vault: CredentialVault::from_passphrase_or_hex(master_key, 1).unwrap(),
+        config: ApiConfig {
+            listen_addr: addr,
+            database_url: db_url.clone(),
+            artifact_root_dir: artifacts_dir.path().to_path_buf(),
+            static_dir: None,
+            jwt_secret: "e2e-jwt-secret".to_string(),
+            master_key: master_key.to_string(),
+        },
+    });
+    let api_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let shutdown = CancellationToken::new();
+    let worker_tok = shutdown.clone();
+    let worker_handle = tokio::spawn(async move {
+        let _ = run_worker_with_shutdown(
+            WorkerConfig {
+                worker_id: format!("e2e-fc-{}", Uuid::new_v4().simple()),
+                database_url: db_url,
+                artifact_root_dir: artifacts_dir.path().to_path_buf(),
+                workspace_base: workspace_dir.path().to_path_buf(),
+                master_key: master_key.to_string(),
+                max_concurrent_runs: 2,
+                lease_secs: 20,
+            },
+            worker_tok,
+        )
+        .await;
+    });
+
+    let client = reqwest::Client::new();
+    let suffix = Uuid::new_v4().simple().to_string();
+
+    // 1. 注册并创建项目
+    let reg: Value = client
+        .post(format!("{base}/api/v1/auth/register"))
+        .json(&json!({
+            "email": format!("e2e_{suffix}@zhuye.dev"),
+            "display_name": "E2E",
+            "password": "password123"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tok = reg["access_token"].as_str().unwrap().to_string();
+    let proj: Value = client
+        .post(format!("{base}/api/v1/projects"))
+        .bearer_auth(&tok)
+        .json(&json!({
+            "slug": format!("proj_{suffix}"),
+            "name": "Foundational E2E"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let pid = proj["id"].as_str().unwrap();
+
+    // 2. Rules + MCP 批量 JSON 导入 + 仓库注册
+    let rule_resp = client
+        .post(format!("{base}/api/v1/rules"))
+        .bearer_auth(&tok)
+        .json(&json!({
+            "project_id": pid,
+            "spec": { "key": format!("rule_{suffix}"), "name": "R", "content": "always test", "priority": 120 }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rule_resp.status(), 200);
+
+    let mcp_imp = client
+        .post(format!("{base}/api/v1/mcp-servers/import"))
+        .bearer_auth(&tok)
+        .json(&json!({
+            "project_id": pid,
+            "mcpServers": {
+                format!("echo_{suffix}"): { "command": "cat", "args": [] }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mcp_imp.status(), 200);
+
+    let repo_resp = client
+        .post(format!("{base}/api/v1/projects/{pid}/repositories"))
+        .bearer_auth(&tok)
+        .json(&json!({
+            "repo_url": "https://github.com/zhuye-family/demo.git",
+            "default_branch": "main",
+            "work_branch_prefix": "flow/"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(repo_resp.status(), 200);
+
+    // 3. 创建并发布工作流（含 shell 写入文件 + 失败节点 + 人工审批 + 产物输出）
+    let wf_toml = format!(
+        r#"
+schema_version = "v1"
+key = "wf_e2e_{suffix}"
+name = "E2E 基础能力流"
+
+[[nodes]]
+id = "prep"
+title = "生成文件"
+kind = "task"
+executor = "shell"
+[nodes.config]
+command = "printf '# Hello Artifact' > hello.md"
+[[nodes.artifact_outputs]]
+name = "hello_doc"
+path = "hello.md"
+media_type = "text/markdown"
+required = true
+
+[[nodes]]
+id = "fail_step"
+title = "可放行检查"
+kind = "task"
+executor = "shell"
+[nodes.config]
+command = "exit 1"
+
+[[nodes]]
+id = "human_gate"
+title = "最终批准"
+kind = "approval"
+prompt = "是否通过"
+"#
+    );
+    let wf: Value = client
+        .post(format!("{base}/api/v1/workflows"))
+        .bearer_auth(&tok)
+        .json(&json!({ "project_id": pid, "source_toml": wf_toml }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let wf_id = wf["id"].as_str().unwrap();
+
+    let pub_r = client
+        .post(format!("{base}/api/v1/workflows/{wf_id}/publish"))
+        .bearer_auth(&tok)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pub_r.status(), 200);
+
+    let preflight: Value = client
+        .post(format!("{base}/api/v1/workflows/{wf_id}/preflight"))
+        .bearer_auth(&tok)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(preflight["ready"], json!(true));
+
+    // 4. 创建需求并一键派发 Run
+    let issue: Value = client
+        .post(format!("{base}/api/v1/projects/{pid}/issues"))
+        .bearer_auth(&tok)
+        .json(&json!({ "title": "实现基础功能", "workflow_id": wf_id }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let issue_id = issue["id"].as_str().unwrap();
+
+    let disp: Value = client
+        .post(format!("{base}/api/v1/issues/{issue_id}/dispatch"))
+        .bearer_auth(&tok)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let run_id = disp["run"]["id"].as_str().unwrap().to_string();
+
+    // 5. 等待 fail_step 失败 -> 手动放行 pass -> 等待审批 -> 直接 approve_run -> succeeded
+    poll_run(&client, &base, &tok, &run_id, &["failed"]).await;
+    let pass_r = client
+        .post(format!("{base}/api/v1/runs/{run_id}/pass"))
+        .bearer_auth(&tok)
+        .json(&json!({ "node_id": "fail_step", "reason": "ok" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pass_r.status(), 200);
+
+    let waiting = poll_run(&client, &base, &tok, &run_id, &["waiting_approval"]).await;
+    let art_id = waiting["artifacts"][0]["id"].as_str().unwrap();
+
+    // 工作区文件树 + 读取 + 沙箱命令 + 产物内联预览 + logs.txt
+    let tree: Value = client
+        .get(format!("{base}/api/v1/runs/{run_id}/workspace/tree"))
+        .bearer_auth(&tok)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        tree["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["path"] == "hello.md")
+    );
+
+    let prev = client
+        .get(format!("{base}/api/v1/artifacts/{art_id}/preview"))
+        .bearer_auth(&tok)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(prev.status(), 200);
+    assert!(prev.text().await.unwrap().contains("Hello Artifact"));
+
+    let appr = client
+        .post(format!("{base}/api/v1/runs/{run_id}/approve"))
+        .bearer_auth(&tok)
+        .json(&json!({ "feedback": "ship it" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(appr.status(), 200);
+
+    poll_run(&client, &base, &tok, &run_id, &["succeeded"]).await;
+    let logs = client
+        .get(format!("{base}/api/v1/runs/{run_id}/logs.txt"))
+        .bearer_auth(&tok)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(logs.contains("prep"));
+
+    // 验证 Issue 状态已随 Run 终态自动同步为 in_review
+    let issue_after: Value = client
+        .get(format!("{base}/api/v1/issues/{issue_id}"))
+        .bearer_auth(&tok)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(issue_after["issue"]["status"], json!("in_review"));
+
+    // 6. 测试控制面 /mcp Gateway 与 Analytics
+    let mcp_init: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&tok)
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        mcp_init["result"]["serverInfo"]["name"],
+        json!("zhuye-flow-platform")
+    );
+
+    let mcp_tools: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&tok)
+        .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(mcp_tools["result"]["tools"].as_array().unwrap().len() >= 10);
+
+    let analytics: Value = client
+        .get(format!("{base}/api/v1/analytics?project_id={pid}"))
+        .bearer_auth(&tok)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(analytics["total_runs"].as_i64().unwrap_or(0) >= 1);
+
+    shutdown.cancel();
+    let _ = worker_handle.await;
+    api_handle.abort();
+}

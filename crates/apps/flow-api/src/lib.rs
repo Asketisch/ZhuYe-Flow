@@ -3,6 +3,7 @@
 
 pub mod auth;
 pub mod error;
+pub mod router_ext;
 pub mod routes;
 
 use std::net::SocketAddr;
@@ -83,13 +84,40 @@ pub fn build_router(state: AppState) -> Router {
             "/roles",
             get(routes::catalog::list_roles).post(routes::catalog::upsert_role),
         )
+        .route("/roles/{id}", delete(routes::assets_extra::delete_role))
+        .route(
+            "/roles/{id}/revisions",
+            get(routes::assets_extra::list_role_revisions),
+        )
+        .route(
+            "/roles/{id}/revisions/{rev}/restore",
+            post(routes::assets_extra::restore_role_revision),
+        )
+        .route(
+            "/rules",
+            get(routes::assets_extra::list_rules).post(routes::assets_extra::upsert_rule),
+        )
+        .route("/rules/{id}", delete(routes::assets_extra::delete_rule))
         .route(
             "/skills",
             get(routes::catalog::list_skills).post(routes::catalog::upsert_skill),
         )
+        .route("/skills/{id}", delete(routes::assets_extra::delete_skill))
         .route(
             "/mcp-servers",
             get(routes::catalog::list_mcps).post(routes::catalog::upsert_mcp),
+        )
+        .route(
+            "/mcp-servers/import",
+            post(routes::assets_extra::import_mcps),
+        )
+        .route(
+            "/mcp-servers/{id}",
+            delete(routes::assets_extra::delete_mcp),
+        )
+        .route(
+            "/mcp-servers/{id}/probe",
+            post(routes::assets_extra::probe_mcp),
         )
         .route(
             "/workflows",
@@ -99,26 +127,160 @@ pub fn build_router(state: AppState) -> Router {
             "/workflows/validate",
             post(routes::catalog::validate_workflow),
         )
-        .route("/workflows/{id}", get(routes::catalog::get_workflow))
+        .route(
+            "/workflows/preflight",
+            post(routes::assets_extra::preflight_inline),
+        )
+        .route(
+            "/workflows/{id}",
+            get(routes::catalog::get_workflow).delete(routes::assets_extra::delete_workflow),
+        )
+        .route(
+            "/workflows/{id}/publish",
+            post(routes::assets_extra::publish_workflow),
+        )
+        .route(
+            "/workflows/{id}/revisions/{rev}/restore",
+            post(routes::assets_extra::restore_workflow_revision),
+        )
+        .route(
+            "/workflows/{id}/preflight",
+            post(routes::assets_extra::preflight_workflow_by_id),
+        )
         .route(
             "/workflows/{id}/clone",
             post(routes::catalog::clone_workflow),
         )
         .route("/workflows/{id}/runs", post(routes::runs::trigger_run))
+        // Git 代码仓库与需求工作项
+        .route(
+            "/projects/{id}/repositories",
+            get(routes::repositories::list_repositories)
+                .post(routes::repositories::upsert_repository),
+        )
+        .route(
+            "/repositories/{id}",
+            get(routes::repositories::get_repository)
+                .delete(routes::repositories::delete_repository),
+        )
+        .route(
+            "/repositories/{id}/verify",
+            post(routes::repositories::verify_repository),
+        )
+        .route(
+            "/projects/{id}/issues",
+            get(routes::issues::list_issues).post(routes::issues::create_issue),
+        )
+        .route(
+            "/issues/{id}",
+            get(routes::issues::get_issue)
+                .put(routes::issues::update_issue)
+                .delete(routes::issues::delete_issue),
+        )
+        .route("/issues/{id}/comments", post(routes::issues::add_comment))
+        .route(
+            "/issues/{id}/dispatch",
+            post(routes::issues::dispatch_issue),
+        )
         // 运行时追踪与控制
         .route("/runs", get(routes::runs::list_runs))
-        .route("/runs/{id}", get(routes::runs::get_run_detail))
+        .route(
+            "/runs/{id}",
+            get(routes::runs::get_run_detail).delete(routes::run_control::delete_run),
+        )
+        .route("/runs/{id}/wait", get(routes::run_control::wait_run))
         .route("/runs/{id}/pause", post(routes::runs::pause_run))
         .route("/runs/{id}/resume", post(routes::runs::resume_run))
         .route("/runs/{id}/cancel", post(routes::runs::cancel_run))
         .route("/runs/{id}/rerun", post(routes::runs::rerun_run))
         .route(
+            "/runs/{id}/rerun-from",
+            post(routes::run_control::rerun_from_node),
+        )
+        .route("/runs/{id}/pass", post(routes::run_control::pass_run_node))
+        .route(
+            "/runs/{id}/retry",
+            post(routes::run_control::retry_run_node),
+        )
+        .route("/runs/{id}/approve", post(routes::run_control::approve_run))
+        .route("/runs/{id}/reject", post(routes::run_control::reject_run))
+        .route(
             "/runs/{id}/events",
             get(routes::runs::stream_or_list_run_events),
         )
         .route(
+            "/runs/{id}/logs.txt",
+            get(routes::run_control::download_run_logs_txt),
+        )
+        .route(
+            "/runs/{id}/workspace/tree",
+            get(routes::workspace::run_ws_tree),
+        )
+        .route(
+            "/runs/{id}/workspace/file",
+            get(routes::workspace::run_ws_read_file).put(routes::workspace::run_ws_write_file),
+        )
+        .route(
+            "/runs/{id}/workspace/search",
+            get(routes::workspace::run_ws_search),
+        )
+        .route(
+            "/runs/{id}/workspace/diff",
+            get(routes::workspace::run_ws_diff),
+        )
+        .route(
+            "/runs/{id}/workspace/log",
+            get(routes::workspace::run_ws_git_log),
+        )
+        .route(
+            "/runs/{id}/workspace/exec",
+            post(routes::workspace::run_ws_exec),
+        )
+        .route(
             "/artifacts/{id}/download",
-            get(routes::runs::download_artifact),
+            get(routes::run_control::download_artifact),
+        )
+        .route(
+            "/artifacts/{id}/preview",
+            get(routes::run_control::preview_artifact),
+        )
+        // 常驻沙盒与即用即销毁沙盒管理
+        .route(
+            "/sandboxes",
+            get(routes::sandboxes::list_sandboxes)
+                .post(routes::sandboxes::create_persistent_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}",
+            get(routes::sandboxes::get_sandbox).delete(routes::sandboxes::delete_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/start",
+            post(routes::sandboxes::start_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/stop",
+            post(routes::sandboxes::stop_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/reset",
+            post(routes::sandboxes::reset_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/workspace/tree",
+            get(routes::workspace::sbx_ws_tree),
+        )
+        .route(
+            "/sandboxes/{id}/workspace/file",
+            get(routes::workspace::sbx_ws_read_file).put(routes::workspace::sbx_ws_write_file),
+        )
+        .route(
+            "/sandboxes/{id}/workspace/diff",
+            get(routes::workspace::sbx_ws_diff),
+        )
+        .route(
+            "/sandboxes/{id}/workspace/exec",
+            post(routes::workspace::sbx_ws_exec),
         )
         // 审批收件箱
         .route("/approvals", get(routes::approvals::list_approvals))
@@ -127,21 +289,48 @@ pub fn build_router(state: AppState) -> Router {
             "/approvals/{id}/decide",
             post(routes::approvals::decide_approval),
         )
-        // 运维触发与审计
+        // 运维触发、分析统计与 MCP 网关
         .route(
             "/projects/{id}/webhooks",
             get(routes::ops::list_webhooks).post(routes::ops::create_webhook),
+        )
+        .route(
+            "/projects/{id}/webhooks/{wid}",
+            delete(routes::ops::delete_webhook),
         )
         .route("/webhooks/{id}/trigger", post(routes::ops::trigger_webhook))
         .route(
             "/projects/{id}/schedules",
             get(routes::ops::list_schedules).post(routes::ops::create_schedule),
         )
+        .route(
+            "/projects/{id}/schedules/{sid}",
+            delete(routes::ops::delete_schedule),
+        )
+        .route(
+            "/projects/{id}/schedules/{sid}/toggle",
+            post(routes::ops::toggle_schedule),
+        )
+        .route(
+            "/projects/{id}/schedules/{sid}/run",
+            post(routes::ops::trigger_schedule_now),
+        )
+        .route("/analytics", get(routes::analytics::get_analytics))
+        .route(
+            "/workflow-metrics",
+            get(routes::analytics::get_workflow_metrics),
+        )
+        .route("/mcp", post(routes::mcp_gateway::handle_mcp_rpc))
         .route("/audit-logs", get(routes::ops::list_audit_logs))
         .route("/system/openapi.json", get(routes::ops::openapi_spec));
+    let api = router_ext::mount_extended_routes(api);
 
     let mut router = Router::new()
         .route("/healthz", get(healthz))
+        .route(
+            "/mcp",
+            post(routes::mcp_gateway::handle_mcp_rpc).with_state(state.clone()),
+        )
         .nest("/api/v1", api)
         .with_state(state.clone())
         .layer(CorsLayer::permissive());

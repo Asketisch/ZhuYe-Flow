@@ -5,9 +5,13 @@ pub mod agent;
 pub mod artifact;
 pub mod control;
 pub mod git;
+pub mod git_auth;
 pub mod http;
+pub mod sandbox;
 pub mod shell;
 pub mod transform;
+
+pub use sandbox::ActiveSandbox;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -58,6 +62,8 @@ pub struct NodeRunContext {
     pub workspace_dir: PathBuf,
     /// 节点级隔离临时目录。
     pub scratch_dir: PathBuf,
+    /// 当前节点生效的沙箱运行时上下文（常驻或即用即销毁）。
+    pub sandbox: ActiveSandbox,
     /// 可用的 Agent Harness 注册中心。
     pub harnesses: Arc<HarnessRegistry>,
     /// 事件输出通道。

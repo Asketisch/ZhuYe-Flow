@@ -21,6 +21,6 @@
 
 1. **控制面与执行面彻底解耦**：`flow-api` 严禁依赖 `flow-engine`、`flow-nodes` 或 `flow-harness`；`flow-worker` 与 `flow-gate-mcp` 严禁依赖 `flow-api` 且禁止反向 HTTP 回调，状态同步一律经由 PostgreSQL（`flow-storage`）或本地文件完成。
 2. **只读子模块集成**：通过 `zhuye-agent/` Git Submodule 进程内原生消费 `ZhuYe` 引擎与 `zhuye-sandbox` 沙箱，所有上游 `[workspace.dependencies]` 与 `[workspace.lints]` 在根 `Cargo.toml` 集中镜像。
-3. **显式数据库变更**：全部表结构变更集中在 `migrations/001..005_*.sql`，仅在显式调用 `zhuye-flow migrate` 时持咨询锁执行；内置 SOP 与角色蓝图通过 `zhuye-flow seed-blueprints` 显式导入。
-4. **外部 CLI 沙箱与门禁桥接**：驱动 `claude-code`、`codex`、`cursor`、`opencode` 时使用节点级临时私有 `HOME`、`env_clear()` 剥离宿主密钥，仅通过 stdio `flow-gate-mcp` 将 `GateResult` 原子写入隔离临时文件。
-5. **Web 前台工程结构**：`web/` 基于 React 19 + Vite 6 + TypeScript + `@xyflow/react` 构建，实现 Warm Graphite 深浅双主题、中英文切换、画布 ↔ TOML 双向编辑、SSE 实时追踪与团队审批管理。
+3. **显式数据库变更**：全部表结构变更集中在 `migrations/001..009_*.sql`（新增个人偏好与 Git/PAT/主机信任、业务域与入组审批、知识库连接器、静态产物预览、通知机器人、协同协作室、远程 Runners、AI 工作台会话、AI 定时任务市场及 Run 评估与 RSI 进化表），仅在显式调用 `zhuye-flow migrate` 时持咨询锁执行；内置角色、规则与 SOP 蓝图通过 `zhuye-flow seed-blueprints` 显式导入。
+4. **双模式沙盒、Git 工作流准备与 12 执行器矩阵**：工作流支持 `ephemeral`（即用即销毁，支持从常驻沙盒 CoW 克隆母版并在成功/取消后自动摧毁，失败时暂留以便查看 Diff 或原地 `retry`/`pass`/`rerun-from`）与 `persistent`（常驻沙盒，跨 Run 复用目录与容器，支持随时浏览文件/终端）；覆盖原生 `ZhuYe`、离线 `Mock` 与 10 种主流外部 CLI，并在独立私有 `HOME`、`env_clear()` 与 Docker 容器边界下安全隔离执行。
+5. **跨面工作区协同、MCP 生态与远程执行机平面**：`flow-api` 通过 PostgreSQL `workspace_ops` 队列调度 Worker 完成在线文件编辑（SHA-256 乐观锁）、Diff/Log 与 `exec`，同时在 `/mcp` 提供覆盖工作台/知识库/市场/Runners/评估/治理的工具网关，并通过 `zhuye-flow mcp` 与 `zhuye-flow runner` CLI 支持本地 stdio MCP 桥接与远程节点接入；`web/` 涵盖 AI 对话工作台、统计与业务域交付趋势图、需求澄清与 MR 追踪、流程画布、知识与市场、Runners 与 RSI 进化工作台、个人密钥治理以及 `⌘K` 全局命令面板。

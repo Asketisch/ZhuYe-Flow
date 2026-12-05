@@ -55,6 +55,7 @@ pub struct SkillRow {
     pub key: String,
     pub name: String,
     pub content: String,
+    pub files_json: serde_json::Value,
     pub is_builtin: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -82,6 +83,10 @@ pub struct CatalogRepo {
 impl CatalogRepo {
     pub fn new(pool: Pool) -> Self {
         Self { pool }
+    }
+
+    pub(crate) fn pool(&self) -> &Pool {
+        &self.pool
     }
 
     pub async fn upsert_role(
@@ -165,6 +170,8 @@ impl CatalogRepo {
         is_builtin: bool,
     ) -> Result<SkillRow, StorageError> {
         let id = Uuid::new_v4();
+        let files_json =
+            serde_json::to_value(&spec.files).map_err(|e| StorageError::Backend(e.to_string()))?;
         let client = self
             .pool
             .get()
@@ -173,13 +180,17 @@ impl CatalogRepo {
         let r = client
             .query_one(
                 r#"
-                INSERT INTO skills (id, project_id, key, name, content, is_builtin)
-                VALUES ($1, $2, $3, $4, $5, $6)
+                INSERT INTO skills (id, project_id, key, name, content, files_json, is_builtin)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
                 ON CONFLICT (COALESCE(project_id, '00000000-0000-0000-0000-000000000000'::uuid), key)
-                DO UPDATE SET name = EXCLUDED.name, content = EXCLUDED.content, updated_at = NOW()
-                RETURNING id, project_id, key, name, content, is_builtin, created_at, updated_at
+                DO UPDATE SET
+                    name = EXCLUDED.name,
+                    content = EXCLUDED.content,
+                    files_json = CASE WHEN jsonb_typeof(EXCLUDED.files_json) = 'object' AND EXCLUDED.files_json <> '{}'::jsonb THEN EXCLUDED.files_json ELSE skills.files_json END,
+                    updated_at = NOW()
+                RETURNING id, project_id, key, name, content, files_json, is_builtin, created_at, updated_at
                 "#,
-                &[&id, &project_id, &spec.key, &spec.name, &spec.content, &is_builtin],
+                &[&id, &project_id, &spec.key, &spec.name, &spec.content, &files_json, &is_builtin],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
@@ -189,6 +200,7 @@ impl CatalogRepo {
             key: r.get("key"),
             name: r.get("name"),
             content: r.get("content"),
+            files_json: r.get("files_json"),
             is_builtin: r.get("is_builtin"),
             created_at: r.get("created_at"),
             updated_at: r.get("updated_at"),
@@ -206,7 +218,7 @@ impl CatalogRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let rows = client
             .query(
-                "SELECT id, project_id, key, name, content, is_builtin, created_at, updated_at FROM skills WHERE project_id IS NULL OR project_id = $1 ORDER BY key ASC",
+                "SELECT id, project_id, key, name, content, files_json, is_builtin, created_at, updated_at FROM skills WHERE project_id IS NULL OR project_id = $1 OR shared = TRUE ORDER BY key ASC",
                 &[&project_id],
             )
             .await
@@ -219,6 +231,7 @@ impl CatalogRepo {
                 key: r.get("key"),
                 name: r.get("name"),
                 content: r.get("content"),
+                files_json: r.get("files_json"),
                 is_builtin: r.get("is_builtin"),
                 created_at: r.get("created_at"),
                 updated_at: r.get("updated_at"),

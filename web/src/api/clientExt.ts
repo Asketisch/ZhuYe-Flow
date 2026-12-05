@@ -1,0 +1,350 @@
+import { apiFetch } from "./client";
+import type {
+  ApiTokenItem,
+  AssistantGenerationItem,
+  AssistantMessageItem,
+  AssistantRefItem,
+  AssistantSessionItem,
+  BusinessDomainItem,
+  EvolutionFindingItem,
+  EvolutionProposalItem,
+  ExecutorCatalogItem,
+  HostTrustItem,
+  KnowledgeConnectorItem,
+  KnowledgeSearchHitItem,
+  McpMarketItem,
+  MrDeliveryItem,
+  NotificationBotItem,
+  NotificationDeliveryItem,
+  ProjectJoinRequestItem,
+  RoomMessageItem,
+  RunEvaluationItem,
+  RunPreviewItem,
+  RunnerItem,
+  SkillHubItem,
+  TeamRoomItem,
+  UserGitCredItem,
+} from "../types/flowExt";
+
+export const flowExtApi = {
+  // 个人配置、API Token 揭示、Git SSH/HTTP、GitHub、平台账号及执行器目录
+  listExecutorModels: () => apiFetch<{ items: ExecutorCatalogItem[] }>("/executor-models"),
+  getMyPreferences: () => apiFetch<{ preferences: Record<string, unknown> }>("/users/me/preferences"),
+  updateMyPreferences: (prefs: Record<string, unknown>) =>
+    apiFetch<{ preferences: Record<string, unknown> }>("/users/me/preferences", {
+      method: "PUT",
+      body: JSON.stringify(prefs),
+    }),
+  listApiTokens: () => apiFetch<{ items: ApiTokenItem[] }>("/auth/api-tokens"),
+  createApiToken: (name: string) =>
+    apiFetch<{ token: string; record: ApiTokenItem }>("/auth/api-tokens", {
+      method: "POST",
+      body: JSON.stringify({ name, scopes: ["*"] }),
+    }),
+  revealApiToken: (id: string) => apiFetch<{ id: string; token: string }>(`/auth/api-tokens/${id}/reveal`),
+  revokeApiToken: (id: string) =>
+    apiFetch<{ revoked: boolean }>(`/auth/api-tokens/${id}`, { method: "DELETE" }),
+  listMyGitCreds: () => apiFetch<{ items: UserGitCredItem[] }>("/users/me/git-credentials"),
+  addMyGitCred: (payload: {
+    kind: string;
+    label: string;
+    host?: string;
+    username?: string;
+    public_key?: string;
+    secret: string;
+  }) =>
+    apiFetch<UserGitCredItem>("/users/me/git-credentials", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteMyGitCred: (id: string) =>
+    apiFetch<{ deleted: boolean }>(`/users/me/git-credentials/${id}`, { method: "DELETE" }),
+  connectGithub: (token: string, username: string) =>
+    apiFetch<Record<string, unknown>>("/auth/github", {
+      method: "PUT",
+      body: JSON.stringify({ token, username }),
+    }),
+  disconnectGithub: () => apiFetch<{ connected: boolean }>("/auth/github", { method: "DELETE" }),
+  listHostTrust: () => apiFetch<{ items: HostTrustItem[] }>("/platform/hosts"),
+  saveHostTrust: (payload: { kind: string; host: string; port?: number; fingerprint?: string }) =>
+    apiFetch<HostTrustItem>("/platform/hosts", { method: "POST", body: JSON.stringify(payload) }),
+  deleteHostTrust: (id: string) =>
+    apiFetch<{ deleted: boolean }>(`/platform/hosts/${id}`, { method: "DELETE" }),
+  disableAccount: (uid: string) =>
+    apiFetch<{ user_id: string; is_active: boolean }>(`/platform/accounts/${uid}/disable`, {
+      method: "POST",
+    }),
+  enableAccount: (uid: string) =>
+    apiFetch<{ user_id: string; is_active: boolean }>(`/platform/accounts/${uid}/enable`, {
+      method: "POST",
+    }),
+
+  // 业务域、项目归档与入组申请
+  listBusinessDomains: () => apiFetch<{ items: BusinessDomainItem[] }>("/business-domains"),
+  createBusinessDomain: (payload: { slug: string; name: string; description?: string }) =>
+    apiFetch<BusinessDomainItem>("/business-domains", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteBusinessDomain: (id: string) =>
+    apiFetch<{ deleted: boolean }>(`/business-domains/${id}`, { method: "DELETE" }),
+  assignProjectDomain: (projectId: string, business_domain_id: string | null, note = "") =>
+    apiFetch<{ assigned: boolean }>(`/projects/${projectId}/business-domain`, {
+      method: "POST",
+      body: JSON.stringify({ business_domain_id, note }),
+    }),
+  archiveProject: (projectId: string) =>
+    apiFetch<{ archived: boolean }>(`/projects/${projectId}`, { method: "DELETE" }),
+  restoreProject: (projectId: string) =>
+    apiFetch<{ restored: boolean }>(`/projects/${projectId}/restore`, { method: "POST" }),
+  listJoinRequests: (projectId: string) =>
+    apiFetch<{ items: ProjectJoinRequestItem[] }>(`/projects/${projectId}/join-requests`),
+  createJoinRequest: (projectId: string, requested_role: string, reason: string) =>
+    apiFetch<ProjectJoinRequestItem>(`/projects/${projectId}/join-requests`, {
+      method: "POST",
+      body: JSON.stringify({ requested_role, reason }),
+    }),
+  decideJoinRequest: (id: string, approve: boolean, note = "") =>
+    apiFetch<ProjectJoinRequestItem>(
+      `/project-join-requests/${id}/${approve ? "approve" : "reject"}`,
+      { method: "POST", body: JSON.stringify({ note }) },
+    ),
+
+  // 知识库、MCP 市场与 SkillHub
+  listKnowledge: (projectId?: string) =>
+    apiFetch<{ items: KnowledgeConnectorItem[] }>(
+      `/knowledge/connectors${projectId ? `?project_id=${projectId}` : ""}`,
+    ),
+  createKnowledge: (payload: {
+    scope: string;
+    project_id?: string | null;
+    provider: string;
+    name: string;
+    description?: string;
+    base_url?: string;
+    kb_id?: string;
+    api_token?: string;
+  }) =>
+    apiFetch<KnowledgeConnectorItem>("/knowledge/connectors", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  checkKnowledge: (id: string) =>
+    apiFetch<{ id: string; status: string }>(`/knowledge/connectors/${id}/check`, {
+      method: "POST",
+    }),
+  toggleKnowledge: (id: string) =>
+    apiFetch<{ id: string; enabled: boolean }>(`/knowledge/connectors/${id}/toggle`, {
+      method: "POST",
+    }),
+  deleteKnowledge: (id: string) =>
+    apiFetch<{ deleted: boolean }>(`/knowledge/connectors/${id}`, { method: "DELETE" }),
+  searchKnowledge: (query: string, projectId?: string) =>
+    apiFetch<{ items: KnowledgeSearchHitItem[] }>("/knowledge/search", {
+      method: "POST",
+      body: JSON.stringify({ query, project_id: projectId || null, limit: 10 }),
+    }),
+  listMcpMarket: (q = "") =>
+    apiFetch<{ items: McpMarketItem[] }>(`/mcp-market${q ? `?q=${encodeURIComponent(q)}` : ""}`),
+  installMcpMarket: (slug: string, project_id?: string | null) =>
+    apiFetch<Record<string, unknown>>(`/mcp-market/${encodeURIComponent(slug)}/install`, {
+      method: "POST",
+      body: JSON.stringify({ project_id: project_id || null }),
+    }),
+  listSkillHub: (q = "") =>
+    apiFetch<{ items: SkillHubItem[] }>(
+      `/skillhub/skills${q ? `?q=${encodeURIComponent(q)}` : ""}`,
+    ),
+  installSkillHub: (slug: string, project_id?: string | null) =>
+    apiFetch<Record<string, unknown>>("/skillhub/install", {
+      method: "POST",
+      body: JSON.stringify({ slug, project_id: project_id || null }),
+    }),
+
+  // 通知机器人与团队协作室
+  listBots: (projectId?: string) =>
+    apiFetch<{ items: NotificationBotItem[] }>(
+      `/notification-bots${projectId ? `?project_id=${projectId}` : ""}`,
+    ),
+  createBot: (payload: {
+    project_id?: string | null;
+    scope: string;
+    channel: string;
+    name: string;
+    webhook_url: string;
+    secret?: string;
+    message_template?: string;
+  }) =>
+    apiFetch<NotificationBotItem>("/notification-bots", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  testBot: (id: string) =>
+    apiFetch<NotificationDeliveryItem>(`/notification-bots/${id}/test`, { method: "POST" }),
+  deleteBot: (id: string) =>
+    apiFetch<{ deleted: boolean }>(`/notification-bots/${id}`, { method: "DELETE" }),
+  listDeliveries: () => apiFetch<{ items: NotificationDeliveryItem[] }>("/notification-deliveries"),
+  listRooms: (projectId: string) =>
+    apiFetch<{ items: TeamRoomItem[] }>(`/projects/${projectId}/rooms`),
+  createRoom: (projectId: string, title: string, description = "", topic = "") =>
+    apiFetch<TeamRoomItem>(`/projects/${projectId}/rooms`, {
+      method: "POST",
+      body: JSON.stringify({ title, description, topic }),
+    }),
+  listRoomMessages: (roomId: string) =>
+    apiFetch<{ items: RoomMessageItem[] }>(`/rooms/${roomId}/messages`),
+  postRoomMessage: (roomId: string, content: string) =>
+    apiFetch<RoomMessageItem>(`/rooms/${roomId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ content }),
+    }),
+
+  // Run 预览、接管、评估、进化、MR、Issues 澄清/重开、Runners、AI 工作台
+  getRunPreview: (runId: string) => apiFetch<RunPreviewItem>(`/runs/${runId}/preview`),
+  stopRunPreview: (runId: string) =>
+    apiFetch<{ stopped: boolean }>(`/runs/${runId}/preview/stop`, { method: "POST" }),
+  takeoverRun: (runId: string) =>
+    apiFetch<{ paused: boolean }>(`/runs/${runId}/takeover`, { method: "POST" }),
+  releaseRun: (runId: string) =>
+    apiFetch<{ released: boolean }>(`/runs/${runId}/release`, { method: "POST" }),
+  getRunEval: (runId: string) => apiFetch<RunEvaluationItem>(`/runs/${runId}/eval`),
+  evaluateRunNow: (runId: string) =>
+    apiFetch<RunEvaluationItem>(`/runs/${runId}/eval`, { method: "POST" }),
+  applyEvalRec: (runId: string, recId: string) =>
+    apiFetch<RunEvaluationItem>(`/runs/${runId}/eval/recommendations/${recId}/apply`, {
+      method: "POST",
+    }),
+  clarifyIssue: (issueId: string, question: string, apply_to_description = true) =>
+    apiFetch<{ issue_id: string; clarification: string }>(`/issues/${issueId}/clarify`, {
+      method: "POST",
+      body: JSON.stringify({ question, apply_to_description }),
+    }),
+  reopenIssue: (issueId: string) =>
+    apiFetch<Record<string, unknown>>(`/issues/${issueId}/reopen`, { method: "POST" }),
+  closeIssue: (issueId: string) =>
+    apiFetch<Record<string, unknown>>(`/issues/${issueId}/close`, { method: "POST" }),
+  listMrs: (projectId: string) => apiFetch<{ items: MrDeliveryItem[] }>(`/projects/${projectId}/mrs`),
+  createMr: (projectId: string, payload: { issue_id?: string; mr_url: string; title: string }) =>
+    apiFetch<MrDeliveryItem>(`/projects/${projectId}/mrs`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  syncMrStatus: (id: string, status: string) =>
+    apiFetch<MrDeliveryItem>(`/mrs/${id}/sync`, {
+      method: "POST",
+      body: JSON.stringify({ status }),
+    }),
+
+  // RSI 进化与 Runners
+  listEvolutionFindings: (projectId: string) =>
+    apiFetch<{ items: EvolutionFindingItem[] }>(`/projects/${projectId}/evolution/findings`),
+  createEvolutionFinding: (projectId: string, payload: { asset_kind: string; title: string; severity?: string }) =>
+    apiFetch<EvolutionFindingItem>(`/projects/${projectId}/evolution/findings`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listEvolutionProposals: (projectId: string) =>
+    apiFetch<{ items: EvolutionProposalItem[] }>(`/projects/${projectId}/evolution/proposals`),
+  createEvolutionProposal: (
+    projectId: string,
+    payload: { asset_kind: string; asset_name: string; rationale: string; patch_content: string; level?: number },
+  ) =>
+    apiFetch<EvolutionProposalItem>(`/projects/${projectId}/evolution/proposals`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  replayProposal: (id: string) =>
+    apiFetch<EvolutionProposalItem>(`/evolution/proposals/${id}/replay`, { method: "POST" }),
+  canaryProposal: (id: string, canary_percent: number) =>
+    apiFetch<EvolutionProposalItem>(`/evolution/proposals/${id}/canary`, {
+      method: "POST",
+      body: JSON.stringify({ canary_percent }),
+    }),
+  releaseProposal: (id: string) =>
+    apiFetch<EvolutionProposalItem>(`/evolution/proposals/${id}/release`, { method: "POST" }),
+  rollbackProposal: (id: string) =>
+    apiFetch<EvolutionProposalItem>(`/evolution/proposals/${id}/rollback`, { method: "POST" }),
+
+  listRunners: (projectId?: string) =>
+    apiFetch<{ items: RunnerItem[] }>(`/runners${projectId ? `?project_id=${projectId}` : ""}`),
+  createRunnerBindCode: (project_id?: string | null, label = "") =>
+    apiFetch<{ bind_code: string }>("/runners/bind-codes", {
+      method: "POST",
+      body: JSON.stringify({ project_id: project_id || null, label, ttl_minutes: 30 }),
+    }),
+  updateRunner: (id: string, payload: { run_limit?: number; allow_privileged_sandbox?: boolean; status?: string }) =>
+    apiFetch<RunnerItem>(`/runners/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
+  deleteRunner: (id: string) =>
+    apiFetch<{ deleted: boolean }>(`/runners/${id}`, { method: "DELETE" }),
+
+  // 扩展 AI 定时任务与共享市场
+  listSharedSchedules: () =>
+    apiFetch<{ items: Array<{ id: string; slug: string; name: string; description: string; cron_expr: string; task_mode: string }>; builtins: Array<{ slug: string; name: string; description: string; cron_expr: string; task_mode: string; prompt_template: string }> }>("/shared-schedule-tasks"),
+  createExtSchedule: (
+    projectId: string,
+    payload: { name: string; cron_expr: string; task_mode: string; prompt_template: string; workflow_id?: string },
+  ) =>
+    apiFetch<Record<string, unknown>>(`/projects/${projectId}/schedules-ext`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  previewCron: (cron_expr: string) =>
+    apiFetch<{ next_occurrences: string[] }>("/schedules/cron-preview", {
+      method: "POST",
+      body: JSON.stringify({ cron_expr, count: 5 }),
+    }),
+
+  // AI 对话工作台
+  listAssistantSessions: (projectId?: string) =>
+    apiFetch<{ items: AssistantSessionItem[] }>(
+      `/assistant/sessions${projectId ? `?project_id=${projectId}` : ""}`,
+    ),
+  createAssistantSession: (payload: {
+    project_id?: string | null;
+    title?: string;
+    executor_id?: string;
+    model?: string;
+    permission_mode?: string;
+  }) =>
+    apiFetch<AssistantSessionItem>("/assistant/sessions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteAssistantSession: (id: string) =>
+    apiFetch<{ deleted: boolean }>(`/assistant/sessions/${id}`, { method: "DELETE" }),
+  listAssistantMessages: (sessionId: string) =>
+    apiFetch<{ items: AssistantMessageItem[]; generations: AssistantGenerationItem[] }>(
+      `/assistant/sessions/${sessionId}/messages`,
+    ),
+  sendAssistantChat: (payload: {
+    session_id?: string | null;
+    project_id?: string | null;
+    message: string;
+    executor_id?: string;
+    model?: string;
+    reasoning_effort?: string;
+    permission_mode?: string;
+    refs?: AssistantRefItem[];
+    extra?: Record<string, unknown>;
+  }) =>
+    apiFetch<{
+      session_id: string;
+      generation: AssistantGenerationItem;
+      user_message: AssistantMessageItem;
+      assistant_message: AssistantMessageItem;
+      dispatched_run?: { id: string } | null;
+    }>("/assistant/chat", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  confirmAssistantGen: (genId: string, decision: "approved" | "rejected") =>
+    apiFetch<{ confirmed: boolean }>(`/assistant/generations/${genId}/confirm`, {
+      method: "POST",
+      body: JSON.stringify({ decision }),
+    }),
+  steerAssistantGen: (genId: string, steer_text: string) =>
+    apiFetch<{ steered: boolean }>(`/assistant/generations/${genId}/steer`, {
+      method: "POST",
+      body: JSON.stringify({ steer_text }),
+    }),
+};

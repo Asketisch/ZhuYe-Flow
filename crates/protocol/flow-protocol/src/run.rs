@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::catalog::{AgentRoleSpec, McpServerSpec, SkillSpec};
+use crate::catalog::{AgentRoleSpec, McpServerSpec, RuleSpec, SkillSpec};
 use crate::gate::GateResult;
 use crate::ir::WorkflowIr;
 
@@ -161,8 +161,24 @@ pub struct WorkflowSnapshot {
     /// 引用到的 MCP Server 快照。
     #[serde(default)]
     pub mcp_servers: BTreeMap<String, McpServerSpec>,
+    /// 引用到的规则资产冻结快照。
+    #[serde(default)]
+    pub rules: BTreeMap<String, RuleSpec>,
     /// 快照生成时间戳。
     pub frozen_at: DateTime<Utc>,
+}
+
+/// Run 运行时冻结的 Git 仓库与分支上下文。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunGitContext {
+    pub repository_id: Uuid,
+    pub repository_name: String,
+    pub repo_url: String,
+    pub base_branch: String,
+    pub work_branch: String,
+    pub checkout_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
 }
 
 /// Run 单节点实时状态摘要（供 API 与前端展示）。

@@ -8,7 +8,7 @@
 - **后端控制面与执行面**：Rust 1.89+（Edition 2024），按 L0–L5 五层组织 Workspace；
 - **核心 Agent 引擎**：通过 `zhuye-agent/` 只读 git submodule 进程内原生嵌入 `zhuye` crate，同时通过 `AgentHarness` 抽象支持离线 `mock` 与外部 Harness 扩展；
 - **团队存储与协调**：PostgreSQL 17（显式 SQL 迁移 + Lease 任务认领 + `LISTEN/NOTIFY` 实时广播）；
-- **Web 前台**：React 19 + TypeScript + Vite + React Flow（画布与 TOML 双向编排、实时观测与审批）。
+- **Web 前台**：React 19 + TypeScript + Vite + React Flow（画布与 TOML 双向编排、实时观测与审批，以及沙箱、运维中心、Issue 协作、知识市场等平台页面）。
 
 ## Workspace 分层与 Crate 导航
 
@@ -19,10 +19,10 @@
 | L2 存储 | `crates/storage/flow-storage` | PostgreSQL 领域 Repos、分布式 Lease 认领、`EventBus`、`ArtifactBlobStore` |
 | L3 执行原语 | `crates/runtime/flow-harness` | `AgentHarness` Trait、`ZhuYeNativeHarness`（嵌入 `zhuye-agent`）、`MockHarness` |
 | L3 节点库 | `crates/runtime/flow-nodes` | `NodeExecutor` Trait 与注册表（Task / Agent / Control 节点） |
-| L4 调度引擎 | `crates/runtime/flow-engine` | 持久化 DAG 调度、条件路由/汇合、人工审批挂起、返工、`finally_nodes` |
-| L5 应用层 | `crates/apps/flow-api` | Axum 控制面（REST + SSE/WS + 静态资源托管） |
-| L5 应用层 | `crates/apps/flow-worker` | 无状态执行面守护进程（Lease 心跳与并发执行池） |
-| L5 统一入口 | `crates/apps/zhuye-flow` | 统一二进制（`api` / `worker` / `all` / `migrate` / `seed-blueprints` / `validate` / `exec`） |
+| L4 调度引擎 | `crates/runtime/flow-engine` | 持久化 DAG 调度、条件路由/汇合、人工审批挂起、返工、`finally_nodes`、沙箱生命周期、工作区（Git/文件）操作与预览归档 |
+| L5 应用层 | `crates/apps/flow-api` | Axum 控制面（REST + SSE/WS + MCP 网关 + 静态资源托管） |
+| L5 应用层 | `crates/apps/flow-worker` | 无状态执行面守护进程（Lease 心跳与并发执行池、Run 后评估与通知推送） |
+| L5 统一入口 | `crates/apps/zhuye-flow` | 统一二进制（`api` / `worker` / `all` / `migrate` / `seed-blueprints` / `validate` / `exec` / `mcp` / `runner`） |
 | L5 门禁桥接 | `crates/apps/flow-gate-mcp` | 外部 Agent CLI 专用轻量 stdio MCP 服务（零反向 HTTP） |
 | 上游引擎 | `zhuye-agent/` | **只读 git submodule**（跟踪 `ZhuYe` `main` 分支） |
 

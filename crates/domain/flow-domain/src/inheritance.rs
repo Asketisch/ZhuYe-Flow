@@ -82,6 +82,12 @@ fn apply_policy_patch(
     if let Some(v) = patch.get("reject_to").and_then(|v| v.as_str()) {
         policy.reject_to = Some(v.to_string());
     }
+    if let Some(arr) = patch.get("allowed_jump_targets").and_then(|v| v.as_array()) {
+        policy.allowed_jump_targets = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(ToString::to_string))
+            .collect();
+    }
 }
 
 fn apply_single_override(node: &mut NodeSpec, patch: &NodeOverridePatch) {
@@ -93,6 +99,9 @@ fn apply_single_override(node: &mut NodeSpec, patch: &NodeOverridePatch) {
     }
     if let Some(skip) = &patch.skip_condition {
         node.skip_condition = Some(skip.clone());
+    }
+    if let Some(inter) = &patch.interaction {
+        node.interaction = inter.clone();
     }
     deep_merge_json_map(&mut node.config, &patch.config);
     deep_merge_json_map(&mut node.inject_variables, &patch.inject_variables);
@@ -326,6 +335,7 @@ mod tests {
             join_rule: Default::default(),
             policy: NodeExecutionPolicy::default(),
             ui: None,
+            interaction: Default::default(),
         }
     }
 

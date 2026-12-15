@@ -223,6 +223,54 @@ prompt = "是否通过"
         .unwrap();
     assert_eq!(pub_r.status(), 200);
 
+    // Deploy as API：绑定命名运行端点后，可按名触发已发布工作流。
+    let endpoint_name = format!("e2e-run-{suffix}");
+    let bind: Value = client
+        .put(format!("{base}/api/v1/workflows/{wf_id}/endpoint"))
+        .bearer_auth(&tok)
+        .json(&json!({ "endpoint_name": endpoint_name }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        bind["run_url"],
+        json!(format!("/api/v1/run/{endpoint_name}")),
+        "端点绑定应回显运行地址"
+    );
+
+    let named_run: Value = client
+        .post(format!("{base}/api/v1/run/{endpoint_name}"))
+        .bearer_auth(&tok)
+        .json(&json!({ "inputs": {} }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        named_run["workflow_id"],
+        json!(wf_id),
+        "命名端点应路由到绑定的工作流"
+    );
+
+    // 并发编辑冲突检测：提供过期基线保存应返回 409。
+    let stale_save = client
+        .post(format!("{base}/api/v1/workflows"))
+        .bearer_auth(&tok)
+        .json(&json!({
+            "project_id": pid,
+            "source_toml": wf_toml,
+            "expected_updated_at": "2020-01-01T00:00:00Z"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale_save.status(), 409, "过期基线保存应返回并发冲突");
+
     let preflight: Value = client
         .post(format!("{base}/api/v1/workflows/{wf_id}/preflight"))
         .bearer_auth(&tok)
@@ -371,6 +419,64 @@ prompt = "是否通过"
         .await
         .unwrap();
     assert!(analytics["total_runs"].as_i64().unwrap_or(0) >= 1);
+
+    // 模型费率卡：共享 dev 库上注册用户可能非平台管理员，写入按角色放行或 403，
+    // 但费率列表与成本报告（读路径）对已认证用户必须始终可用。
+    let pricing_resp = client
+        .post(format!("{base}/api/v1/pricing"))
+        .bearer_auth(&tok)
+        .json(&json!({
+            "provider": "zhuye",
+            "model": "mock-model",
+            "input_per_m_usd": 1.0,
+            "output_per_m_usd": 2.0
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        pricing_resp.status().is_success() || pricing_resp.status() == 403,
+        "费率写入应成功或因非管理员被拒，实际 {}",
+        pricing_resp.status()
+    );
+    if pricing_resp.status().is_success() {
+        let pricing: Value = pricing_resp.json().await.unwrap();
+        assert_eq!(pricing["provider"], "zhuye", "费率写入应回显条目");
+    }
+
+    let pricing_list: Value = client
+        .get(format!("{base}/api/v1/pricing"))
+        .bearer_auth(&tok)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(pricing_list["items"].is_array(), "费率列表应返回条目");
+
+    let cost_report: Value = client
+        .get(format!(
+            "{base}/api/v1/analytics/cost-report?project_id={pid}"
+        ))
+        .bearer_auth(&tok)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(cost_report["report"]["rows"].is_array(), "成本报告应返回行");
+
+    // WebSocket 事件通道路由已注册：无升级头的普通 GET 不应 404。
+    let ws_probe = client
+        .get(format!(
+            "{base}/api/v1/runs/00000000-0000-0000-0000-000000000000/events/ws?token="
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(ws_probe.status(), 404, "WS 事件通道路由应已注册");
 
     shutdown.cancel();
     let _ = worker_handle.await;

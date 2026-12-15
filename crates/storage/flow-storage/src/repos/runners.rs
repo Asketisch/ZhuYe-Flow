@@ -432,4 +432,24 @@ impl RunnersRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(rows.iter().map(RunnerTaskRow::from_row).collect())
     }
+
+    /// 统计该 Runner 当前待领取的排队任务数。
+    ///
+    /// 心跳响应携带该提示（对标即时派发语义）：Runner 得知有待领任务后可立即
+    /// 拉取，而不必等待下一个轮询周期。
+    pub async fn pending_task_hint(&self, runner_id: Uuid) -> Result<i64, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = client
+            .query_one(
+                "SELECT COUNT(*)::bigint FROM runner_tasks WHERE runner_id = $1 AND status = 'queued'",
+                &[&runner_id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(row.get(0))
+    }
 }

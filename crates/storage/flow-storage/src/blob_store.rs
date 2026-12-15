@@ -37,17 +37,6 @@ impl LocalFsBlobStore {
         }
         Ok(self.root.join(run_id.to_string()).join(rel))
     }
-
-    /// 从存储 URI 读取产物字节（仅支持 `file://` 本地相对 URI）。
-    pub async fn read_uri(&self, storage_uri: &str) -> Result<Vec<u8>, StorageError> {
-        let rel = storage_uri.strip_prefix("local://").ok_or_else(|| {
-            StorageError::InvalidInput(format!("不支持的存储 URI: {storage_uri}"))
-        })?;
-        let full = self.root.join(rel);
-        tokio::fs::read(&full)
-            .await
-            .map_err(|e| StorageError::Backend(format!("读取产物失败: {e}")))
-    }
 }
 
 #[async_trait]
@@ -78,5 +67,17 @@ impl ArtifactBlobStore for LocalFsBlobStore {
 
         let clean_rel = relative_path.trim_start_matches("./");
         Ok((format!("local://{run_id}/{clean_rel}"), digest))
+    }
+
+    /// 从存储 URI 读取产物字节（契约 scheme：`local://`，相对根目录解析）。
+    async fn read_uri(&self, storage_uri: &str) -> Result<Vec<u8>, StorageError> {
+        let rel = storage_uri.strip_prefix("local://").ok_or_else(|| {
+            StorageError::InvalidInput(format!("不支持的存储 URI: {storage_uri}"))
+        })?;
+        let full = self.root.join(rel);
+        let bytes = tokio::fs::read(&full)
+            .await
+            .map_err(|e| StorageError::Backend(format!("读取产物失败: {e}")))?;
+        Ok(bytes)
     }
 }

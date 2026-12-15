@@ -325,8 +325,30 @@ export const flowApi = {
     source_toml?: string;
     ir?: WorkflowIr;
     publish: boolean;
+    /** 并发编辑乐观锁基线：提供时若库内 updated_at 更新则返回 409。 */
+    expected_updated_at?: string;
   }) =>
     apiFetch<WorkflowRecord>("/workflows", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  setWorkflowEndpoint: (id: string, endpointName: string | null) =>
+    apiFetch<{ workflow: WorkflowRecord; run_url: string | null }>(
+      `/workflows/${id}/endpoint`,
+      { method: "PUT", body: JSON.stringify({ endpoint_name: endpointName }) },
+    ),
+  runWorkflowByEndpoint: (
+    endpointName: string,
+    payload: {
+      inputs?: unknown;
+      skip_preflight?: boolean;
+      repository_id?: string;
+      base_branch?: string;
+      work_branch?: string;
+      issue_id?: string;
+    },
+  ) =>
+    apiFetch<RunRecord>(`/run/${encodeURIComponent(endpointName)}`, {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -562,9 +584,10 @@ export const flowApi = {
   decideApproval: (
     id: string,
     payload: {
-      decision: "approve" | "guide" | "reject";
+      decision: "approve" | "guide" | "reject" | "submit" | "continue" | "jump";
       feedback?: string;
       reject_to?: string;
+      input_values?: Record<string, unknown>;
       lock_version: number;
     },
   ) =>

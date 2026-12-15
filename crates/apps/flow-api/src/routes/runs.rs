@@ -6,22 +6,20 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
-use flow_domain::{PlatformRole, RbacAction, validate_branch_name};
-use flow_protocol::{
-    FlowEvent, FlowEventCategory, RuleSpec, SandboxStatus, SkillSpec, WorkflowIr, WorkflowSnapshot,
-};
+use flow_domain::{PlatformRole, RbacAction};
+use flow_protocol::{FlowEvent, FlowEventCategory, PauseMode, SandboxStatus};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{AuthUser, require_project_permission};
 use crate::error::ApiError;
-use crate::routes::assets_extra::compute_extended_preflight;
 
 #[derive(Deserialize)]
 pub struct TriggerRunReq {
@@ -50,69 +48,6 @@ pub struct EventsQuery {
     pub format: Option<String>,
 }
 
-pub(crate) async fn build_frozen_snapshot(
-    state: &AppState,
-    wf: &flow_storage::WorkflowRow,
-) -> Result<WorkflowSnapshot, ApiError> {
-    let ir: WorkflowIr = serde_json::from_value(wf.resolved_ir.clone())
-        .map_err(|e| ApiError::Internal(format!("解析工作流快照失败: {e}")))?;
-    let catalog = state.storage.catalog();
-    let all_roles = catalog.list_roles(wf.project_id).await?;
-    let all_skills = catalog.list_skills(wf.project_id).await?;
-    let all_mcps = catalog.list_mcps(wf.project_id).await?;
-    let all_rules = catalog.list_rules(wf.project_id).await?;
-
-    let mut roles = BTreeMap::new();
-    for r in all_roles {
-        if let Ok(spec) = serde_json::from_value(r.spec_json) {
-            roles.insert(r.key, spec);
-        }
-    }
-    let mut skills = BTreeMap::new();
-    for s in all_skills {
-        let files: BTreeMap<String, String> =
-            serde_json::from_value(s.files_json).unwrap_or_default();
-        skills.insert(
-            s.key.clone(),
-            SkillSpec {
-                key: s.key,
-                name: s.name,
-                content: s.content,
-                files,
-            },
-        );
-    }
-    let mut mcp_servers = BTreeMap::new();
-    for m in all_mcps {
-        if let Ok(spec) = serde_json::from_value(m.spec_json) {
-            mcp_servers.insert(m.key, spec);
-        }
-    }
-    let mut rules = BTreeMap::new();
-    for rl in all_rules {
-        rules.insert(
-            rl.key.clone(),
-            RuleSpec {
-                key: rl.key,
-                name: rl.name,
-                description: rl.description,
-                content: rl.content,
-                priority: rl.priority,
-                shared: rl.shared,
-            },
-        );
-    }
-
-    Ok(WorkflowSnapshot {
-        workflow: ir,
-        roles,
-        skills,
-        mcp_servers,
-        rules,
-        frozen_at: Utc::now(),
-    })
-}
-
 pub(crate) async fn start_workflow_run_internal(
     state: &AppState,
     auth: &AuthUser,
@@ -130,94 +65,29 @@ pub(crate) async fn start_workflow_run_internal(
         require_project_permission(state, auth, pid, RbacAction::TriggerAndOperateRun).await?;
     }
 
-    if let Some(bb) = req
-        .base_branch
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        validate_branch_name(bb).map_err(ApiError::BadRequest)?;
-    }
-    if let Some(wb) = req
-        .work_branch
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        validate_branch_name(wb).map_err(ApiError::BadRequest)?;
-    }
-
-    let snapshot = build_frozen_snapshot(state, &wf).await?;
-    if !req.skip_preflight {
-        let report =
-            compute_extended_preflight(state, auth.user_id, wf.project_id, &snapshot.workflow)
-                .await?;
-        if !report.ready {
-            return Err(ApiError::BadRequest(format!(
-                "启动前预检未通过: {}",
-                serde_json::to_string(&report.issues).unwrap_or_default()
-            )));
-        }
-    }
-
-    let inputs = if req.inputs.is_object() {
-        req.inputs
-    } else {
-        serde_json::json!({})
-    };
-    let rev = wf.published_revision.unwrap_or(wf.current_revision);
-    let snap_json = serde_json::to_value(&snapshot)
-        .map_err(|e| ApiError::Internal(format!("序列化快照失败: {e}")))?;
-
-    let run = state
-        .storage
-        .runs()
-        .create_run(
-            wf.project_id,
-            wf.id,
-            rev,
-            None,
-            Some(auth.user_id),
-            snap_json,
-            inputs,
-            serde_json::json!({}),
-        )
-        .await?;
-
-    if req.repository_id.is_some() || req.base_branch.is_some() || req.work_branch.is_some() {
-        state
-            .storage
-            .runs()
-            .set_git_context(
-                run.id,
-                req.repository_id,
-                req.base_branch.as_deref(),
-                req.work_branch.as_deref(),
-                None,
-            )
-            .await?;
-    }
-    if let Some(iid) = req.issue_id {
-        state.storage.runs().set_issue_id(run.id, iid).await?;
-    }
-
-    let final_run = state.storage.runs().get_by_id(run.id).await?.unwrap_or(run);
-
-    let _ = state.storage.event_bus().notify_run_queued().await;
-    let _ = state
-        .storage
-        .ops()
-        .record_audit(
-            Some(auth.user_id),
-            wf.project_id,
-            "run.triggered",
-            "run",
-            &final_run.id.to_string(),
-            serde_json::json!({ "workflow_key": wf.key, "revision": rev }),
-        )
-        .await;
-
-    Ok(final_run)
+    // 冻结/预检/分支校验/落库/广播/审计的唯一实现在 flow_storage::run_launch。
+    let run = flow_storage::run_launch::launch_run(
+        &state.storage,
+        flow_storage::run_launch::LaunchRequest {
+            workflow: wf,
+            inputs: req.inputs,
+            variables: serde_json::json!({}),
+            parent_run_id: None,
+            triggered_by: Some(auth.user_id),
+            preflight_user: if req.skip_preflight {
+                None
+            } else {
+                Some(auth.user_id)
+            },
+            available_harnesses: Some(flow_protocol::supported_harness_keys()),
+            repository_id: req.repository_id,
+            base_branch: req.base_branch,
+            work_branch: req.work_branch,
+            issue_id: req.issue_id,
+        },
+    )
+    .await?;
+    Ok(run)
 }
 
 pub async fn trigger_run(
@@ -308,25 +178,73 @@ pub async fn get_run_detail(
     })))
 }
 
+#[derive(Deserialize, Default)]
+pub struct PauseRunReq {
+    #[serde(default)]
+    pub mode: PauseMode,
+}
+
+#[derive(Deserialize, Default)]
+pub struct ResumeRunReq {
+    #[serde(default)]
+    pub variables_patch: Option<BTreeMap<String, serde_json::Value>>,
+    #[serde(default)]
+    pub feedback: Option<String>,
+    #[serde(default)]
+    pub node_id: Option<String>,
+}
+
 pub async fn pause_run(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(run_id): Path<Uuid>,
+    body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     load_authorized_run(&state, &auth, run_id, RbacAction::TriggerAndOperateRun).await?;
-    state.storage.runs().request_pause(run_id, true).await?;
-    Ok(Json(serde_json::json!({ "ok": true, "action": "pause" })))
+    let req: PauseRunReq = if body.is_empty() {
+        PauseRunReq::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| ApiError::BadRequest(format!("暂停请求参数无效: {e}")))?
+    };
+    state
+        .storage
+        .runs()
+        .request_pause_with_mode(run_id, true, req.mode)
+        .await?;
+    Ok(Json(
+        serde_json::json!({ "ok": true, "action": "pause", "mode": req.mode.as_str() }),
+    ))
 }
 
 pub async fn resume_run(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(run_id): Path<Uuid>,
+    body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     load_authorized_run(&state, &auth, run_id, RbacAction::TriggerAndOperateRun).await?;
-    state.storage.runs().request_pause(run_id, false).await?;
+    let req: ResumeRunReq = if body.is_empty() {
+        ResumeRunReq::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| ApiError::BadRequest(format!("恢复请求参数无效: {e}")))?
+    };
+    let updated = state
+        .storage
+        .runs()
+        .resume_with_patch(
+            run_id,
+            req.variables_patch.as_ref(),
+            req.feedback.as_deref(),
+            req.node_id.as_deref(),
+            Some(auth.user_id),
+        )
+        .await?;
     let _ = state.storage.event_bus().notify_run_queued().await;
-    Ok(Json(serde_json::json!({ "ok": true, "action": "resume" })))
+    Ok(Json(
+        serde_json::json!({ "ok": true, "action": "resume", "run": updated }),
+    ))
 }
 
 pub async fn cancel_run(
@@ -430,28 +348,23 @@ pub async fn stream_or_list_run_events(
     let storage = state.storage.clone();
     let (sse_tx, sse_rx) = tokio::sync::mpsc::channel::<Result<SseEvent, Infallible>>(128);
     tokio::spawn(async move {
-        let mut cursor = after_seq;
-        if let Ok(initial) = storage.runs().list_events_after(run_id, cursor, 500).await {
-            for ev in initial {
-                cursor = cursor.max(ev.seq);
-                if let Ok(data) = serde_json::to_string(&ev) {
-                    let item = SseEvent::default()
-                        .id(ev.seq.to_string())
-                        .event(&ev.event_type)
-                        .data(data);
-                    if sse_tx.send(Ok(item)).await.is_err() {
-                        return;
-                    }
-                }
+        // 回放/增量/游标/终态的共享泵；SSE 只负责把事件行包成传输帧（保留反压）。
+        let mut pump =
+            crate::routes::run_events_pump::RunEventPump::new(&storage, run_id, after_seq);
+        for ev in pump.replay_initial().await {
+            let Ok(data) = serde_json::to_string(&ev) else {
+                continue;
+            };
+            let item = SseEvent::default()
+                .id(ev.seq.to_string())
+                .event(&ev.event_type)
+                .data(data);
+            if sse_tx.send(Ok(item)).await.is_err() {
+                return;
             }
         }
         let mut tick = tokio::time::interval(Duration::from_secs(2));
-        loop {
-            if let Ok(Some(run)) = storage.runs().get_by_id(run_id).await
-                && matches!(run.status.as_str(), "succeeded" | "failed" | "cancelled")
-            {
-                break;
-            }
+        'pump: loop {
             tokio::select! {
                 _ = sse_tx.closed() => break,
                 msg = listener.recv() => {
@@ -461,19 +374,20 @@ pub async fn stream_or_list_run_events(
                 }
                 _ = tick.tick() => {}
             }
-            if let Ok(batch) = storage.runs().list_events_after(run_id, cursor, 200).await {
-                for ev in batch {
-                    cursor = cursor.max(ev.seq);
-                    if let Ok(data) = serde_json::to_string(&ev) {
-                        let item = SseEvent::default()
-                            .id(ev.seq.to_string())
-                            .event(&ev.event_type)
-                            .data(data);
-                        if sse_tx.send(Ok(item)).await.is_err() {
-                            return;
-                        }
-                    }
+            for ev in pump.pump_increment().await {
+                let Ok(data) = serde_json::to_string(&ev) else {
+                    continue;
+                };
+                let item = SseEvent::default()
+                    .id(ev.seq.to_string())
+                    .event(&ev.event_type)
+                    .data(data);
+                if sse_tx.send(Ok(item)).await.is_err() {
+                    break 'pump;
                 }
+            }
+            if pump.is_terminal().await {
+                break;
             }
         }
     });

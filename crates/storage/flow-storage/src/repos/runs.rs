@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use deadpool_postgres::Pool;
-use flow_protocol::RunStatus;
+use flow_protocol::{PauseMode, RunStatus};
 use serde::{Deserialize, Serialize};
 use tokio_postgres::Row;
 use uuid::Uuid;
@@ -33,6 +33,10 @@ pub struct RunRow {
     pub execution_generation: i32,
     pub pause_requested: bool,
     pub cancel_requested: bool,
+    pub pause_mode: String,
+    pub runtime_breakpoints: serde_json::Value,
+    pub pending_jump: Option<serde_json::Value>,
+    pub taken_over_by: Option<Uuid>,
     pub usage_totals: serde_json::Value,
     pub error: Option<String>,
     pub started_at: Option<DateTime<Utc>>,
@@ -65,6 +69,10 @@ impl RunRow {
             execution_generation: r.get("execution_generation"),
             pause_requested: r.get("pause_requested"),
             cancel_requested: r.get("cancel_requested"),
+            pause_mode: r.get("pause_mode"),
+            runtime_breakpoints: r.get("runtime_breakpoints"),
+            pending_jump: r.get("pending_jump"),
+            taken_over_by: r.get("taken_over_by"),
             usage_totals: r.get("usage_totals"),
             error: r.get("error"),
             started_at: r.get("started_at"),
@@ -75,7 +83,7 @@ impl RunRow {
     }
 }
 
-const RUN_COLS: &str = "id, project_id, workflow_id, workflow_revision, parent_run_id, triggered_by, sandbox_id, repository_id, base_branch, work_branch, git_commit_sha, issue_id, status, workflow_snapshot, inputs, variables, owner_worker_id, lease_until, execution_generation, pause_requested, cancel_requested, usage_totals, error, started_at, finished_at, created_at, updated_at";
+pub(crate) const RUN_COLS: &str = "id, project_id, workflow_id, workflow_revision, parent_run_id, triggered_by, sandbox_id, repository_id, base_branch, work_branch, git_commit_sha, issue_id, status, workflow_snapshot, inputs, variables, owner_worker_id, lease_until, execution_generation, pause_requested, cancel_requested, pause_mode, runtime_breakpoints, pending_jump, taken_over_by, usage_totals, error, started_at, finished_at, created_at, updated_at";
 
 /// Run 调度与节点执行状态仓储。
 #[derive(Clone)]
@@ -320,6 +328,8 @@ impl RunsRepo {
                 variables = $5,
                 usage_totals = $6,
                 error = $7,
+                pause_requested = CASE WHEN $4 = 'running' THEN pause_requested ELSE FALSE END,
+                taken_over_by = CASE WHEN $4 IN ('succeeded', 'failed', 'cancelled') THEN NULL ELSE taken_over_by END,
                 owner_worker_id = NULL,
                 lease_until = NULL,
                 finished_at = {finished_sql},
@@ -372,28 +382,8 @@ impl RunsRepo {
     }
 
     pub async fn request_pause(&self, run_id: Uuid, pause: bool) -> Result<(), StorageError> {
-        let next_status = if pause { "paused" } else { "queued" };
-        let client = self
-            .pool
-            .get()
+        self.request_pause_with_mode(run_id, pause, PauseMode::AfterCurrent)
             .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        client
-            .execute(
-                r#"
-                UPDATE runs
-                SET pause_requested = $2,
-                    status = CASE WHEN status IN ('queued', 'running', 'paused') THEN $3 ELSE status END,
-                    owner_worker_id = CASE WHEN $2 THEN owner_worker_id ELSE NULL END,
-                    lease_until = CASE WHEN $2 THEN lease_until ELSE NULL END,
-                    updated_at = NOW()
-                WHERE id = $1
-                "#,
-                &[&run_id, &pause, &next_status],
-            )
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(())
     }
 
     pub async fn request_cancel(&self, run_id: Uuid) -> Result<(), StorageError> {
@@ -407,8 +397,8 @@ impl RunsRepo {
                 r#"
                 UPDATE runs
                 SET cancel_requested = TRUE,
-                    status = CASE WHEN status IN ('queued', 'paused', 'waiting_approval') THEN 'cancelled' ELSE status END,
-                    finished_at = CASE WHEN status IN ('queued', 'paused', 'waiting_approval') THEN NOW() ELSE finished_at END,
+                    status = CASE WHEN status IN ('queued', 'paused', 'waiting_input', 'waiting_approval') THEN 'cancelled' ELSE status END,
+                    finished_at = CASE WHEN status IN ('queued', 'paused', 'waiting_input', 'waiting_approval') THEN NOW() ELSE finished_at END,
                     updated_at = NOW()
                 WHERE id = $1
                 "#,
@@ -419,7 +409,7 @@ impl RunsRepo {
         Ok(())
     }
 
-    /// 在审批通过或返工重启时把 Run 重新置为 `queued` 并清除旧 Lease。
+    /// 在审批通过、输入提交或返工重启时把 Run 重新置为 `queued` 并清除旧 Lease。
     pub async fn requeue_run(
         &self,
         run_id: Uuid,
@@ -439,8 +429,9 @@ impl RunsRepo {
                     owner_worker_id = NULL,
                     lease_until = NULL,
                     pause_requested = FALSE,
+                    taken_over_by = NULL,
                     updated_at = NOW()
-                WHERE id = $1 AND status IN ('waiting_approval', 'paused', 'failed')
+                WHERE id = $1 AND status IN ('waiting_input', 'waiting_approval', 'paused', 'failed')
                 "#,
                 &[&run_id, &variables],
             )

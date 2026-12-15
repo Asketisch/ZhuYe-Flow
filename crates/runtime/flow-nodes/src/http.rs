@@ -142,10 +142,8 @@ impl NodeExecutor for HttpExecutor {
             gate_result: Some(GateResult {
                 decision: GateDecision::Pass,
                 reason: format!("HTTP {status_code} 响应正常"),
-                action_required: None,
                 summary: Some(clean_body),
-                findings: vec![],
-                route: vec![],
+                ..Default::default()
             }),
             usage: Default::default(),
         })
@@ -192,6 +190,7 @@ mod tests {
             join_rule: Default::default(),
             policy: Default::default(),
             ui: None,
+            interaction: Default::default(),
         };
         let ctx = NodeRunContext {
             run_id: uuid::Uuid::new_v4(),

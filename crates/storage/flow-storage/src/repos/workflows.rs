@@ -27,7 +27,12 @@ pub struct WorkflowRow {
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// 命名运行端点（Deploy as API）：全局唯一、非空即可被 `/run/{endpoint_name}` 触发。
+    pub endpoint_name: Option<String>,
 }
+
+/// workflows 全列清单（新增列时与 `from_row` 同步维护）。
+const WF_COLS: &str = "id, project_id, key, name, description, is_blueprint, extends_ref, status, current_revision, published_revision, source_toml, resolved_ir, created_by, created_at, updated_at, endpoint_name";
 
 impl WorkflowRow {
     pub(crate) fn from_row(r: &Row) -> Self {
@@ -47,6 +52,7 @@ impl WorkflowRow {
             created_by: r.get("created_by"),
             created_at: r.get("created_at"),
             updated_at: r.get("updated_at"),
+            endpoint_name: r.get("endpoint_name"),
         }
     }
 }
@@ -126,7 +132,7 @@ impl WorkflowsRepo {
                     status = CASE WHEN $8 = 'published' THEN 'published' ELSE workflows.status END,
                     published_revision = CASE WHEN $8 = 'published' THEN workflows.current_revision + 1 ELSE workflows.published_revision END,
                     updated_at = NOW()
-                RETURNING id, project_id, key, name, description, is_blueprint, extends_ref, status, current_revision, published_revision, source_toml, resolved_ir, created_by, created_at, updated_at
+                RETURNING id, project_id, key, name, description, is_blueprint, extends_ref, status, current_revision, published_revision, source_toml, resolved_ir, created_by, created_at, updated_at, endpoint_name
                 "#,
                 &[
                     &id,
@@ -190,7 +196,7 @@ impl WorkflowsRepo {
         let rows = client
             .query(
                 r#"
-                SELECT id, project_id, key, name, description, is_blueprint, extends_ref, status, current_revision, published_revision, source_toml, resolved_ir, created_by, created_at, updated_at
+                SELECT id, project_id, key, name, description, is_blueprint, extends_ref, status, current_revision, published_revision, source_toml, resolved_ir, created_by, created_at, updated_at, endpoint_name
                 FROM workflows
                 WHERE (project_id = $1) OR ($2 AND is_blueprint = TRUE)
                 ORDER BY is_blueprint DESC, updated_at DESC
@@ -210,7 +216,7 @@ impl WorkflowsRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let row = client
             .query_opt(
-                "SELECT id, project_id, key, name, description, is_blueprint, extends_ref, status, current_revision, published_revision, source_toml, resolved_ir, created_by, created_at, updated_at FROM workflows WHERE id = $1",
+                &format!("SELECT {WF_COLS} FROM workflows WHERE id = $1"),
                 &[&id],
             )
             .await
@@ -231,7 +237,7 @@ impl WorkflowsRepo {
         let row = client
             .query_opt(
                 r#"
-                SELECT id, project_id, key, name, description, is_blueprint, extends_ref, status, current_revision, published_revision, source_toml, resolved_ir, created_by, created_at, updated_at
+                SELECT id, project_id, key, name, description, is_blueprint, extends_ref, status, current_revision, published_revision, source_toml, resolved_ir, created_by, created_at, updated_at, endpoint_name
                 FROM workflows
                 WHERE key = $2 AND (project_id = $1 OR (is_blueprint = TRUE AND project_id IS NULL))
                 ORDER BY CASE WHEN project_id = $1 THEN 0 ELSE 1 END
@@ -273,5 +279,65 @@ impl WorkflowsRepo {
                 created_at: r.get("created_at"),
             })
             .collect())
+    }
+
+    /// 绑定或清除工作流的命名运行端点。
+    ///
+    /// 端点名全局唯一（数据库部分唯一索引兜底）；传 `None` 即解绑。
+    /// 唯一冲突返回 `StorageError::Conflict`，由上层转换为 409。
+    pub async fn set_endpoint_name(
+        &self,
+        workflow_id: Uuid,
+        endpoint_name: Option<&str>,
+    ) -> Result<Option<WorkflowRow>, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = client
+            .query_opt(
+                r#"
+                UPDATE workflows
+                SET endpoint_name = $2, updated_at = NOW()
+                WHERE id = $1
+                RETURNING id, project_id, key, name, description, is_blueprint, extends_ref, status, current_revision, published_revision, source_toml, resolved_ir, created_by, created_at, updated_at, endpoint_name
+                "#,
+                &[&workflow_id, &endpoint_name],
+            )
+            .await
+            .map_err(|e| {
+                if e.as_db_error().is_some_and(|db| db.constraint().is_some()) {
+                    StorageError::Conflict("端点名已被其他工作流占用".to_string())
+                } else {
+                    StorageError::Backend(e.to_string())
+                }
+            })?;
+        Ok(row.as_ref().map(WorkflowRow::from_row))
+    }
+
+    /// 按命名端点查找**已发布**工作流（Deploy as API 触发入口）。
+    ///
+    /// 仅 `status = 'published'` 且 `endpoint_name` 精确匹配的行可见；
+    /// 草稿与蓝图不暴露为运行端点。
+    pub async fn get_published_by_endpoint_name(
+        &self,
+        endpoint_name: &str,
+    ) -> Result<Option<WorkflowRow>, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = client
+            .query_opt(
+                &format!(
+                    "SELECT {WF_COLS} FROM workflows WHERE endpoint_name = $1 AND status = 'published'"
+                ),
+                &[&endpoint_name],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(row.as_ref().map(WorkflowRow::from_row))
     }
 }

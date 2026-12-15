@@ -933,6 +933,7 @@ export function StudioPage({
         harnesses={harnesses}
         workflows={workflows}
         allNodeIds={ir.nodes.map((n) => n.id)}
+        edges={ir.edges}
         onPatchNode={patchSelectedNode}
         onRenameNodeId={renameSelectedNodeId}
         onToggleFinally={() => {

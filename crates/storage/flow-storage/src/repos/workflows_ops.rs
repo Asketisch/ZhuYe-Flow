@@ -51,7 +51,7 @@ impl WorkflowsRepo {
                     published_revision = current_revision,
                     updated_at = NOW()
                 WHERE id = $1
-                RETURNING id, project_id, key, name, description, is_blueprint, extends_ref, status, current_revision, published_revision, source_toml, resolved_ir, created_by, created_at, updated_at
+                RETURNING id, project_id, key, name, description, is_blueprint, extends_ref, status, current_revision, published_revision, source_toml, resolved_ir, created_by, created_at, updated_at, endpoint_name
                 "#,
                 &[&id],
             )
@@ -109,7 +109,7 @@ impl WorkflowsRepo {
         }
         let has_active_runs: bool = client
             .query_one(
-                "SELECT EXISTS (SELECT 1 FROM runs WHERE workflow_id = $1 AND status IN ('queued', 'running', 'paused', 'waiting_approval'))",
+                "SELECT EXISTS (SELECT 1 FROM runs WHERE workflow_id = $1 AND status IN ('queued', 'running', 'paused', 'waiting_input', 'waiting_approval'))",
                 &[&id],
             )
             .await

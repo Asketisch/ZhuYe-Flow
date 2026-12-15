@@ -7,7 +7,7 @@ use axum::routing::{delete, get, post, put};
 use crate::AppState;
 use crate::routes::{
     account_settings, assistant, bots_rooms, eval_evolution, governance, knowledge_markets,
-    mcp_tools_ext, previews_issues, runners, schedules_ext, workspace,
+    mcp_tools_ext, previews_issues, pricing, run_interactions, runners, schedules_ext, workspace,
 };
 
 /// 将个人设置、治理、知识库、市场、通知通道、预览、AI 工作台、评估/进化与 Runners 路由挂载至 `/api/v1`。
@@ -174,6 +174,20 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
         )
         .route("/runs/{id}/takeover", post(previews_issues::takeover_run))
         .route("/runs/{id}/release", post(previews_issues::release_run))
+        // 全节点暂停断点、结构化等待输入与前置节点跳转
+        .route(
+            "/runs/{id}/nodes/{node_id}/input",
+            post(run_interactions::submit_node_input),
+        )
+        .route(
+            "/runs/{id}/nodes/{node_id}/jump-targets",
+            get(run_interactions::list_jump_targets),
+        )
+        .route("/runs/{id}/jump", post(run_interactions::jump_to_node))
+        .route(
+            "/runs/{id}/breakpoints",
+            put(run_interactions::set_run_breakpoints),
+        )
         .route("/issues/{id}/reopen", post(previews_issues::reopen_issue))
         .route("/issues/{id}/close", post(previews_issues::close_issue))
         .route("/issues/{id}/clarify", post(previews_issues::clarify_issue))
@@ -267,6 +281,13 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
             "/runners/{id}/tasks",
             get(runners::list_runner_tasks).post(runners::enqueue_runner_task),
         )
+        // 模型费率卡与成本核算投影
+        .route(
+            "/pricing",
+            get(pricing::list_pricing).post(pricing::create_pricing),
+        )
+        .route("/pricing/{id}", delete(pricing::delete_pricing))
+        .route("/analytics/cost-report", get(pricing::get_cost_report))
         // AI 对话工作台
         .route("/assistant/models", get(assistant::list_assistant_models))
         .route(

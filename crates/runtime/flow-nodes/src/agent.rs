@@ -251,7 +251,11 @@ impl NodeExecutor for AgentNodeExecutor {
                 }
             };
 
-            total_usage.add_assign(&outcome.usage);
+            // 为本轮用量标注执行器与模型归属，供成本核算按费率卡匹配。
+            let mut iter_usage = outcome.usage;
+            iter_usage.provider = harness_id.clone();
+            iter_usage.model = resolved_model.clone().unwrap_or_default();
+            total_usage.add_assign(&iter_usage);
             last_output = outcome.final_output;
             let mut gate = sink.take();
             if gate.is_none() {
@@ -260,10 +264,9 @@ impl NodeExecutor for AgentNodeExecutor {
                     gate = Some(GateResult {
                         decision: GateDecision::Pass,
                         reason: "通过旁路路由文件推进".to_string(),
-                        action_required: None,
                         summary: Some(last_output.clone()),
-                        findings: vec![],
                         route: file_routes,
+                        ..Default::default()
                     });
                 }
             }
@@ -272,10 +275,8 @@ impl NodeExecutor for AgentNodeExecutor {
                 last_gate = Some(gate.unwrap_or_else(|| GateResult {
                     decision: GateDecision::Pass,
                     reason: "Agent 节点执行完成".to_string(),
-                    action_required: None,
                     summary: Some(last_output.clone()),
-                    findings: vec![],
-                    route: vec![],
+                    ..Default::default()
                 }));
                 break;
             }
@@ -288,10 +289,8 @@ impl NodeExecutor for AgentNodeExecutor {
                 last_gate = Some(gate.unwrap_or_else(|| GateResult {
                     decision: GateDecision::Pass,
                     reason: "Agent 与全部验证门禁均已通过".to_string(),
-                    action_required: None,
                     summary: Some(last_output.clone()),
-                    findings: vec![],
-                    route: vec![],
+                    ..Default::default()
                 }));
                 break;
             }
@@ -329,6 +328,7 @@ impl NodeExecutor for AgentNodeExecutor {
                 summary: Some(last_output.clone()),
                 findings,
                 route: gate.map(|g| g.route).unwrap_or_default(),
+                ..Default::default()
             });
         }
 
@@ -395,6 +395,7 @@ mod tests {
             join_rule: Default::default(),
             policy: Default::default(),
             ui: None,
+            interaction: Default::default(),
         };
 
         let ctx = NodeRunContext {

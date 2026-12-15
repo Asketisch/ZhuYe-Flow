@@ -168,12 +168,98 @@ export interface AgentSelfLoopPolicy {
   on_exhausted: string;
 }
 
+export type InputFieldType =
+  | "text"
+  | "textarea"
+  | "number"
+  | "boolean"
+  | "select"
+  | "multi_select"
+  | "json"
+  | "secret";
+
+export interface InputFieldSpec {
+  name: string;
+  label: string;
+  field_type: InputFieldType;
+  required?: boolean;
+  default?: unknown;
+  options?: string[];
+  placeholder?: string | null;
+  description?: string | null;
+  promote_to_var?: boolean;
+}
+
+export interface NodeInputSpec {
+  prompt: string;
+  fields?: InputFieldSpec[];
+  assignee_roles?: string[];
+  assignee_users?: string[];
+}
+
+export interface NodeInteractionSpec {
+  pause_before?: boolean;
+  pause_after?: boolean;
+  before_input?: NodeInputSpec | null;
+  after_input?: NodeInputSpec | null;
+}
+
+export type PauseMode = "after_current" | "immediate";
+export type WorkspaceJumpPolicy = "keep" | "rollback_git";
+
+export interface RuntimeBreakpoints {
+  before: string[];
+  after: string[];
+}
+
+export interface PendingJumpSpec {
+  from_node_id?: string | null;
+  target_node_id: string;
+  reason?: string;
+  feedback?: string | null;
+  inputs?: Record<string, unknown>;
+  variables_patch?: Record<string, unknown>;
+  workspace_policy?: WorkspaceJumpPolicy;
+}
+
+export interface JumpTargetCandidate {
+  node_id: string;
+  title: string;
+  kind: string;
+  status?: string | null;
+  distance: number;
+  is_self: boolean;
+  reset_nodes: string[];
+  stale_artifact_count: number;
+  git_head_sha?: string | null;
+}
+
+export interface GateFindingSpec {
+  severity: "info" | "warning" | "error";
+  code: string;
+  message: string;
+  file?: string | null;
+  line?: number | null;
+}
+
+export interface GateResultPayload {
+  decision?: "pass" | "rework" | "need_human" | "reject";
+  reason?: string;
+  findings?: GateFindingSpec[];
+  route?: string | null;
+  jump_to?: string | null;
+  input_schema?: InputFieldSpec[];
+  artifacts?: unknown[];
+  usage?: Record<string, unknown> | null;
+}
+
 export interface NodeExecutionPolicy {
   timeout_secs?: number | null;
   max_retries?: number;
   max_reworks?: number;
   max_runs?: number | null;
   reject_to?: string | null;
+  allowed_jump_targets?: string[];
 }
 
 export interface ArtifactContract {
@@ -210,6 +296,7 @@ export interface NodeSpec {
   join_rule?: "all_success" | "none_failed_min_one_success" | "any_success";
   policy?: NodeExecutionPolicy;
   ui?: { x: number; y: number } | null;
+  interaction?: NodeInteractionSpec | null;
 }
 
 export interface SandboxSpec {
@@ -301,6 +388,8 @@ export interface WorkflowRecord {
   source_toml: string;
   resolved_ir: WorkflowIr;
   updated_at: string;
+  /** 命名运行端点（Deploy as API）：绑定后可经 /api/v1/run/{endpoint_name} 触发。 */
+  endpoint_name?: string | null;
 }
 
 export interface WorkflowRevisionRecord {
@@ -329,6 +418,10 @@ export interface TokenUsage {
   cache_read_tokens: number;
   cache_write_tokens: number;
   cost_usd: number;
+  /** 产生该用量的执行器（Harness）标识；历史数据为空串。 */
+  provider?: string;
+  /** 产生该用量的模型标识，与 provider 共同定位费率卡条目。 */
+  model?: string;
 }
 
 export interface RunRecord {
@@ -350,6 +443,9 @@ export interface RunRecord {
   execution_pool?: string;
   run_kind?: string;
   taken_over_by?: string | null;
+  pause_mode?: PauseMode;
+  runtime_breakpoints?: RuntimeBreakpoints;
+  pending_jump?: PendingJumpSpec | null;
   error?: string | null;
   created_at: string;
   started_at?: string | null;
@@ -365,6 +461,10 @@ export interface NodeRunRecord {
   status: string;
   is_finally: boolean;
   outputs: Record<string, unknown>;
+  gate_result?: GateResultPayload | null;
+  route_decision?: string | null;
+  interaction_phase?: "before" | "after" | string | null;
+  git_head_sha?: string | null;
   error?: string | null;
   started_at?: string | null;
   finished_at?: string | null;
@@ -393,6 +493,11 @@ export interface ApprovalRecord {
   decision?: string | null;
   feedback?: string | null;
   reject_to?: string | null;
+  interaction_kind?: "approval" | "breakpoint" | "input" | string;
+  interaction_phase?: "before" | "after" | string;
+  input_schema?: InputFieldSpec[];
+  input_values?: Record<string, unknown>;
+  node_attempt?: number | null;
   lock_version: number;
   created_at: string;
 }

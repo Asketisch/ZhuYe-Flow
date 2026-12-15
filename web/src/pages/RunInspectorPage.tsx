@@ -2,15 +2,19 @@ import { useEffect, useMemo, useState } from "react";
 import { fetchSseStream, flowApi, getStoredToken } from "../api/client";
 import { flowExtApi } from "../api/clientExt";
 import { FlowCanvas } from "../components/FlowCanvas";
+import { JumpBackModal } from "../components/JumpBackModal";
+import { NodeInteractionPanel } from "../components/NodeInteractionPanel";
 import { DiffViewer } from "../components/ui/DiffViewer";
 import { RichMarkdown } from "../components/ui/RichMarkdown";
 import { useUiFeedback } from "../components/ui/ToastProvider";
 import { WorkspacePane } from "../components/WorkspacePane";
+import { toggleRuntimeBreakpoint } from "../studio/dagControls";
 import type { I18nDict } from "../i18n/translations";
 import type {
   ApprovalRecord,
   ArtifactRecord,
   NodeRunRecord,
+  PauseMode,
   RunEventRecord,
   RunRecord,
   SandboxRecord,
@@ -56,8 +60,11 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
   const [activeTab, setActiveTab] = useState<"events" | "workspace" | "artifacts" | "preview" | "eval">("events");
   const [previewInfo, setPreviewInfo] = useState<RunPreviewItem | null>(null);
   const [runEval, setRunEval] = useState<RunEvaluationItem | null>(null);
-  const [inlineFeedback, setInlineFeedback] = useState("");
-  const [rejectTarget, setRejectTarget] = useState("");
+  const [pauseMode, setPauseMode] = useState<PauseMode>("after_current");
+  const [jumpModalFromNode, setJumpModalFromNode] = useState<string | null | undefined>(undefined);
+  const [patchResumeOpen, setPatchResumeOpen] = useState(false);
+  const [resumePatchJson, setResumePatchJson] = useState("{}");
+  const [resumeFeedback, setResumeFeedback] = useState("");
 
   const [selectedArtifact, setSelectedArtifact] = useState<ArtifactRecord | null>(null);
   const [artifactText, setArtifactText] = useState<string | null>(null);
@@ -129,8 +136,13 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
 
   const liveStatuses = useMemo(() => {
     const map: Record<string, string> = {};
+    const bestAttempt: Record<string, number> = {};
     for (const nr of nodeRuns) {
-      map[nr.node_id] = nr.status;
+      const prev = bestAttempt[nr.node_id] ?? -1;
+      if (nr.attempt >= prev) {
+        bestAttempt[nr.node_id] = nr.attempt;
+        map[nr.node_id] = nr.status;
+      }
     }
     return map;
   }, [nodeRuns]);
@@ -165,7 +177,6 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
     });
   }, [runs, runFilter, runStatusFilter]);
 
-  const pendingApproval = approvals.find((a) => a.status === "pending") ?? null;
   const visibleArtifacts = showStaleArtifacts ? artifacts : artifacts.filter((a) => !a.is_stale);
 
   async function inspectArtifact(a: ArtifactRecord) {
@@ -212,9 +223,60 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
   async function handleControl(action: "pause" | "resume" | "cancel" | "rerun") {
     if (!selectedRunId) return;
     try {
-      await flowApi.controlRun(selectedRunId, action);
+      if (action === "pause") {
+        await flowExtApi.pauseRunWithMode(selectedRunId, pauseMode);
+      } else {
+        await flowApi.controlRun(selectedRunId, action);
+      }
       ui.success(`已发送 ${action} 指令`);
       await loadDetail(selectedRunId);
+      onRefresh();
+    } catch (e) {
+      ui.error(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function handleToggleBreakpoint(phase: "before" | "after", nodeId: string) {
+    if (!run) return;
+    const next = toggleRuntimeBreakpoint(run.runtime_breakpoints, phase, nodeId);
+    try {
+      await flowExtApi.setRunBreakpoints(run.id, next);
+      ui.success(
+        `已更新节点 #${nodeId} ${phase === "before" ? "前断点" : "后断点"}`,
+      );
+      await loadDetail(run.id);
+    } catch (e) {
+      ui.error(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function handleResumeWithPatch() {
+    if (!run) return;
+    let patchObj: Record<string, unknown> | undefined;
+    const trimmed = resumePatchJson.trim();
+    if (trimmed && trimmed !== "{}") {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          ui.error("变量补丁必须是 JSON 对象");
+          return;
+        }
+        patchObj = parsed as Record<string, unknown>;
+      } catch {
+        ui.error("变量补丁 JSON 无效");
+        return;
+      }
+    }
+    try {
+      await flowExtApi.resumeRunWithPatch(run.id, {
+        variables_patch: patchObj,
+        feedback: resumeFeedback.trim() || undefined,
+        node_id: filterNode || undefined,
+      });
+      setPatchResumeOpen(false);
+      setResumeFeedback("");
+      ui.success("已注入补丁并恢复运行");
+      await loadDetail(run.id);
       onRefresh();
     } catch (e) {
       ui.error(e instanceof Error ? e.message : String(e));
@@ -257,7 +319,8 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
     }
   }
 
-  const gateResult = selectedNodeRun?.outputs?.gate_result as
+  const gateResult = selectedNodeRun?.gate_result ?? undefined;
+  const legacyShellGate = selectedNodeRun?.outputs?.gate_result as
     | { passed?: boolean; results?: Array<{ name: string; command: string; exit_code: number; passed: boolean }> }
     | undefined;
 
@@ -281,6 +344,8 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
         >
           <option value="all">全部状态</option>
           <option value="running">running</option>
+          <option value="paused">paused</option>
+          <option value="waiting_input">waiting_input</option>
           <option value="waiting_approval">waiting_approval</option>
           <option value="succeeded">succeeded</option>
           <option value="failed">failed</option>
@@ -332,9 +397,31 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
                 )}
               </div>
 
-              <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", alignItems: "center" }}>
+                <select
+                  className="zf-select"
+                  style={{ width: "auto", fontSize: "0.78rem" }}
+                  value={pauseMode}
+                  onChange={(e) => setPauseMode(e.target.value as PauseMode)}
+                  title="暂停策略"
+                >
+                  <option value="after_current">{dict.pauseAfterCurrent}</option>
+                  <option value="immediate">{dict.pauseImmediate}</option>
+                </select>
                 <button className="zf-btn" onClick={() => void handleControl("pause")}>{dict.pause}</button>
                 <button className="zf-btn" onClick={() => void handleControl("resume")}>{dict.resume}</button>
+                <button
+                  className="zf-btn"
+                  onClick={() => setPatchResumeOpen((v) => !v)}
+                >
+                  {dict.resumeWithPatch}
+                </button>
+                <button
+                  className="zf-btn"
+                  onClick={() => setJumpModalFromNode(filterNode || null)}
+                >
+                  {dict.jumpBackAction}
+                </button>
                 <button
                   className="zf-btn"
                   onClick={() =>
@@ -362,101 +449,50 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
                   <strong>运行失败原因：</strong> {run.error}
                 </div>
               )}
+
+              {patchResumeOpen && (
+                <div style={{ padding: "0.65rem", borderRadius: 8, background: "var(--bg-subtle)", display: "grid", gap: "0.45rem" }}>
+                  <div style={{ fontSize: "0.8rem", fontWeight: 600 }}>带变量补丁与人工指引恢复 Run</div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem" }}>
+                    <input
+                      className="zf-input"
+                      placeholder="补充人工指引 (写入 human_guidance，可选)"
+                      value={resumeFeedback}
+                      onChange={(e) => setResumeFeedback(e.target.value)}
+                    />
+                    <input
+                      className="zf-input"
+                      style={{ fontFamily: "var(--font-mono)" }}
+                      placeholder='变量补丁 JSON，例如 {"retry_hint": "v2"}'
+                      value={resumePatchJson}
+                      onChange={(e) => setResumePatchJson(e.target.value)}
+                    />
+                  </div>
+                  <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                    <button className="zf-btn" onClick={() => setPatchResumeOpen(false)}>取消</button>
+                    <button className="zf-btn zf-btn-primary" onClick={() => void handleResumeWithPatch()}>
+                      确认注入并恢复
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
-            {pendingApproval && (
-              <div className="zf-card" style={{ borderColor: "var(--status-warning)", display: "grid", gap: "0.5rem" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <strong>人工审批关口等待中 · 节点 `{pendingApproval.node_id}`</strong>
-                  <span className="zf-badge">lock v{pendingApproval.lock_version}</span>
-                </div>
-                <div style={{ fontSize: "0.84rem", color: "var(--text-muted)" }}>{pendingApproval.prompt}</div>
-                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
-                  <input
-                    className="zf-input"
-                    style={{ flex: "1 1 220px" }}
-                    placeholder="审批意见或返工指导（可选）"
-                    value={inlineFeedback}
-                    onChange={(e) => setInlineFeedback(e.target.value)}
-                  />
-                  <select
-                    className="zf-select"
-                    style={{ width: 170 }}
-                    value={rejectTarget}
-                    onChange={(e) => setRejectTarget(e.target.value)}
-                  >
-                    <option value="">默认驳回目标</option>
-                    {run.workflow_snapshot.workflow.nodes.map((n) => (
-                      <option key={n.id} value={n.id}>
-                        退回至: {n.title || n.id}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    className="zf-btn zf-btn-primary"
-                    onClick={() =>
-                      void flowApi
-                        .decideApproval(pendingApproval.id, {
-                          decision: "approve",
-                          feedback: inlineFeedback || undefined,
-                          lock_version: pendingApproval.lock_version,
-                        })
-                        .then(() => {
-                          setInlineFeedback("");
-                          ui.success("已批准放行");
-                          return loadDetail(run.id);
-                        })
-                        .catch((e) => ui.error(String(e)))
-                    }
-                  >
-                    {dict.approve}
-                  </button>
-                  <button
-                    className="zf-btn"
-                    onClick={() =>
-                      void flowApi
-                        .decideApproval(pendingApproval.id, {
-                          decision: "guide",
-                          feedback: inlineFeedback || "请按审查建议修正后继续",
-                          lock_version: pendingApproval.lock_version,
-                        })
-                        .then(() => {
-                          setInlineFeedback("");
-                          ui.info("已引导重跑");
-                          return loadDetail(run.id);
-                        })
-                        .catch((e) => ui.error(String(e)))
-                    }
-                  >
-                    {dict.guide}
-                  </button>
-                  <button
-                    className="zf-btn zf-btn-danger"
-                    onClick={() =>
-                      void flowApi
-                        .decideApproval(pendingApproval.id, {
-                          decision: "reject",
-                          feedback: inlineFeedback || undefined,
-                          reject_to: rejectTarget || undefined,
-                          lock_version: pendingApproval.lock_version,
-                        })
-                        .then(() => {
-                          setInlineFeedback("");
-                          ui.info("已驳回返工");
-                          return loadDetail(run.id);
-                        })
-                        .catch((e) => ui.error(String(e)))
-                    }
-                  >
-                    {dict.reject}
-                  </button>
-                </div>
-              </div>
-            )}
+            <NodeInteractionPanel
+              run={run}
+              approvals={approvals}
+              ir={run.workflow_snapshot.workflow}
+              onDone={async () => {
+                await loadDetail(run.id);
+                onRefresh();
+              }}
+              onNotify={{ success: ui.success, error: ui.error }}
+            />
 
             <FlowCanvas
               ir={run.workflow_snapshot.workflow}
               liveStatuses={liveStatuses}
+              breakpoints={run.runtime_breakpoints}
               selectedNodeId={filterNode}
               height={320}
               onSelectNode={(nid) => setFilterNode(nid?.replace(/^finally::/, "") ?? null)}
@@ -472,6 +508,14 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
                         <span className="zf-badge">{selectedNodeRun.status}</span>
                         <span className="zf-badge">attempt #{selectedNodeRun.attempt}</span>
                         <span className="zf-badge">rework {selectedNodeRun.rework_count}</span>
+                        {selectedNodeRun.interaction_phase && (
+                          <span className="zf-badge">phase: {selectedNodeRun.interaction_phase}</span>
+                        )}
+                        {selectedNodeRun.git_head_sha && (
+                          <span className="zf-badge" style={{ fontFamily: "var(--font-mono)" }}>
+                            git {selectedNodeRun.git_head_sha.slice(0, 8)}
+                          </span>
+                        )}
                       </>
                     )}
                   </div>
@@ -481,6 +525,21 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
                         {dict.passNode}
                       </button>
                     )}
+                    <button
+                      className={`zf-btn ${run.runtime_breakpoints?.before?.includes(filterNode) ? "zf-btn-primary" : ""}`}
+                      onClick={() => void handleToggleBreakpoint("before", filterNode)}
+                    >
+                      {dict.breakpointBefore}
+                    </button>
+                    <button
+                      className={`zf-btn ${run.runtime_breakpoints?.after?.includes(filterNode) ? "zf-btn-primary" : ""}`}
+                      onClick={() => void handleToggleBreakpoint("after", filterNode)}
+                    >
+                      {dict.breakpointAfter}
+                    </button>
+                    <button className="zf-btn" onClick={() => setJumpModalFromNode(filterNode)}>
+                      {dict.jumpBackAction}
+                    </button>
                     <button className="zf-btn" onClick={() => void handleNodeAction("retry")}>{dict.retryNode}</button>
                     <button className="zf-btn" onClick={() => void handleNodeAction("rerunFrom")}>{dict.rerunFromNode}</button>
                     <button className="zf-btn" onClick={() => setFilterNode(null)}>清除过滤</button>
@@ -491,9 +550,27 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
                     <strong>节点错误：</strong> {selectedNodeRun.error}
                   </div>
                 )}
-                {gateResult?.results && gateResult.results.length > 0 && (
+                {gateResult && (
+                  <div style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                      {gateResult.decision && (
+                        <span className="zf-badge">Gate: {gateResult.decision}</span>
+                      )}
+                      {gateResult.route && (
+                        <span className="zf-badge">route: {gateResult.route}</span>
+                      )}
+                      {gateResult.jump_to && (
+                        <span className="zf-badge" style={{ color: "var(--accent-amber)" }}>
+                          jump_to: {gateResult.jump_to}
+                        </span>
+                      )}
+                      {gateResult.reason && <span>{gateResult.reason}</span>}
+                    </div>
+                  </div>
+                )}
+                {legacyShellGate?.results && legacyShellGate.results.length > 0 && (
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {gateResult.results.map((gr, gi) => (
+                    {legacyShellGate.results.map((gr, gi) => (
                       <span
                         key={gi}
                         className="zf-badge"
@@ -508,6 +585,20 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
                   </div>
                 )}
               </div>
+            )}
+
+            {jumpModalFromNode !== undefined && (
+              <JumpBackModal
+                run={run}
+                fromNodeId={jumpModalFromNode}
+                onClose={() => setJumpModalFromNode(undefined)}
+                onJumped={async (deferred) => {
+                  ui.success(deferred ? "已登记延迟跳转请求，将在当前节点暂停后回跳" : "已重置下游子图并入队重跑");
+                  await loadDetail(run.id);
+                  onRefresh();
+                }}
+                onError={ui.error}
+              />
             )}
 
             {/* 底部五视图切换 */}

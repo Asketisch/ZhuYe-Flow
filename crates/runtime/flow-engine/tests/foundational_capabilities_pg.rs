@@ -212,6 +212,7 @@ async fn git_prep_rules_revisions_human_artifacts_workspace_rpc_and_pass_node_pg
                 join_rule: JoinRule::AllSuccess,
                 policy: NodeExecutionPolicy::default(),
                 ui: None,
+                interaction: Default::default(),
             },
             NodeSpec {
                 id: "flaky_gate".to_string(),
@@ -227,6 +228,7 @@ async fn git_prep_rules_revisions_human_artifacts_workspace_rpc_and_pass_node_pg
                 join_rule: JoinRule::AllSuccess,
                 policy: NodeExecutionPolicy::default(),
                 ui: None,
+                interaction: Default::default(),
             },
             NodeSpec {
                 id: "after_pass".to_string(),
@@ -245,6 +247,7 @@ async fn git_prep_rules_revisions_human_artifacts_workspace_rpc_and_pass_node_pg
                 join_rule: JoinRule::AllSuccess,
                 policy: NodeExecutionPolicy::default(),
                 ui: None,
+                interaction: Default::default(),
             },
         ],
         edges: vec![

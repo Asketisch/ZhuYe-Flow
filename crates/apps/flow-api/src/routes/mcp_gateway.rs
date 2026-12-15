@@ -13,7 +13,7 @@ use crate::auth::AuthUser;
 use crate::routes::analytics::{AnalyticsQuery, get_analytics};
 use crate::routes::approvals::{ListApprovalsQuery, list_approvals};
 use crate::routes::assets_extra::preflight_workflow_by_id;
-use crate::routes::catalog::{ProjectScopeQuery, get_workflow, list_workflows};
+use crate::routes::catalog::ProjectScopeQuery;
 use crate::routes::issues::{CreateIssueReq, ListIssuesQuery, create_issue, list_issues};
 use crate::routes::repositories::list_repositories;
 use crate::routes::run_control::{
@@ -25,6 +25,7 @@ use crate::routes::runs::{
     start_workflow_run_internal,
 };
 use crate::routes::sandboxes::{ListSandboxesQuery, list_sandboxes};
+use crate::routes::workflows::{get_workflow, list_workflows};
 
 fn tool_defs() -> Value {
     json!([
@@ -252,6 +253,11 @@ async fn invoke_mcp_tool(
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string),
                 reject_to: None,
+                node_id: args
+                    .get("node_id")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string),
+                values: None,
             };
             let Json(v) = approve_run(State(state), auth, Path(id), Json(req))
                 .await
@@ -270,6 +276,11 @@ async fn invoke_mcp_tool(
                     .get("reject_to")
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string),
+                node_id: args
+                    .get("node_id")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string),
+                values: None,
             };
             let Json(v) = reject_run(State(state), auth, Path(id), Json(req))
                 .await

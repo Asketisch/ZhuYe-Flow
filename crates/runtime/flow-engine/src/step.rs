@@ -1,7 +1,7 @@
 #![deny(warnings)]
 //! 单步调度辅助：入边汇合就绪计算、Skipped 传播与节点完成态归并。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::Utc;
 use flow_domain::{eval_skip_condition_strict, evaluate_join_readiness, redact_json_value};
@@ -9,15 +9,17 @@ use flow_protocol::{
     EdgeSpec, FlowEventCategory, GateDecision, NodeRunStatus, NodeSpec, TokenUsage, WorkflowIr,
 };
 use flow_storage::RunRow;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::EngineError;
 use crate::WorkflowEngine;
+use crate::interaction::apply_after_interaction_if_needed;
 use crate::node_exec::SingleNodeOutcome;
 use crate::resume::{compute_route_for_node, mark_skipped_node};
-use crate::rework::trigger_rework;
+use crate::rework::{JumpRequestOptions, JumpTriggerSource, trigger_jump_back};
 use crate::state::{
-    RunRuntimeState, emit_flow_event, persist_node_run, record_node_outputs_in_vars,
+    RunRuntimeState, emit_flow_event, persist_node_run, persist_node_run_full,
+    record_node_outputs_in_vars,
 };
 
 fn collect_upstream_states(
@@ -110,7 +112,7 @@ pub async fn propagate_and_collect_ready(
     Ok((ready, None))
 }
 
-/// 归并单个并发完成的节点产出，处理返工触发、产物缓存、路由激活与失败判定。
+/// 归并单个并发完成的节点产出，处理动态/静态返工跳转、执行后交互挂起、产物缓存与失败判定。
 #[allow(clippy::too_many_arguments)]
 pub async fn process_joined_outcome(
     engine: &WorkflowEngine,
@@ -119,10 +121,15 @@ pub async fn process_joined_outcome(
     edges: &[EdgeSpec],
     node_map: &HashMap<String, NodeSpec>,
     state: &mut RunRuntimeState,
+    batch_reset_nodes: &mut BTreeSet<String>,
     nid: String,
     attempt: i32,
     res: Result<SingleNodeOutcome, EngineError>,
 ) -> Result<Option<String>, EngineError> {
+    if batch_reset_nodes.contains(&nid) {
+        return Ok(None);
+    }
+
     let node_spec = node_map.get(&nid).expect("node exists");
     let outcome = match res {
         Ok(o) => o,
@@ -167,7 +174,7 @@ pub async fn process_joined_outcome(
         && gate.decision == GateDecision::Rework
     {
         let rework_cnt = state.nodes.get(&nid).map_or(0, |t| t.rework_count);
-        let _ = persist_node_run(
+        let _ = persist_node_run_full(
             engine.storage(),
             run.id,
             &nid,
@@ -175,6 +182,8 @@ pub async fn process_joined_outcome(
             rework_cnt,
             NodeRunStatus::Reworked,
             false,
+            None,
+            outcome.git_head_sha.as_deref(),
             &outcome.outputs,
             Some(gate),
             None,
@@ -185,8 +194,12 @@ pub async fn process_joined_outcome(
         )
         .await;
 
-        if let Some(target) = &node_spec.policy.reject_to {
-            trigger_rework(
+        let target_opt = gate
+            .jump_to
+            .as_deref()
+            .or(node_spec.policy.reject_to.as_deref());
+        if let Some(target) = target_opt {
+            let reset_ids = trigger_jump_back(
                 engine.storage(),
                 run.id,
                 ir,
@@ -196,14 +209,87 @@ pub async fn process_joined_outcome(
                 target,
                 &gate.reason,
                 json!(gate.findings),
+                JumpRequestOptions {
+                    source: Some(JumpTriggerSource::AutoGate),
+                    ..Default::default()
+                },
             )
             .await?;
+            for rid in reset_ids {
+                batch_reset_nodes.insert(rid);
+            }
             return Ok(None);
         }
         return Ok(Some(format!(
-            "节点 `{nid}` 要求返工，但未配置 reject_to 目标: {}",
+            "节点 `{nid}` 要求返工，但既未返回 jump_to 也未配置 reject_to 目标: {}",
             gate.reason
         )));
+    }
+
+    // 处理执行期挂起等待（Approval 节点或 GateDecision::Human）
+    if matches!(
+        outcome.status,
+        NodeRunStatus::WaitingApproval | NodeRunStatus::WaitingInput
+    ) {
+        if !outcome.promoted.is_empty() {
+            let slot = state
+                .variables
+                .entry("_pending_promoted".to_string())
+                .or_insert_with(|| json!({}));
+            if let Value::Object(map) = slot {
+                map.insert(nid.clone(), redact_json_value(&json!(outcome.promoted)));
+            }
+        }
+        let tracker = state.nodes.entry(nid.clone()).or_default();
+        tracker.status = outcome.status;
+        tracker.interaction_phase = Some("during".to_string());
+        tracker.outputs = outcome.outputs;
+        tracker.gate_result = outcome.gate_result.clone();
+        tracker.route_decision = None;
+        tracker.error = None;
+        tracker.usage.add_assign(&outcome.usage);
+        if outcome.git_head_sha.is_some() {
+            tracker.git_head_sha = outcome.git_head_sha.clone();
+        }
+        persist_node_run_full(
+            engine.storage(),
+            run.id,
+            &nid,
+            attempt,
+            tracker.rework_count,
+            outcome.status,
+            false,
+            Some("during"),
+            tracker.git_head_sha.as_deref(),
+            &tracker.outputs,
+            outcome.gate_result.as_ref(),
+            None,
+            &tracker.usage,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        return Ok(None);
+    }
+
+    // 处理执行后断点与结构化等待输入（after_input / pause_after / runtime_breakpoints.after）
+    if outcome.status == NodeRunStatus::Succeeded
+        && apply_after_interaction_if_needed(
+            engine,
+            run,
+            node_spec,
+            state,
+            attempt,
+            outcome.outputs.clone(),
+            outcome.promoted.clone(),
+            outcome.gate_result.clone(),
+            outcome.usage.clone(),
+            outcome.git_head_sha.clone(),
+        )
+        .await?
+    {
+        return Ok(None);
     }
 
     let rd = if matches!(
@@ -231,12 +317,17 @@ pub async fn process_joined_outcome(
 
     let tracker = state.nodes.entry(nid.clone()).or_default();
     tracker.status = outcome.status;
+    tracker.interaction_phase = None;
     tracker.outputs = outcome.outputs;
     tracker.gate_result = outcome.gate_result.clone();
     tracker.route_decision = rd.clone();
     tracker.error = outcome.error.clone();
+    tracker.usage.add_assign(&outcome.usage);
+    if outcome.git_head_sha.is_some() {
+        tracker.git_head_sha = outcome.git_head_sha;
+    }
 
-    persist_node_run(
+    persist_node_run_full(
         engine.storage(),
         run.id,
         &nid,
@@ -244,10 +335,12 @@ pub async fn process_joined_outcome(
         tracker.rework_count,
         outcome.status,
         false,
+        None,
+        tracker.git_head_sha.as_deref(),
         &tracker.outputs,
         outcome.gate_result.as_ref(),
         rd.as_ref(),
-        &outcome.usage,
+        &tracker.usage,
         outcome.error.as_deref(),
         None,
         Some(Utc::now()),

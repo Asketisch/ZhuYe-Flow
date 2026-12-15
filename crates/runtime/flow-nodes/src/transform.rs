@@ -64,10 +64,8 @@ impl NodeExecutor for TransformExecutor {
             gate_result: Some(GateResult {
                 decision: GateDecision::Pass,
                 reason: "transform 数据转换完成".to_string(),
-                action_required: None,
-                summary: None,
-                findings: vec![],
                 route,
+                ..Default::default()
             }),
             usage: Default::default(),
         })

@@ -183,7 +183,15 @@ pub async fn takeover_run(
     if let Some(pid) = run.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::TriggerAndOperateRun).await?;
     }
-    let _ = state.storage.runs().request_pause(run_id, true).await;
+    let _ = state
+        .storage
+        .runs()
+        .set_takeover(
+            run_id,
+            Some(auth.user_id),
+            flow_protocol::PauseMode::AfterCurrent,
+        )
+        .await;
     Ok(Json(
         json!({ "run_id": run_id, "taken_over_by": auth.user_id, "paused": true }),
     ))
@@ -203,7 +211,11 @@ pub async fn release_run(
     if let Some(pid) = run.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::TriggerAndOperateRun).await?;
     }
-    let _ = state.storage.runs().request_pause(run_id, false).await;
+    let _ = state
+        .storage
+        .runs()
+        .set_takeover(run_id, None, flow_protocol::PauseMode::AfterCurrent)
+        .await;
     let _ = state.storage.event_bus().notify_run_queued().await;
     Ok(Json(json!({ "run_id": run_id, "released": true })))
 }

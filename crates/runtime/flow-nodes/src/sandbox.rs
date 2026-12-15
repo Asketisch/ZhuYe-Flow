@@ -60,95 +60,98 @@ impl ActiveSandbox {
     pub fn uses_docker(&self) -> bool {
         self.driver == SandboxDriver::Docker && self.container_name.is_some()
     }
-}
 
-/// 为指定沙箱构建待执行的子进程 [`Command`]，并在需要时返回待清理的 Seatbelt 策略文件路径。
-pub fn build_shell_command(
-    command: &str,
-    workspace_dir: &Path,
-    scratch_dir: &Path,
-    sandbox: &ActiveSandbox,
-    extra_env: &BTreeMap<String, String>,
-    route_file_env: &str,
-) -> Result<(Command, Option<PathBuf>), NodeError> {
-    if sandbox.uses_docker() {
-        let cname = sandbox.container_name.as_deref().unwrap_or_default();
-        let mut cmd = build_docker_exec_command(
-            cname,
-            extra_env,
-            &[("ZHUYE_FLOW_ROUTE_FILE", route_file_env)],
-            "sh",
-            &["-c", command],
+    /// 构建本沙箱待执行的子进程 [`Command`]（driver 分派收口点）。
+    ///
+    /// 新增沙箱驱动时在此 match 中追加一个分支即可，调用方不再感知 driver 差异。
+    /// 返回 `(命令, 待清理的 Seatbelt 策略文件路径)`。
+    pub fn build_exec_command(
+        &self,
+        command: &str,
+        workspace_dir: &Path,
+        scratch_dir: &Path,
+        extra_env: &BTreeMap<String, String>,
+        route_file_env: &str,
+    ) -> Result<(Command, Option<PathBuf>), NodeError> {
+        if self.uses_docker() {
+            let cname = self.container_name.as_deref().unwrap_or_default();
+            let mut cmd = build_docker_exec_command(
+                cname,
+                extra_env,
+                &[("ZHUYE_FLOW_ROUTE_FILE", route_file_env)],
+                "sh",
+                &["-c", command],
+            );
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            return Ok((cmd, None));
+        }
+
+        if self.driver == SandboxDriver::Passthrough {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", command])
+                .current_dir(workspace_dir)
+                .env("ZHUYE_FLOW_ROUTE_FILE", route_file_env)
+                .envs(extra_env)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            return Ok((cmd, None));
+        }
+
+        let allow_network = !self.allowed_domains.is_empty();
+        let os_sandbox = OsSandbox::resolve(
+            Some(true),
+            vec![workspace_dir.to_path_buf(), scratch_dir.to_path_buf()],
+            allow_network,
         );
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        return Ok((cmd, None));
-    }
+        os_sandbox
+            .enforce_or_fail()
+            .map_err(|e| NodeError::Execution(format!("OS 沙箱初始化失败: {e}")))?;
 
-    if sandbox.driver == SandboxDriver::Passthrough {
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", command])
-            .current_dir(workspace_dir)
+        let mut seatbelt_profile_path = None;
+        let mut cmd = match os_sandbox.status() {
+            OsSandboxStatus::Seatbelt => {
+                let (bin, args) = os_sandbox
+                    .seatbelt_argv(workspace_dir, command)
+                    .map_err(|e| NodeError::Execution(format!("生成 Seatbelt 策略失败: {e}")))?;
+                if args.len() >= 2 && args[0] == "-f" {
+                    seatbelt_profile_path = Some(PathBuf::from(&args[1]));
+                }
+                let mut c = Command::new(bin);
+                c.args(args);
+                c
+            }
+            #[cfg(target_os = "linux")]
+            OsSandboxStatus::Landlock => {
+                let mut c = Command::new("sh");
+                c.args(["-c", command]);
+                let hook = os_sandbox.landlock_pre_exec(workspace_dir.to_path_buf());
+                unsafe {
+                    c.pre_exec(hook);
+                }
+                c
+            }
+            _ => {
+                let mut c = Command::new("sh");
+                c.args(["-c", command]);
+                c
+            }
+        };
+
+        cmd.current_dir(workspace_dir)
             .env("ZHUYE_FLOW_ROUTE_FILE", route_file_env)
             .envs(extra_env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        return Ok((cmd, None));
+
+        Ok((cmd, seatbelt_profile_path))
     }
-
-    let allow_network = !sandbox.allowed_domains.is_empty();
-    let os_sandbox = OsSandbox::resolve(
-        Some(true),
-        vec![workspace_dir.to_path_buf(), scratch_dir.to_path_buf()],
-        allow_network,
-    );
-    os_sandbox
-        .enforce_or_fail()
-        .map_err(|e| NodeError::Execution(format!("OS 沙箱初始化失败: {e}")))?;
-
-    let mut seatbelt_profile_path = None;
-    let mut cmd = match os_sandbox.status() {
-        OsSandboxStatus::Seatbelt => {
-            let (bin, args) = os_sandbox
-                .seatbelt_argv(workspace_dir, command)
-                .map_err(|e| NodeError::Execution(format!("生成 Seatbelt 策略失败: {e}")))?;
-            if args.len() >= 2 && args[0] == "-f" {
-                seatbelt_profile_path = Some(PathBuf::from(&args[1]));
-            }
-            let mut c = Command::new(bin);
-            c.args(args);
-            c
-        }
-        #[cfg(target_os = "linux")]
-        OsSandboxStatus::Landlock => {
-            let mut c = Command::new("sh");
-            c.args(["-c", command]);
-            let hook = os_sandbox.landlock_pre_exec(workspace_dir.to_path_buf());
-            unsafe {
-                c.pre_exec(hook);
-            }
-            c
-        }
-        _ => {
-            let mut c = Command::new("sh");
-            c.args(["-c", command]);
-            c
-        }
-    };
-
-    cmd.current_dir(workspace_dir)
-        .env("ZHUYE_FLOW_ROUTE_FILE", route_file_env)
-        .envs(extra_env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    Ok((cmd, seatbelt_profile_path))
 }
 
 /// 构造 `docker exec` 命令，隔离注入环境变量并在容器 `/workspace` 下执行命令。

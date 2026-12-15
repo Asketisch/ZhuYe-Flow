@@ -5,13 +5,16 @@
 //! 严禁反向依赖 `flow-api` 或发起任何 HTTP 控制面回调。
 
 pub mod git_prep;
+pub mod interaction;
 pub mod node_exec;
 pub mod preview_archive;
+pub mod reconcile;
 pub mod resume;
 pub mod rework;
 pub mod sandbox;
 pub mod sandbox_driver;
 pub mod sandbox_reconcile;
+pub mod sandbox_runtime;
 pub mod scheduler;
 pub mod state;
 pub mod step;
@@ -27,10 +30,7 @@ use std::sync::Arc;
 use flow_domain::CredentialVault;
 use flow_harness::HarnessRegistry;
 use flow_nodes::NodeRegistry;
-use flow_protocol::{
-    CredentialScope, RuleSpec, RunStatus, SkillSpec, TokenUsage, WorkflowIr, WorkflowSnapshot,
-    WorkflowTomlDocument,
-};
+use flow_protocol::{CredentialScope, RunStatus, TokenUsage, WorkflowSnapshot};
 use flow_storage::{PgStorage, RunRow, StorageError};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -173,141 +173,24 @@ impl WorkflowEngine {
     }
 
     /// 冻结指定工作流键的运行期快照（供触发或子工作流调用）。
+    ///
+    /// 冻结与目录装配的唯一实现在 `flow_storage::run_launch`；此处仅按键寻址。
     pub async fn freeze_snapshot(
         &self,
         project_id: Option<Uuid>,
         workflow_key: &str,
     ) -> Result<(Uuid, i32, WorkflowSnapshot), EngineError> {
-        let root_wf = self
+        let wf = self
             .storage
             .workflows()
             .get_by_key(project_id, workflow_key)
             .await?
             .ok_or_else(|| EngineError::Domain(format!("找不到工作流 `{workflow_key}`")))?;
-
-        let wf_ir: WorkflowIr = if !root_wf.source_toml.trim().is_empty()
-            && matches!(
-                flow_domain::parse_toml_document(&root_wf.source_toml),
-                Ok(WorkflowTomlDocument::Delta(_))
-            ) {
-            self.resolve_toml_chain_async(project_id, &root_wf.source_toml)
-                .await?
-        } else {
-            serde_json::from_value(root_wf.resolved_ir.clone())
-                .map_err(|e| EngineError::InvalidSnapshot(e.to_string()))?
-        };
-
-        let catalog = self.storage.catalog();
-        let all_roles = catalog.list_roles(project_id).await?;
-        let all_skills = catalog.list_skills(project_id).await?;
-        let all_mcps = catalog.list_mcps(project_id).await?;
-        let all_rules = catalog.list_rules(project_id).await?;
-
-        let mut roles = BTreeMap::new();
-        for r in all_roles {
-            if let Ok(spec) = serde_json::from_value(r.spec_json) {
-                roles.insert(r.key, spec);
-            }
-        }
-        let mut skills = BTreeMap::new();
-        for s in all_skills {
-            let files: BTreeMap<String, String> =
-                serde_json::from_value(s.files_json).unwrap_or_default();
-            skills.insert(
-                s.key.clone(),
-                SkillSpec {
-                    key: s.key,
-                    name: s.name,
-                    content: s.content,
-                    files,
-                },
-            );
-        }
-        let mut mcp_servers = BTreeMap::new();
-        for m in all_mcps {
-            if let Ok(spec) = serde_json::from_value(m.spec_json) {
-                mcp_servers.insert(m.key, spec);
-            }
-        }
-        let mut rules = BTreeMap::new();
-        for rl in all_rules {
-            rules.insert(
-                rl.key.clone(),
-                RuleSpec {
-                    key: rl.key,
-                    name: rl.name,
-                    description: rl.description,
-                    content: rl.content,
-                    priority: rl.priority,
-                    shared: rl.shared,
-                },
-            );
-        }
-
-        let snapshot = WorkflowSnapshot {
-            workflow: wf_ir,
-            roles,
-            skills,
-            mcp_servers,
-            rules,
-            frozen_at: chrono::Utc::now(),
-        };
-        let rev = root_wf
-            .published_revision
-            .unwrap_or(root_wf.current_revision);
-        Ok((root_wf.id, rev, snapshot))
-    }
-
-    async fn resolve_toml_chain_async(
-        &self,
-        project_id: Option<Uuid>,
-        root_toml: &str,
-    ) -> Result<WorkflowIr, EngineError> {
-        let mut deltas = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
-        let mut cur_doc = flow_domain::parse_toml_document(root_toml)
-            .map_err(|e| EngineError::Domain(e.to_string()))?;
-
-        let mut base_ir = loop {
-            match cur_doc {
-                WorkflowTomlDocument::Full(ir) => break ir,
-                WorkflowTomlDocument::Delta(delta) => {
-                    if !seen.insert(delta.extends.clone()) {
-                        return Err(EngineError::Domain(format!(
-                            "检测到工作流循环继承: {}",
-                            delta.extends
-                        )));
-                    }
-                    let parent_row = self
-                        .storage
-                        .workflows()
-                        .get_by_key(project_id, &delta.extends)
-                        .await?
-                        .ok_or_else(|| {
-                            EngineError::Domain(format!("缺失父蓝图 `{}`", delta.extends))
-                        })?;
-                    let parent_key = delta.extends.clone();
-                    deltas.push(delta);
-                    if !parent_row.source_toml.trim().is_empty() {
-                        cur_doc = flow_domain::parse_toml_document(&parent_row.source_toml)
-                            .map_err(|e| EngineError::Domain(e.to_string()))?;
-                    } else {
-                        let parent_ir: WorkflowIr = serde_json::from_value(parent_row.resolved_ir)
-                            .map_err(|e| {
-                                EngineError::Domain(format!(
-                                    "父蓝图 `{parent_key}` IR 反序列化失败: {e}"
-                                ))
-                            })?;
-                        break parent_ir;
-                    }
-                }
-            }
-        };
-
-        for delta in deltas.into_iter().rev() {
-            base_ir = flow_domain::merge_workflow_inheritance(&base_ir, &delta);
-        }
-        Ok(base_ir)
+        let snapshot = flow_storage::run_launch::freeze_snapshot(&self.storage, &wf)
+            .await
+            .map_err(EngineError::from)?;
+        let rev = wf.published_revision.unwrap_or(wf.current_revision);
+        Ok((wf.id, rev, snapshot))
     }
 
     pub(crate) async fn resolve_env_secrets(

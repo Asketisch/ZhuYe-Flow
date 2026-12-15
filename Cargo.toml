@@ -163,7 +163,7 @@ proptest           = "1"
 tempfile           = "3"
 
 # ── ZhuYe-Flow 服务端/Web 扩展依赖 ──────────────────────────────────────
-axum               = { version = "0.8", features = ["macros"] }
+axum               = { version = "0.8", features = ["macros", "ws"] }
 tower              = "0.5"
 tower-http         = { version = "0.6", features = ["cors", "fs", "trace"] }
 tokio-stream       = { version = "0.1", features = ["sync"] }
@@ -186,9 +186,21 @@ codegen-units = 16
 opt-level = 2
 incremental = true
 
+# ── dev / test profile ──────────────────────────────────────────────────
+# 关闭 incremental 防止膨胀并配合全局 sccache；自有 crate 默认保留行号表，
+# 外部依赖与 zhuye-agent 子模块路径 crate 免生成 DWARF（需单步变量调试时临时
+# 传 CARGO_PROFILE_DEV_DEBUG=2）。
 [profile.dev]
 incremental = false
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
 
 [profile.test]
-debug = 1
+debug = "line-tables-only"
 codegen-units = 256
+
+# 包级覆盖不会从 profile.dev 自动继承到 profile.test，需显式关闭。
+[profile.test.package."*"]
+debug = 0

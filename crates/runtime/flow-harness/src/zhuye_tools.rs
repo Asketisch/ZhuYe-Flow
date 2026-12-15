@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use zhuye_protocol::{ContentBlock, PermissionMode, ToolError, ToolOutput};
 use zhuye_tools::{Tool, ToolContext};
 
-use flow_protocol::{GateDecision, GateFinding, GateResult};
+use flow_protocol::{GateDecision, GateFinding, GateResult, InputFieldSpec};
 
 use crate::GateResultSink;
 
@@ -34,7 +34,7 @@ impl Tool for SubmitGateResultTool {
     }
 
     fn description(&self) -> &str {
-        "提交当前工作流节点的最终结构化门禁裁决（decision: pass/rework/fail/human）与条件路由标签（route）。"
+        "提交当前工作流节点的最终结构化门禁裁决（decision: pass/rework/fail/human）、动态跳转目标（jump_to）、人工输入表单（input_schema）与条件路由标签（route）。"
     }
 
     fn parameters_schema(&self) -> Value {
@@ -49,6 +49,7 @@ impl Tool for SubmitGateResultTool {
                 "reason": { "type": "string" },
                 "action_required": { "type": "string" },
                 "summary": { "type": "string" },
+                "jump_to": { "type": "string" },
                 "findings": {
                     "type": "array",
                     "items": {
@@ -64,6 +65,10 @@ impl Tool for SubmitGateResultTool {
                 "route": {
                     "type": "array",
                     "items": { "type": "string" }
+                },
+                "input_schema": {
+                    "type": "array",
+                    "items": { "type": "object" }
                 }
             }
         })
@@ -107,6 +112,12 @@ impl Tool for SubmitGateResultTool {
             .get("summary")
             .and_then(|v| v.as_str())
             .map(ToString::to_string);
+        let jump_to = args
+            .get("jump_to")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         let findings: Vec<GateFinding> = args
             .get("findings")
             .cloned()
@@ -125,14 +136,25 @@ impl Tool for SubmitGateResultTool {
                 message: format!("route 解析失败: {e}"),
             })?
             .unwrap_or_default();
+        let input_schema: Vec<InputFieldSpec> = args
+            .get("input_schema")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e| ToolError::InvalidArgs {
+                message: format!("input_schema 解析失败: {e}"),
+            })?
+            .unwrap_or_default();
 
         let gate = GateResult {
             decision,
             reason,
             action_required,
             summary,
+            jump_to,
             findings,
             route,
+            input_schema,
         };
         self.sink
             .submit(gate.clone())

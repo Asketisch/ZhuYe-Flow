@@ -1,5 +1,6 @@
 //! Run 精细控制与导出接口（长轮询等待、手动放行、单节点重试、指定节点重跑、直接审批/驳回、删除、日志导出与产物预览）。
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -8,8 +9,10 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::Response;
-use flow_domain::{RbacAction, compute_rework_reset_set};
-use flow_protocol::{FlowEvent, FlowEventCategory, NodeKind, WorkflowSnapshot};
+use flow_domain::{
+    RbacAction, compute_rework_reset_set, validate_and_normalize_inputs, validate_jump_target,
+};
+use flow_protocol::{FlowEvent, FlowEventCategory, InputFieldSpec, NodeKind, WorkflowSnapshot};
 use flow_storage::EventBus;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -45,6 +48,10 @@ pub struct RunApprovalReq {
     pub decision: Option<String>,
     pub feedback: Option<String>,
     pub reject_to: Option<String>,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub values: Option<BTreeMap<String, serde_json::Value>>,
 }
 
 #[derive(Deserialize)]
@@ -72,7 +79,7 @@ pub async fn wait_run(
             .ok_or_else(|| ApiError::NotFound("Run 不存在".to_string()))?;
         if matches!(
             run.status.as_str(),
-            "succeeded" | "failed" | "cancelled" | "waiting_approval" | "paused"
+            "succeeded" | "failed" | "cancelled" | "waiting_input" | "waiting_approval" | "paused"
         ) {
             return Ok(Json(serde_json::json!({
                 "timed_out": false,
@@ -233,34 +240,64 @@ pub async fn decide_run_approval(
     default_decision: &'static str,
     req: RunApprovalReq,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let _ = load_authorized_run(&state, &auth, run_id, RbacAction::DecideApproval).await?;
+    let run = load_authorized_run(&state, &auth, run_id, RbacAction::DecideApproval).await?;
+    let snap: WorkflowSnapshot = serde_json::from_value(run.workflow_snapshot.clone())
+        .map_err(|e| ApiError::Internal(format!("快照解析失败: {e}")))?;
+
     let pending = state
         .storage
         .approvals()
         .list_by_run(run_id)
         .await?
         .into_iter()
-        .rfind(|a| a.status == "pending")
-        .ok_or_else(|| ApiError::Conflict("当前 Run 没有等待中的人工审批关口".to_string()))?;
+        .rfind(|a| {
+            a.status == "pending" && req.node_id.as_deref().is_none_or(|nid| a.node_id == nid)
+        })
+        .ok_or_else(|| ApiError::Conflict("当前 Run 没有等待中的人工审批或输入关口".to_string()))?;
 
     let decision = req.decision.as_deref().unwrap_or(default_decision);
     let next_status = match decision {
         "approve" => "approved",
         "guide" => "guided",
         "reject" => "rejected",
+        "submit" => "submitted",
+        "continue" => "continued",
+        "jump" => "jumped",
         other => return Err(ApiError::BadRequest(format!("不支持的审批决策 `{other}`"))),
+    };
+
+    if matches!(decision, "reject" | "jump")
+        && let Some(target) = req
+            .reject_to
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        validate_jump_target(&snap.workflow, &pending.node_id, target, false)
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    }
+
+    let input_json = if let Some(vals) = req.values.as_ref() {
+        let schema: Vec<InputFieldSpec> =
+            serde_json::from_value(pending.input_schema.clone()).unwrap_or_default();
+        let validated =
+            validate_and_normalize_inputs(&schema, vals).map_err(ApiError::BadRequest)?;
+        Some(serde_json::json!(validated.values))
+    } else {
+        None
     };
 
     let updated = state
         .storage
         .approvals()
-        .decide_with_lock(
+        .resolve_interaction_with_lock(
             pending.id,
             pending.lock_version,
             next_status,
             decision,
             req.feedback.as_deref(),
             req.reject_to.as_deref(),
+            input_json.as_ref(),
             auth.user_id,
         )
         .await?;

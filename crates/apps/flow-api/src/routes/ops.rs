@@ -12,7 +12,6 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::{AuthUser, require_project_permission, sha256_hex};
 use crate::error::ApiError;
-use crate::routes::runs::build_frozen_snapshot;
 
 #[derive(Deserialize)]
 pub struct CreateWebhookReq {
@@ -112,9 +111,6 @@ pub async fn trigger_webhook(
         .get_by_id(wh.workflow_id)
         .await?
         .ok_or_else(|| ApiError::NotFound("关联工作流不存在".to_string()))?;
-    let snapshot = build_frozen_snapshot(&state, &wf).await?;
-    let snap_json = serde_json::to_value(&snapshot)
-        .map_err(|e| ApiError::Internal(format!("快照序列化失败: {e}")))?;
 
     let mut merged_inputs = wh.default_inputs.as_object().cloned().unwrap_or_default();
     if let Some(obj) = payload.as_object() {
@@ -122,22 +118,24 @@ pub async fn trigger_webhook(
             merged_inputs.insert(k.clone(), v.clone());
         }
     }
-    let rev = wf.published_revision.unwrap_or(wf.current_revision);
-    let run = state
-        .storage
-        .runs()
-        .create_run(
-            Some(wh.project_id),
-            wf.id,
-            rev,
-            None,
-            None,
-            snap_json,
-            serde_json::Value::Object(merged_inputs),
-            serde_json::json!({}),
-        )
-        .await?;
-    let _ = state.storage.event_bus().notify_run_queued().await;
+    // Webhook 为系统身份触发：冻结/落库/广播/审计走统一入口，无用户预检。
+    let run = flow_storage::run_launch::launch_run(
+        &state.storage,
+        flow_storage::run_launch::LaunchRequest {
+            workflow: wf,
+            inputs: serde_json::Value::Object(merged_inputs),
+            variables: serde_json::json!({}),
+            parent_run_id: None,
+            triggered_by: None,
+            preflight_user: None,
+            available_harnesses: None,
+            repository_id: None,
+            base_branch: None,
+            work_branch: None,
+            issue_id: None,
+        },
+    )
+    .await?;
     Ok(Json(
         serde_json::json!({ "run_id": run.id, "status": run.status }),
     ))
@@ -165,7 +163,11 @@ pub async fn list_schedules(
     Path(project_id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_project_permission(&state, &auth, project_id, RbacAction::ReadProject).await?;
-    let items = state.storage.ops().list_schedules(project_id).await?;
+    let items = state
+        .storage
+        .schedules_ext()
+        .list_schedules(project_id)
+        .await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
 
@@ -189,7 +191,7 @@ pub async fn create_schedule(
     }
     let row = state
         .storage
-        .ops()
+        .schedules_ext()
         .create_schedule(
             project_id,
             req.workflow_id,
@@ -226,7 +228,7 @@ pub async fn toggle_schedule(
     .await?;
     let row = state
         .storage
-        .ops()
+        .schedules_ext()
         .toggle_schedule(schedule_id, req.enabled)
         .await?;
     Ok(Json(serde_json::json!(row)))
@@ -244,7 +246,11 @@ pub async fn delete_schedule(
         RbacAction::EditWorkflowAndCatalog,
     )
     .await?;
-    state.storage.ops().delete_schedule(schedule_id).await?;
+    state
+        .storage
+        .schedules_ext()
+        .delete_schedule(schedule_id)
+        .await?;
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
@@ -256,7 +262,7 @@ pub async fn trigger_schedule_now(
     require_project_permission(&state, &auth, project_id, RbacAction::TriggerAndOperateRun).await?;
     let sched = state
         .storage
-        .ops()
+        .schedules_ext()
         .get_schedule(schedule_id)
         .await?
         .ok_or_else(|| ApiError::NotFound("定时任务不存在".to_string()))?;
@@ -266,25 +272,25 @@ pub async fn trigger_schedule_now(
         .get_by_id(sched.workflow_id)
         .await?
         .ok_or_else(|| ApiError::NotFound("关联工作流不存在".to_string()))?;
-    let snapshot = build_frozen_snapshot(&state, &wf).await?;
-    let snap_json = serde_json::to_value(&snapshot)
-        .map_err(|e| ApiError::Internal(format!("快照序列化失败: {e}")))?;
-    let rev = wf.published_revision.unwrap_or(wf.current_revision);
-    let run = state
-        .storage
-        .runs()
-        .create_run(
-            Some(project_id),
-            wf.id,
-            rev,
-            None,
-            Some(auth.user_id),
-            snap_json,
-            sched.default_inputs,
-            serde_json::json!({}),
-        )
-        .await?;
-    let _ = state.storage.event_bus().notify_run_queued().await;
+
+    // 「立即跑」与手动触发同权：补齐预检与分支校验（此前该路径绕过两者）。
+    let run = flow_storage::run_launch::launch_run(
+        &state.storage,
+        flow_storage::run_launch::LaunchRequest {
+            workflow: wf,
+            inputs: sched.default_inputs,
+            variables: serde_json::json!({}),
+            parent_run_id: None,
+            triggered_by: Some(auth.user_id),
+            preflight_user: Some(auth.user_id),
+            available_harnesses: Some(flow_protocol::supported_harness_keys()),
+            repository_id: None,
+            base_branch: None,
+            work_branch: None,
+            issue_id: None,
+        },
+    )
+    .await?;
     Ok(Json(
         serde_json::json!({ "run_id": run.id, "status": run.status }),
     ))

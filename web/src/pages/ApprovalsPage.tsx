@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { flowApi } from "../api/client";
 import { IconCheck, IconClock } from "../components/ui/Icons";
 import { useUiFeedback } from "../components/ui/ToastProvider";
+import { computePredecessorIds } from "../studio/dagControls";
 import type { I18nDict } from "../i18n/translations";
-import type { ApprovalRecord, NodeSpec } from "../types/flow";
+import type { ApprovalRecord, WorkflowIr } from "../types/flow";
 
 interface Props {
   dict: I18nDict;
@@ -23,9 +24,10 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
   const ui = useUiFeedback();
   const [onlyPending, setOnlyPending] = useState(true);
   const [items, setItems] = useState<ApprovalRecord[]>(approvals);
-  const [runNodesMap, setRunNodesMap] = useState<Record<string, NodeSpec[]>>({});
+  const [runWorkflowMap, setRunWorkflowMap] = useState<Record<string, WorkflowIr>>({});
   const [feedbackMap, setFeedbackMap] = useState<Record<string, string>>({});
   const [rejectMap, setRejectMap] = useState<Record<string, string>>({});
+  const [inputMap, setInputMap] = useState<Record<string, Record<string, unknown>>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -39,29 +41,33 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
     }
   }, [onlyPending, approvals]);
 
-  // 自动拉取关联 Run 的节点列表，提供精确的上游 reject_to 下拉选择
+  // 自动拉取关联 Run 的工作流图谱，仅展示当前节点的拓扑前置祖先作为回跳目标
   useEffect(() => {
-    const missingRunIds = Array.from(new Set(items.filter((a) => !runNodesMap[a.run_id]).map((a) => a.run_id)));
+    const missingRunIds = Array.from(new Set(items.filter((a) => !runWorkflowMap[a.run_id]).map((a) => a.run_id)));
     missingRunIds.slice(0, 8).forEach((rid) => {
       void flowApi
         .getRunDetail(rid)
         .then((d) => {
-          setRunNodesMap((prev) => ({
+          setRunWorkflowMap((prev) => ({
             ...prev,
-            [rid]: d.run.workflow_snapshot.workflow.nodes || [],
+            [rid]: d.run.workflow_snapshot.workflow,
           }));
         })
         .catch(() => {});
     });
   }, [items]);
 
-  async function decide(app: ApprovalRecord, decision: "approve" | "guide" | "reject") {
+  async function decide(
+    app: ApprovalRecord,
+    decision: "approve" | "guide" | "reject" | "submit" | "continue" | "jump",
+  ) {
     setBusyId(app.id);
     try {
       await flowApi.decideApproval(app.id, {
         decision,
         feedback: feedbackMap[app.id] || undefined,
         reject_to: rejectMap[app.id] || app.reject_to || undefined,
+        input_values: inputMap[app.id],
         lock_version: app.lock_version,
       });
       ui.success(`已提交 ${decision} 决策`);
@@ -134,13 +140,20 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
       ) : (
         items.map((app) => {
           const elapsed = waitElapsedText(app.created_at);
-          const candidateNodes = (runNodesMap[app.run_id] || []).filter((n) => n.id !== app.node_id);
+          const wf = runWorkflowMap[app.run_id];
+          const predecessorIds = wf ? computePredecessorIds(wf, app.node_id, true).predecessors : [];
+          const candidateNodes = wf
+            ? wf.nodes.filter((n) => predecessorIds.includes(n.id))
+            : [];
+          const schema = app.input_schema || [];
+          const kind = app.interaction_kind || "approval";
           const isPending = app.status === "pending";
           return (
             <div key={app.id} className="zf-card" style={{ display: "grid", gap: "0.7rem" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                 <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                   <span className="zf-badge" style={{ color: "var(--accent-amber)" }}>节点 #{app.node_id}</span>
+                  <span className="zf-badge">{kind} · {app.interaction_phase || "before"}</span>
                   <span className="zf-badge">{app.status}</span>
                   <span className="zf-badge">lock v{app.lock_version}</span>
                   {isPending && (
@@ -163,6 +176,45 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
               <div style={{ padding: "0.75rem", background: "var(--bg-subtle)", borderRadius: "var(--radius-md)", whiteSpace: "pre-wrap", fontSize: "0.86rem" }}>
                 {app.prompt}
               </div>
+
+              {isPending && schema.length > 0 && (
+                <div style={{ display: "grid", gap: "0.45rem", padding: "0.6rem", borderRadius: 8, border: "1px solid var(--border-subtle)" }}>
+                  {schema.map((field) => {
+                    const rowVals = inputMap[app.id] || {};
+                    const val = rowVals[field.name] ?? field.default ?? (field.field_type === "boolean" ? false : "");
+                    const setVal = (v: unknown) =>
+                      setInputMap((m) => ({ ...m, [app.id]: { ...(m[app.id] || {}), [field.name]: v } }));
+                    return (
+                      <label key={field.name} style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                        <span>
+                          {field.label || field.name}{" "}
+                          {field.required && <span style={{ color: "var(--status-danger)" }}>*</span>}
+                        </span>
+                        {field.field_type === "boolean" ? (
+                          <input type="checkbox" checked={Boolean(val)} onChange={(e) => setVal(e.target.checked)} />
+                        ) : field.field_type === "select" ? (
+                          <select className="zf-select" value={String(val)} onChange={(e) => setVal(e.target.value)}>
+                            <option value="">请选择…</option>
+                            {(field.options || []).map((opt) => (
+                              <option key={opt} value={opt}>{opt}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            className="zf-input"
+                            type={field.field_type === "secret" ? "password" : field.field_type === "number" ? "number" : "text"}
+                            placeholder={field.placeholder || ""}
+                            value={String(val)}
+                            onChange={(e) =>
+                              setVal(field.field_type === "number" && e.target.value !== "" ? Number(e.target.value) : e.target.value)
+                            }
+                          />
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
 
               {isPending ? (
                 <>
@@ -196,12 +248,31 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
                     )}
                   </div>
                   <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-                    <button className="zf-btn zf-btn-primary" disabled={busyId === app.id} onClick={() => void decide(app, "approve")}>
-                      {dict.approve}
-                    </button>
-                    <button className="zf-btn" disabled={busyId === app.id} onClick={() => void decide(app, "guide")}>
-                      {dict.guide}
-                    </button>
+                    {kind === "breakpoint" && (
+                      <button className="zf-btn zf-btn-primary" disabled={busyId === app.id} onClick={() => void decide(app, schema.length > 0 ? "submit" : "continue")}>
+                        {dict.continueBreakpoint}
+                      </button>
+                    )}
+                    {kind === "input" && (
+                      <button className="zf-btn zf-btn-primary" disabled={busyId === app.id} onClick={() => void decide(app, "submit")}>
+                        {dict.submitAndContinue}
+                      </button>
+                    )}
+                    {kind === "approval" && (
+                      <>
+                        <button className="zf-btn zf-btn-primary" disabled={busyId === app.id} onClick={() => void decide(app, "approve")}>
+                          {dict.approve}
+                        </button>
+                        <button className="zf-btn" disabled={busyId === app.id} onClick={() => void decide(app, "guide")}>
+                          {dict.guide}
+                        </button>
+                      </>
+                    )}
+                    {(rejectMap[app.id] || "").trim() && (
+                      <button className="zf-btn" disabled={busyId === app.id} onClick={() => void decide(app, "jump")}>
+                        {dict.jumpToPredecessor}
+                      </button>
+                    )}
                     <button className="zf-btn zf-btn-danger" disabled={busyId === app.id} onClick={() => void decide(app, "reject")}>
                       {dict.reject}
                     </button>

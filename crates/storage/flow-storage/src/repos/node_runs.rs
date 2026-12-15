@@ -20,6 +20,8 @@ pub struct NodeRunRow {
     pub status: String,
     pub is_finally: bool,
     pub phase: Option<String>,
+    pub interaction_phase: Option<String>,
+    pub git_head_sha: Option<String>,
     pub outputs: serde_json::Value,
     pub gate_result: Option<serde_json::Value>,
     pub route_decision: Option<serde_json::Value>,
@@ -42,6 +44,8 @@ impl NodeRunRow {
             status: r.get("status"),
             is_finally: r.get("is_finally"),
             phase: r.get("phase"),
+            interaction_phase: r.get("interaction_phase"),
+            git_head_sha: r.get("git_head_sha"),
             outputs: r.get("outputs"),
             gate_result: r.get("gate_result"),
             route_decision: r.get("route_decision"),
@@ -78,6 +82,8 @@ impl RunsRepo {
         status: NodeRunStatus,
         is_finally: bool,
         phase: Option<&str>,
+        interaction_phase: Option<&str>,
+        git_head_sha: Option<&str>,
         outputs: &serde_json::Value,
         gate_result: Option<&serde_json::Value>,
         route_decision: Option<&serde_json::Value>,
@@ -98,12 +104,14 @@ impl RunsRepo {
                 r#"
                 INSERT INTO node_runs (
                     id, run_id, node_id, attempt, rework_count, status, is_finally, phase,
-                    outputs, gate_result, route_decision, usage, error, started_at, finished_at
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                    interaction_phase, git_head_sha, outputs, gate_result, route_decision, usage, error, started_at, finished_at
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
                 ON CONFLICT (run_id, node_id, attempt) DO UPDATE SET
                     rework_count = EXCLUDED.rework_count,
                     status = EXCLUDED.status,
                     phase = EXCLUDED.phase,
+                    interaction_phase = EXCLUDED.interaction_phase,
+                    git_head_sha = COALESCE(EXCLUDED.git_head_sha, node_runs.git_head_sha),
                     outputs = EXCLUDED.outputs,
                     gate_result = EXCLUDED.gate_result,
                     route_decision = EXCLUDED.route_decision,
@@ -112,7 +120,7 @@ impl RunsRepo {
                     started_at = COALESCE(node_runs.started_at, EXCLUDED.started_at),
                     finished_at = EXCLUDED.finished_at,
                     updated_at = NOW()
-                RETURNING id, run_id, node_id, attempt, rework_count, status, is_finally, phase, outputs, gate_result, route_decision, usage, error, started_at, finished_at, created_at, updated_at
+                RETURNING id, run_id, node_id, attempt, rework_count, status, is_finally, phase, interaction_phase, git_head_sha, outputs, gate_result, route_decision, usage, error, started_at, finished_at, created_at, updated_at
                 "#,
                 &[
                     &id,
@@ -123,6 +131,8 @@ impl RunsRepo {
                     &status_str,
                     &is_finally,
                     &phase,
+                    &interaction_phase,
+                    &git_head_sha,
                     outputs,
                     &gate_result,
                     &route_decision,
@@ -145,7 +155,7 @@ impl RunsRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let rows = client
             .query(
-                "SELECT id, run_id, node_id, attempt, rework_count, status, is_finally, phase, outputs, gate_result, route_decision, usage, error, started_at, finished_at, created_at, updated_at FROM node_runs WHERE run_id = $1 ORDER BY created_at ASC, attempt ASC",
+                "SELECT id, run_id, node_id, attempt, rework_count, status, is_finally, phase, interaction_phase, git_head_sha, outputs, gate_result, route_decision, usage, error, started_at, finished_at, created_at, updated_at FROM node_runs WHERE run_id = $1 ORDER BY created_at ASC, attempt ASC",
                 &[&run_id],
             )
             .await

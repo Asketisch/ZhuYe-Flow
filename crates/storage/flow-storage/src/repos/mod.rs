@@ -14,14 +14,18 @@ pub mod node_runs;
 pub mod notifications;
 pub mod ops;
 pub mod previews_mrs;
+pub mod pricing;
 pub mod projects;
 pub mod repositories;
 pub mod rules;
+pub mod run_interactions;
+pub mod run_jumps;
 pub mod runners;
 pub mod runs;
 pub mod runs_ops;
 pub mod sandboxes;
 pub mod schedules_ext;
+pub mod shared_schedules;
 pub mod tokens_creds;
 pub mod users;
 pub mod workflows;
@@ -48,18 +52,19 @@ pub use node_runs::{NodeRunRow, RunEventRow};
 pub use notifications::{
     NotificationBotRow, NotificationDeliveryRow, NotificationsRepo, RoomMessageRow, TeamRoomRow,
 };
-pub use ops::{AuditLogRow, OpsRepo, ScheduleRow, WebhookRow};
+pub use ops::{AuditLogRow, OpsRepo, WebhookRow};
 pub use previews_mrs::{IssueAttachmentRow, MrDeliveryRow, PreviewsMrsRepo, RunPreviewRow};
+pub use pricing::PricingRepo;
 pub use projects::{ProjectMemberRow, ProjectRow, ProjectsRepo};
 pub use repositories::{RepositoriesRepo, RepositoryRow};
 pub use rules::{RoleRevisionRow, RuleRow};
+pub use run_interactions::RunControlFlags;
+pub use run_jumps::ApplyJumpParams;
 pub use runners::{RunnerBindCodeRow, RunnerRow, RunnerTaskRow, RunnersRepo};
 pub use runs::{RunRow, RunsRepo};
 pub use sandboxes::{NewSandboxParams, SandboxRow, SandboxesRepo};
-pub use schedules_ext::{
-    ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo, SharedScheduleTaskRow,
-    SharedScheduleVersionRow,
-};
+pub use schedules_ext::{ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo};
+pub use shared_schedules::{SharedScheduleTaskRow, SharedScheduleVersionRow, SharedSchedulesRepo};
 pub use tokens_creds::{HostTrustRow, TokensCredsRepo, UserGitCredRow};
 pub use users::{ApiTokenRow, UserRow, UsersRepo};
 pub use workflows::{WorkflowRevisionRow, WorkflowRow, WorkflowsRepo};

@@ -17,6 +17,7 @@ pub enum RunStatus {
     Queued,
     Running,
     Paused,
+    WaitingInput,
     WaitingApproval,
     Succeeded,
     Failed,
@@ -34,6 +35,7 @@ impl RunStatus {
             Self::Queued => "queued",
             Self::Running => "running",
             Self::Paused => "paused",
+            Self::WaitingInput => "waiting_input",
             Self::WaitingApproval => "waiting_approval",
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
@@ -48,6 +50,8 @@ impl RunStatus {
 pub enum NodeRunStatus {
     Pending,
     Running,
+    Paused,
+    WaitingInput,
     WaitingApproval,
     Succeeded,
     Failed,
@@ -61,6 +65,8 @@ impl NodeRunStatus {
         match self {
             Self::Pending => "pending",
             Self::Running => "running",
+            Self::Paused => "paused",
+            Self::WaitingInput => "waiting_input",
             Self::WaitingApproval => "waiting_approval",
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
@@ -71,7 +77,7 @@ impl NodeRunStatus {
     }
 }
 
-/// 人工审批记录状态。
+/// 人工审批或节点交互记录状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalStatus {
@@ -79,19 +85,28 @@ pub enum ApprovalStatus {
     Approved,
     Guided,
     Rejected,
+    Submitted,
+    Continued,
+    Jumped,
     Cancelled,
 }
 
-/// 人工审批提交的裁决类型。
+/// 人工审批与节点交互提交的裁决类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalDecision {
     /// 批准通过，继续推进下游。
     Approve,
-    /// 补充上下文引导当前或上游节点重跑。
+    /// 补充上下文引导当前节点重跑。
     Guide,
     /// 驳回打回至 `reject_to` 节点返工。
     Reject,
+    /// 提交结构化输入表单。
+    Submit,
+    /// 从断点继续执行。
+    Continue,
+    /// 显式跳转到指定前置节点。
+    Jump,
 }
 
 /// 三级凭据隔离作用域。
@@ -122,6 +137,12 @@ pub struct TokenUsage {
     pub cache_write_tokens: u64,
     pub reasoning_tokens: u64,
     pub cost_usd: f64,
+    /// 产生该用量的执行器（Harness）标识，用于成本核算按费率匹配；历史数据为空串。
+    #[serde(default)]
+    pub provider: String,
+    /// 产生该用量的模型标识，与 `provider` 共同定位费率卡条目；历史数据为空串。
+    #[serde(default)]
+    pub model: String,
 }
 
 impl TokenUsage {
@@ -133,6 +154,13 @@ impl TokenUsage {
         self.cache_write_tokens += other.cache_write_tokens;
         self.reasoning_tokens += other.reasoning_tokens;
         self.cost_usd += other.cost_usd;
+        // 归属信息保留首个非空值；混合多模型时以首个出现者为准（成本投影按节点级用量分组，不受影响）。
+        if self.provider.is_empty() {
+            self.provider = other.provider.clone();
+        }
+        if self.model.is_empty() {
+            self.model = other.model.clone();
+        }
     }
 }
 
@@ -193,6 +221,10 @@ pub struct NodeRunRecord {
     pub is_finally: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_head_sha: Option<String>,
     #[serde(default)]
     pub outputs: BTreeMap<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

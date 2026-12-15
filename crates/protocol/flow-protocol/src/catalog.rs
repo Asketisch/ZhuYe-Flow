@@ -179,3 +179,31 @@ pub struct AgentRoleSpec {
     #[serde(default)]
     pub hooks: Vec<AgentHookSpec>,
 }
+
+/// 平台支持的执行器（Harness）目录——单一事实源。
+///
+/// `(id, 展示名, 是否进程内)`。flow-harness 的 `HarnessRegistry::with_defaults`
+/// 按本清单注册适配器，两侧以单元测试锁定一致；新增执行器只改此处 +
+/// 注册一处，路由/预检/目录全部派生。
+pub const SUPPORTED_HARNESSES: &[(&str, &str, bool)] = &[
+    ("zhuye", "ZhuYe 原生引擎", true),
+    ("mock", "离线 Mock Harness", true),
+    ("claude-code", "Claude Code CLI", false),
+    ("codex", "Codex CLI", false),
+    ("cursor", "Cursor Agent CLI", false),
+    ("opencode", "OpenCode CLI", false),
+    ("codebuddy", "CodeBuddy CLI", false),
+    ("kimi-code", "Kimi Code CLI", false),
+    ("deepseek", "DeepSeek CLI", false),
+    ("pi", "Pi Coding Agent CLI", false),
+    ("antigravity", "Antigravity CLI", false),
+    ("zcode", "ZCode CLI", false),
+];
+
+/// 支持的执行器标识集合（预检与目录派生用）。
+pub fn supported_harness_keys() -> std::collections::BTreeSet<String> {
+    SUPPORTED_HARNESSES
+        .iter()
+        .map(|(k, _, _)| (*k).to_string())
+        .collect()
+}

@@ -126,10 +126,7 @@ impl NodeExecutor for ArtifactExecutor {
             gate_result: Some(GateResult {
                 decision: GateDecision::Pass,
                 reason: format!("artifact.{action} 完成"),
-                action_required: None,
-                summary: None,
-                findings: vec![],
-                route: vec![],
+                ..Default::default()
             }),
             usage: Default::default(),
         })

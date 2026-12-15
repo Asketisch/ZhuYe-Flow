@@ -5,7 +5,7 @@ use std::path::Path;
 
 use flow_domain::validate_workspace_rel_path;
 use flow_protocol::WorkflowSnapshot;
-use flow_storage::{ArtifactBlobStore, PgStorage, RunRow};
+use flow_storage::{PgStorage, RunRow};
 
 /// 最大归档文件数与总字节上限（防止大体积构建物爆仓）。
 const MAX_PREVIEW_FILES: usize = 250;

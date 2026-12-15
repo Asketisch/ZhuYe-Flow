@@ -1,5 +1,5 @@
 #![deny(warnings)]
-//! 审批挂起恢复、条件跳过计算、边路由决定与 `finally_nodes` 收尾队列。
+//! 审批/等待恢复放行、条件跳过计算、边路由决定与 `finally_nodes` 收尾队列。
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -8,18 +8,18 @@ use chrono::Utc;
 use flow_domain::select_outgoing_edges;
 use flow_nodes::ActiveSandbox;
 use flow_protocol::{
-    EdgeSpec, FlowEventCategory, GateDecision, GateResult, NodeKind, NodeRunStatus, NodeSpec,
-    RouteDecision, TokenUsage, WorkflowIr, WorkflowSnapshot,
+    EdgeSpec, FlowEventCategory, GateDecision, GateResult, NodeRunStatus, NodeSpec, RouteDecision,
+    TokenUsage, WorkflowSnapshot,
 };
-use flow_storage::{ApprovalRow, RunRow};
+use flow_storage::RunRow;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::node_exec::run_node_attempt;
-use crate::rework::trigger_rework;
+pub use crate::reconcile::reconcile_waiting_interactions as reconcile_waiting_approvals;
 use crate::state::{
     RunRuntimeState, emit_flow_event, inject_finally_summary, persist_node_run,
-    record_node_outputs_in_vars,
+    persist_node_run_full, record_node_outputs_in_vars,
 };
 use crate::{EngineError, WorkflowEngine};
 
@@ -78,9 +78,11 @@ pub async fn mark_skipped_node(
 ) -> Result<(), EngineError> {
     let tracker = state.nodes.entry(node.id.clone()).or_default();
     tracker.attempt += 1;
+    tracker.attempt_reserved = false;
     let attempt = tracker.attempt;
     let rework_count = tracker.rework_count;
     tracker.status = NodeRunStatus::Skipped;
+    tracker.interaction_phase = None;
 
     for (idx, edge) in edges.iter().enumerate() {
         if edge.source == node.id {
@@ -120,152 +122,10 @@ pub async fn mark_skipped_node(
     Ok(())
 }
 
-/// 在 Run 恢复执行前对账所有 `WaitingApproval` 节点并应用人工裁决（Approve / Guide / Reject）。
-pub async fn reconcile_waiting_approvals(
-    engine: &WorkflowEngine,
-    run: &RunRow,
-    ir: &WorkflowIr,
-    edges: &[EdgeSpec],
-    approvals: &[ApprovalRow],
-    state: &mut RunRuntimeState,
-) -> Result<Option<String>, EngineError> {
-    for node in &ir.nodes {
-        let is_waiting = state
-            .nodes
-            .get(&node.id)
-            .is_some_and(|t| t.status == NodeRunStatus::WaitingApproval);
-        if !is_waiting {
-            continue;
-        }
-
-        if matches!(&node.kind, NodeKind::SubFlow { .. })
-            && let Some(child_id) = state
-                .nodes
-                .get(&node.id)
-                .and_then(|t| t.outputs.get("child_run_id"))
-                .and_then(|v| v.as_str())
-                .and_then(|s| uuid::Uuid::parse_str(s).ok())
-            && let Some(child_run) = engine.storage().runs().get_by_id(child_id).await?
-        {
-            if child_run.status == "succeeded" {
-                finalize_resumed_pass(engine, run.id, &node.id, edges, state, None, "子工作流通过")
-                    .await?;
-                continue;
-            } else if matches!(child_run.status.as_str(), "failed" | "cancelled") {
-                return Ok(Some(format!(
-                    "子工作流 `{child_id}` 已终止（{}）",
-                    child_run.status
-                )));
-            }
-        }
-
-        let Some(app) = approvals
-            .iter()
-            .filter(|a| a.node_id == node.id)
-            .max_by_key(|a| (a.created_at, a.lock_version))
-        else {
-            continue;
-        };
-
-        let node_reject_to = match &node.kind {
-            NodeKind::Approval { reject_to, .. } => reject_to.clone(),
-            _ => node.policy.reject_to.clone(),
-        };
-
-        match app.status.as_str() {
-            "approved" => {
-                finalize_resumed_pass(
-                    engine,
-                    run.id,
-                    &node.id,
-                    edges,
-                    state,
-                    app.feedback.as_deref(),
-                    "人工审批通过",
-                )
-                .await?;
-            }
-            "guided" => {
-                let fb = app.feedback.clone().unwrap_or_default();
-                let slot = state
-                    .variables
-                    .entry("_guidance".to_string())
-                    .or_insert_with(|| json!({}));
-                if let Value::Object(map) = slot {
-                    map.insert(node.id.clone(), json!(fb));
-                }
-                state
-                    .variables
-                    .insert("human_guidance".to_string(), json!(fb));
-
-                if let Some(target) = app.reject_to.clone().or(node_reject_to) {
-                    trigger_rework(
-                        engine.storage(),
-                        run.id,
-                        ir,
-                        edges,
-                        state,
-                        &node.id,
-                        &target,
-                        &fb,
-                        json!([]),
-                    )
-                    .await?;
-                } else if matches!(&node.kind, NodeKind::Agent { .. }) {
-                    engine
-                        .storage()
-                        .runs()
-                        .mark_nodes_reworked(run.id, std::slice::from_ref(&node.id))
-                        .await?;
-                    if let Some(t) = state.nodes.get_mut(&node.id) {
-                        t.status = NodeRunStatus::Pending;
-                    }
-                } else {
-                    finalize_resumed_pass(
-                        engine,
-                        run.id,
-                        &node.id,
-                        edges,
-                        state,
-                        app.feedback.as_deref(),
-                        "审批附带引导放行",
-                    )
-                    .await?;
-                }
-            }
-            "rejected" => {
-                let reason = app
-                    .feedback
-                    .clone()
-                    .unwrap_or_else(|| "人工审批驳回".to_string());
-                if let Some(target) = app.reject_to.clone().or(node_reject_to) {
-                    trigger_rework(
-                        engine.storage(),
-                        run.id,
-                        ir,
-                        edges,
-                        state,
-                        &node.id,
-                        &target,
-                        &reason,
-                        json!([]),
-                    )
-                    .await?;
-                } else {
-                    if let Some(t) = state.nodes.get_mut(&node.id) {
-                        t.status = NodeRunStatus::Failed;
-                        t.error = Some(reason.clone());
-                    }
-                    return Ok(Some(reason));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(None)
-}
-
-async fn finalize_resumed_pass(
+/// 完成等待中（`WaitingApproval` / `WaitingInput` / `Paused` after）节点的放行：
+/// 保留既有 Token 用量、节点产出、条件路由与暂存 `inject_variables` 提升变量。
+#[allow(clippy::too_many_arguments)]
+pub async fn finalize_resumed_pass(
     engine: &WorkflowEngine,
     run_id: uuid::Uuid,
     node_id: &str,
@@ -273,20 +133,40 @@ async fn finalize_resumed_pass(
     state: &mut RunRuntimeState,
     feedback: Option<&str>,
     reason: &str,
+    extra_outputs: BTreeMap<String, Value>,
+    extra_promoted: BTreeMap<String, Value>,
 ) -> Result<(), EngineError> {
     let mut tracker = state.nodes.get(node_id).cloned().unwrap_or_default();
     tracker.status = NodeRunStatus::Succeeded;
+    tracker.interaction_phase = None;
+    tracker.attempt_reserved = false;
+    for (k, v) in extra_outputs {
+        tracker.outputs.insert(k, v);
+    }
     if let Some(fb) = feedback {
         tracker.outputs.insert("feedback".to_string(), json!(fb));
     }
+
+    let prev_gate = tracker.gate_result.take();
     let gate = GateResult {
         decision: GateDecision::Pass,
         reason: reason.to_string(),
         action_required: None,
-        summary: feedback.map(ToString::to_string),
-        findings: vec![],
-        route: vec![],
+        summary: feedback
+            .map(ToString::to_string)
+            .or_else(|| prev_gate.as_ref().and_then(|g| g.summary.clone())),
+        jump_to: None,
+        findings: prev_gate
+            .as_ref()
+            .map(|g| g.findings.clone())
+            .unwrap_or_default(),
+        route: prev_gate
+            .as_ref()
+            .map(|g| g.route.clone())
+            .unwrap_or_default(),
+        input_schema: vec![],
     };
+
     let rd = compute_route_for_node(
         node_id,
         edges,
@@ -297,13 +177,21 @@ async fn finalize_resumed_pass(
     );
     tracker.gate_result = Some(gate.clone());
     tracker.route_decision = rd.clone();
-    record_node_outputs_in_vars(
-        &mut state.variables,
-        node_id,
-        &tracker.outputs,
-        &BTreeMap::new(),
-    );
-    persist_node_run(
+
+    let mut promoted = BTreeMap::new();
+    if let Some(Value::Object(pending_map)) = state.variables.get_mut("_pending_promoted")
+        && let Some(Value::Object(saved)) = pending_map.remove(node_id)
+    {
+        for (k, v) in saved {
+            promoted.insert(k, v);
+        }
+    }
+    for (k, v) in extra_promoted {
+        promoted.insert(k, v);
+    }
+
+    record_node_outputs_in_vars(&mut state.variables, node_id, &tracker.outputs, &promoted);
+    persist_node_run_full(
         engine.storage(),
         run_id,
         node_id,
@@ -311,15 +199,30 @@ async fn finalize_resumed_pass(
         tracker.rework_count,
         NodeRunStatus::Succeeded,
         false,
+        None,
+        tracker.git_head_sha.as_deref(),
         &tracker.outputs,
         Some(&gate),
         rd.as_ref(),
-        &TokenUsage::default(),
+        &tracker.usage,
         None,
         None,
         Some(Utc::now()),
     )
     .await?;
+    emit_flow_event(
+        engine.storage(),
+        run_id,
+        Some(node_id),
+        FlowEventCategory::Lifecycle,
+        "node.succeeded",
+        json!({
+            "attempt": tracker.attempt.max(1),
+            "route_decision": rd,
+            "resumed": true,
+        }),
+    )
+    .await;
     state.nodes.insert(node_id.to_string(), tracker);
     Ok(())
 }

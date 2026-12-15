@@ -9,9 +9,12 @@ pub mod cron;
 pub mod executors;
 pub mod git_repo;
 pub mod graph;
+pub mod graph_jump;
 pub mod inheritance;
+pub mod input_validation;
 pub mod notify;
 pub mod preflight;
+pub mod pricing;
 pub mod rbac;
 pub mod run_eval;
 pub mod sanitize;
@@ -28,12 +31,21 @@ pub use graph::{
     GraphValidationError, compute_rework_reset_set, evaluate_join_readiness,
     resolve_effective_edges, select_outgoing_edges, validate_workflow_ir, worst_case_step_budget,
 };
+pub use graph_jump::{
+    cleanup_reset_subgraph_variables, compute_jump_impact, compute_predecessors,
+    validate_jump_target,
+};
 pub use inheritance::{InheritanceError, merge_workflow_inheritance, resolve_inheritance_chain};
+pub use input_validation::{ValidatedInputs, validate_and_normalize_inputs};
 pub use notify::{
     NotifyTemplateVars, build_channel_payload, hmac_sha256_hex, render_notification_text,
 };
 pub use preflight::{
     ExtendedPreflightInput, run_preflight, run_preflight_extended, run_preflight_with_sandboxes,
+};
+pub use pricing::{
+    CostLine, CostReport, ModelPricing, PricingTable, UsageSlice, build_cost_report,
+    project_cost_line,
 };
 pub use rbac::{PlatformRole, ProjectRole, RbacAction, check_project_permission};
 pub use run_eval::{ComputedRunEval, RunEvalInput, compute_run_evaluation};
@@ -43,7 +55,7 @@ pub use template::{
     render_value_strict, resolve_node_scope,
 };
 pub use toml_codec::{
-    WorkflowCodecError, parse_and_validate_toml, parse_toml_document, resolve_and_validate_toml,
-    to_toml_pretty,
+    ChainResolveError, ChainResolver, ChainStep, ParentWorkflowSource, WorkflowCodecError,
+    parse_and_validate_toml, parse_toml_document, resolve_and_validate_toml, to_toml_pretty,
 };
 pub use vault::{CredentialVault, VaultError, mask_secret_preview};

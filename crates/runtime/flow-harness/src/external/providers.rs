@@ -423,6 +423,9 @@ pub fn normalize_external_line(
                 .get("total_cost_usd")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.0),
+            // 外部 CLI 上报的用量归属在其事件流中不可得，由 Agent 节点统一标注。
+            provider: String::new(),
+            model: String::new(),
         });
         let ev = FlowEvent {
             seq: 0,

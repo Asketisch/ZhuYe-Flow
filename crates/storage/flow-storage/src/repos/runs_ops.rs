@@ -1,6 +1,9 @@
 //! Run 精细控制扩展仓储：Git 上下文、手动放行、单节点重试、指定节点重跑、删除与日志筛选。
 
-use flow_protocol::{GateDecision, GateResult};
+use std::collections::{BTreeMap, BTreeSet};
+
+use flow_domain::cleanup_reset_subgraph_variables;
+use flow_protocol::{GateDecision, GateResult, WorkflowSnapshot};
 use uuid::Uuid;
 
 use crate::StorageError;
@@ -86,7 +89,7 @@ impl RunsRepo {
                     error = COALESCE(error, '用户手动取消运行'),
                     finished_at = NOW(),
                     updated_at = NOW()
-                WHERE id = $1 AND status IN ('queued', 'waiting_approval', 'paused')
+                WHERE id = $1 AND status IN ('queued', 'waiting_input', 'waiting_approval', 'paused')
                 "#,
                 &[&run_id],
             )
@@ -100,7 +103,7 @@ impl RunsRepo {
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
             tx.execute(
-                "UPDATE node_runs SET status = 'cancelled', finished_at = NOW(), updated_at = NOW() WHERE run_id = $1 AND status IN ('running', 'waiting_approval', 'pending')",
+                "UPDATE node_runs SET status = 'cancelled', finished_at = NOW(), updated_at = NOW() WHERE run_id = $1 AND status IN ('running', 'paused', 'waiting_input', 'waiting_approval', 'pending')",
                 &[&run_id],
             )
             .await
@@ -125,8 +128,10 @@ impl RunsRepo {
             reason: reason.to_string(),
             action_required: None,
             summary: Some("人工手动放行失败节点".to_string()),
+            jump_to: None,
             findings: vec![],
             route: vec![],
+            input_schema: vec![],
         })
         .map_err(|e| StorageError::Backend(e.to_string()))?;
 
@@ -203,7 +208,7 @@ impl RunsRepo {
                     error = NULL,
                     finished_at = NULL,
                     updated_at = NOW()
-                WHERE id = $1 AND status IN ('failed', 'paused', 'cancelled')
+                WHERE id = $1 AND status IN ('failed', 'paused', 'waiting_input', 'cancelled')
                 "#,
                 &[&run_id],
             )
@@ -241,7 +246,7 @@ impl RunsRepo {
 
         let cur = tx
             .query_opt(
-                "SELECT status, variables FROM runs WHERE id = $1 FOR UPDATE",
+                "SELECT status, workflow_snapshot, variables FROM runs WHERE id = $1 FOR UPDATE",
                 &[&run_id],
             )
             .await
@@ -254,24 +259,32 @@ impl RunsRepo {
             ));
         }
 
-        let mut vars: serde_json::Value = cur.get("variables");
-        if let Some(fb) = feedback.map(str::trim).filter(|s| !s.is_empty())
-            && let Some(obj) = vars.as_object_mut()
-        {
-            let guidance = obj
+        let snap: WorkflowSnapshot = serde_json::from_value(cur.get("workflow_snapshot"))
+            .map_err(|e| StorageError::Backend(format!("快照解析失败: {e}")))?;
+        let raw_vars: serde_json::Value = cur.get("variables");
+        let mut vars_map: BTreeMap<String, serde_json::Value> = raw_vars
+            .as_object()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default();
+        let reset_set: BTreeSet<String> = reset_ids.iter().cloned().collect();
+        cleanup_reset_subgraph_variables(&mut vars_map, &snap.workflow, &reset_set);
+
+        if let Some(fb) = feedback.map(str::trim).filter(|s| !s.is_empty()) {
+            let guidance = vars_map
                 .entry("_guidance".to_string())
                 .or_insert_with(|| serde_json::json!({}));
             if let Some(gmap) = guidance.as_object_mut() {
                 gmap.insert(target_node_id.to_string(), serde_json::json!(fb));
             }
         }
+        let vars = serde_json::Value::Object(vars_map.into_iter().collect());
 
         if !reset_ids.is_empty() {
             tx.execute(
                 r#"
                 UPDATE node_runs
                 SET status = 'reworked', updated_at = NOW()
-                WHERE run_id = $1 AND node_id = ANY($2) AND status <> 'reworked'
+                WHERE run_id = $1 AND node_id = ANY($2) AND is_finally = FALSE AND status <> 'reworked'
                 "#,
                 &[&run_id, &reset_ids],
             )
@@ -283,14 +296,13 @@ impl RunsRepo {
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
+            tx.execute(
+                "UPDATE approvals SET status = 'cancelled', lock_version = lock_version + 1, updated_at = NOW() WHERE run_id = $1 AND node_id = ANY($2) AND status = 'pending'",
+                &[&run_id, &reset_ids],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
         }
-
-        tx.execute(
-            "UPDATE approvals SET status = 'cancelled', lock_version = lock_version + 1, updated_at = NOW() WHERE run_id = $1 AND status = 'pending'",
-            &[&run_id],
-        )
-        .await
-        .map_err(|e| StorageError::Backend(e.to_string()))?;
 
         tx.execute(
             r#"

@@ -30,10 +30,7 @@ impl NodeExecutor for JoinExecutor {
             gate_result: Some(GateResult {
                 decision: GateDecision::Pass,
                 reason: "分支汇聚完成".to_string(),
-                action_required: None,
-                summary: None,
-                findings: vec![],
-                route: vec![],
+                ..Default::default()
             }),
             usage: Default::default(),
         })

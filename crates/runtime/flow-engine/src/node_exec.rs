@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use flow_domain::{render_str_strict, resolve_node_scope};
+use flow_domain::{redact_json_value, render_str_strict, resolve_node_scope};
 use flow_nodes::{ActiveSandbox, NodeError, NodeOutput, NodeRunContext};
 use flow_protocol::{
-    FlowEvent, FlowEventCategory, GateDecision, GateResult, NodeKind, NodeRunStatus, NodeSpec,
-    TokenUsage, WorkflowSnapshot,
+    FlowEvent, FlowEventCategory, GateDecision, GateResult, InputFieldSpec, InteractionKind,
+    InteractionPhase, NodeKind, NodeRunStatus, NodeSpec, TokenUsage, WorkflowSnapshot,
 };
 use flow_storage::RunRow;
 use serde_json::{Value, json};
@@ -28,6 +28,42 @@ pub struct SingleNodeOutcome {
     pub usage: TokenUsage,
     pub error: Option<String>,
     pub artifacts_json: BTreeMap<String, Value>,
+    pub git_head_sha: Option<String>,
+}
+
+/// 读取工作区当前 Git HEAD 提交 SHA（非 Git 仓库或无提交时安全返回 `None`）。
+async fn read_workspace_git_head(workspace_dir: &Path) -> Option<String> {
+    if !workspace_dir.join(".git").exists() {
+        return None;
+    }
+    let fut = tokio::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(workspace_dir)
+        .output();
+    let out = tokio::time::timeout(std::time::Duration::from_secs(3), fut)
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if sha.is_empty() { None } else { Some(sha) }
+}
+
+/// 为当前节点注入 `human_input` 与 `guidance` 局部执行作用域。
+fn build_node_exec_vars(
+    node_id: &str,
+    global_vars: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Value> {
+    let mut vars = global_vars.clone();
+    if let Some(input_val) = global_vars.get("_node_inputs").and_then(|v| v.get(node_id)) {
+        vars.insert("human_input".to_string(), input_val.clone());
+    }
+    if let Some(guide_val) = global_vars.get("_guidance").and_then(|v| v.get(node_id)) {
+        vars.insert("guidance".to_string(), guide_val.clone());
+    }
+    vars
 }
 
 fn build_prompt_with_feedback(
@@ -58,40 +94,60 @@ fn build_prompt_with_feedback(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn create_pending_approval_outcome(
+async fn create_pending_interaction_outcome(
     engine: &WorkflowEngine,
     run: &RunRow,
     node_id: &str,
+    kind: InteractionKind,
     prompt: &str,
     assignees: Value,
+    input_schema: &[InputFieldSpec],
     reject_to: Option<&str>,
     outputs: BTreeMap<String, Value>,
+    promoted: BTreeMap<String, Value>,
     gate_result: Option<GateResult>,
     usage: TokenUsage,
+    artifacts_json: BTreeMap<String, Value>,
+    git_head_sha: Option<String>,
+    attempt: i32,
 ) -> Result<SingleNodeOutcome, EngineError> {
+    let schema_json = json!(input_schema);
     let approval = engine
         .storage()
         .approvals()
-        .create_pending(
+        .create_interaction(
             run.id,
             run.project_id,
             node_id,
+            kind,
+            InteractionPhase::During,
             prompt,
             assignees,
+            schema_json.clone(),
             reject_to,
+            attempt,
         )
         .await?;
 
+    let event_type = if kind == InteractionKind::Input {
+        "node.waiting_input"
+    } else {
+        "approval.requested"
+    };
     emit_flow_event(
         engine.storage(),
         run.id,
         Some(node_id),
         FlowEventCategory::Control,
-        "approval.requested",
+        event_type,
         json!({
             "approval_id": approval.id,
+            "interaction_id": approval.id,
+            "kind": kind.as_str(),
+            "phase": "during",
             "prompt": prompt,
             "reject_to": reject_to,
+            "input_schema": schema_json,
         }),
     )
     .await;
@@ -99,18 +155,25 @@ async fn create_pending_approval_outcome(
     let mut out_map = outputs;
     out_map.insert("approval_id".to_string(), json!(approval.id));
 
+    let status = if kind == InteractionKind::Input {
+        NodeRunStatus::WaitingInput
+    } else {
+        NodeRunStatus::WaitingApproval
+    };
+
     Ok(SingleNodeOutcome {
-        status: NodeRunStatus::WaitingApproval,
+        status,
         outputs: out_map,
-        promoted: BTreeMap::new(),
+        promoted,
         gate_result,
         usage,
         error: None,
-        artifacts_json: BTreeMap::new(),
+        artifacts_json,
+        git_head_sha,
     })
 }
 
-/// 执行单个工作流节点（含严格模板校验、自动重试、审批创建、子工作流嵌套与产物持久化）。
+/// 执行单个工作流节点（含严格模板校验、自动重试、审批/等待输入创建、子工作流嵌套与产物持久化）。
 #[allow(clippy::too_many_arguments)]
 pub async fn run_node_attempt(
     engine: &WorkflowEngine,
@@ -125,7 +188,9 @@ pub async fn run_node_attempt(
     cancel: &CancellationToken,
     depth: u8,
 ) -> Result<SingleNodeOutcome, EngineError> {
-    let scope = resolve_node_scope(global_vars, &node.config, &node.inject_variables)
+    let git_head_sha = read_workspace_git_head(workspace_dir).await;
+    let exec_vars = build_node_exec_vars(&node.id, global_vars);
+    let scope = resolve_node_scope(&exec_vars, &node.config, &node.inject_variables)
         .map_err(|e| EngineError::Domain(format!("节点 {} 模板解析错误: {e}", node.id)))?;
 
     let rendered_config_val = json!(scope.node_config);
@@ -142,16 +207,22 @@ pub async fn run_node_attempt(
             let rendered_prompt = render_str_strict(prompt, &prompt_vars).map_err(|e| {
                 EngineError::Domain(format!("审批节点 {} 提示词渲染错误: {e}", node.id))
             })?;
-            return create_pending_approval_outcome(
+            return create_pending_interaction_outcome(
                 engine,
                 run,
                 &node.id,
+                InteractionKind::Approval,
                 &rendered_prompt,
                 json!({ "roles": assignee_roles, "users": assignee_users }),
+                &[],
                 reject_to.as_deref(),
                 BTreeMap::new(),
+                scope.promoted_variables,
                 None,
                 TokenUsage::default(),
+                BTreeMap::new(),
+                git_head_sha,
+                attempt,
             )
             .await;
         }
@@ -233,7 +304,16 @@ pub async fn run_node_attempt(
 
     for retry_idx in 0..max_attempts {
         if cancel.is_cancelled() {
-            return Err(EngineError::Execution("运行已被取消".to_string()));
+            return Ok(SingleNodeOutcome {
+                status: NodeRunStatus::Cancelled,
+                outputs: BTreeMap::new(),
+                promoted: BTreeMap::new(),
+                gate_result: None,
+                usage: total_usage,
+                error: Some("节点执行被取消".to_string()),
+                artifacts_json: BTreeMap::new(),
+                git_head_sha,
+            });
         }
 
         let (tx, mut rx) = mpsc::channel::<FlowEvent>(128);
@@ -281,6 +361,7 @@ pub async fn run_node_attempt(
                     usage: total_usage,
                     error: Some("节点执行被取消".to_string()),
                     artifacts_json: BTreeMap::new(),
+                    git_head_sha,
                 });
             }
             Err(err) => {
@@ -314,14 +395,12 @@ pub async fn run_node_attempt(
                 reason: last_err
                     .clone()
                     .unwrap_or_else(|| "节点执行失败".to_string()),
-                action_required: None,
-                summary: None,
-                findings: vec![],
-                route: vec![],
+                ..Default::default()
             }),
             usage: total_usage,
             error: last_err,
             artifacts_json: BTreeMap::new(),
+            git_head_sha,
         });
     };
     out.usage = total_usage;
@@ -337,14 +416,12 @@ pub async fn run_node_attempt(
                     gate_result: Some(GateResult {
                         decision: GateDecision::Fail,
                         reason: err.to_string(),
-                        action_required: None,
-                        summary: None,
-                        findings: vec![],
-                        route: vec![],
+                        ..Default::default()
                     }),
                     usage: out.usage,
                     error: Some(err.to_string()),
                     artifacts_json: BTreeMap::new(),
+                    git_head_sha,
                 });
             }
         };
@@ -357,16 +434,31 @@ pub async fn run_node_attempt(
             .as_deref()
             .unwrap_or(&gate.reason)
             .to_string();
-        return create_pending_approval_outcome(
+        let kind = if gate.input_schema.is_empty() {
+            InteractionKind::Approval
+        } else {
+            InteractionKind::Input
+        };
+        let mut redacted_outputs = out.outputs;
+        for v in redacted_outputs.values_mut() {
+            *v = redact_json_value(v);
+        }
+        return create_pending_interaction_outcome(
             engine,
             run,
             &node.id,
+            kind,
             &prompt,
             json!({ "roles": [], "users": [] }),
+            &gate.input_schema,
             node.policy.reject_to.as_deref(),
-            out.outputs,
+            redacted_outputs,
+            scope.promoted_variables,
             Some(gate.clone()),
             out.usage,
+            artifacts_json,
+            git_head_sha,
+            attempt,
         )
         .await;
     }
@@ -389,5 +481,6 @@ pub async fn run_node_attempt(
         usage: out.usage,
         error: err,
         artifacts_json,
+        git_head_sha,
     })
 }

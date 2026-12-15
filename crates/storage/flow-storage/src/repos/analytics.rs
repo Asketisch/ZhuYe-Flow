@@ -38,7 +38,7 @@ impl AnalyticsRepo {
                 r#"
                 SELECT
                     COUNT(*)::bigint AS total_runs,
-                    COUNT(*) FILTER (WHERE status IN ('queued', 'running', 'paused'))::bigint AS active_runs,
+                    COUNT(*) FILTER (WHERE status IN ('queued', 'running', 'paused', 'waiting_input', 'waiting_approval'))::bigint AS active_runs,
                     COUNT(*) FILTER (WHERE status = 'succeeded')::bigint AS succeeded_runs,
                     COUNT(*) FILTER (WHERE status = 'failed')::bigint AS failed_runs,
                     COUNT(*) FILTER (WHERE status = 'cancelled')::bigint AS cancelled_runs,
@@ -303,7 +303,7 @@ impl AnalyticsRepo {
                     COUNT(r.id) FILTER (WHERE r.status = 'succeeded')::bigint AS succeeded_runs,
                     COUNT(r.id) FILTER (WHERE r.status = 'failed')::bigint AS failed_runs,
                     COUNT(r.id) FILTER (WHERE r.status = 'cancelled')::bigint AS cancelled_runs,
-                    COUNT(r.id) FILTER (WHERE r.status IN ('queued', 'running', 'paused', 'waiting_approval'))::bigint AS active_runs,
+                    COUNT(r.id) FILTER (WHERE r.status IN ('queued', 'running', 'paused', 'waiting_input', 'waiting_approval'))::bigint AS active_runs,
                     COALESCE(AVG(EXTRACT(EPOCH FROM (r.finished_at - r.started_at)) * 1000) FILTER (WHERE r.finished_at IS NOT NULL AND r.started_at IS NOT NULL), 0)::bigint AS avg_duration_ms,
                     COALESCE(SUM(COALESCE((r.usage_totals->>'input_tokens')::bigint, 0)), 0)::bigint AS total_input_tokens,
                     COALESCE(SUM(COALESCE((r.usage_totals->>'output_tokens')::bigint, 0)), 0)::bigint AS total_output_tokens,

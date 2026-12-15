@@ -7,7 +7,7 @@ use std::path::Path;
 use flow_domain::{redact_json_value, render_value_strict};
 use flow_nodes::resolve_workspace_rel_path;
 use flow_protocol::{GateDecision, GateResult, NodeRunStatus, NodeSpec, RunStatus};
-use flow_storage::{ArtifactBlobStore, RunRow};
+use flow_storage::RunRow;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -140,6 +140,7 @@ pub async fn execute_subflow_node(
     ]);
     let status = match child_out.status {
         RunStatus::Succeeded => NodeRunStatus::Succeeded,
+        RunStatus::WaitingInput => NodeRunStatus::WaitingInput,
         RunStatus::WaitingApproval | RunStatus::Paused => NodeRunStatus::WaitingApproval,
         RunStatus::Cancelled => NodeRunStatus::Cancelled,
         _ => NodeRunStatus::Failed,
@@ -152,20 +153,18 @@ pub async fn execute_subflow_node(
         gate_result: Some(GateResult {
             decision: match status {
                 NodeRunStatus::Succeeded => GateDecision::Pass,
-                NodeRunStatus::WaitingApproval => GateDecision::Human,
+                NodeRunStatus::WaitingInput | NodeRunStatus::WaitingApproval => GateDecision::Human,
                 _ => GateDecision::Fail,
             },
             reason: format!(
                 "子工作流 `{workflow_ref}` 状态: {}",
                 child_out.status.as_str()
             ),
-            action_required: None,
-            summary: None,
-            findings: vec![],
-            route: vec![],
+            ..Default::default()
         }),
         usage: child_out.usage,
         error: child_out.error,
         artifacts_json: BTreeMap::new(),
+        git_head_sha: None,
     })
 }

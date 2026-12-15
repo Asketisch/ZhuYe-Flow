@@ -53,12 +53,25 @@ async fn execute_claimed_run(
     let interval_secs = (lease_secs / 3).max(2) as u64;
 
     let hb_handle = tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
-        ticker.tick().await;
+        let mut lease_ticker = tokio::time::interval(Duration::from_secs(interval_secs));
+        let mut ctrl_ticker = tokio::time::interval(Duration::from_millis(500));
+        lease_ticker.tick().await;
+        ctrl_ticker.tick().await;
         loop {
             tokio::select! {
                 _ = hb_cancel.cancelled() => break,
-                _ = ticker.tick() => {
+                _ = ctrl_ticker.tick() => {
+                    if let Ok(Some(flags)) = hb_storage.runs().get_control_flags(hb_run_id).await
+                        && (flags.cancel_requested
+                            || (flags.pause_requested && flags.pause_mode == "immediate")
+                            || (flags.has_pending_jump && flags.pause_mode == "immediate"))
+                    {
+                        tracing::info!(run_id = %hb_run_id, "收到立即取消/暂停/跳转控制信号，中断当前节点");
+                        hb_cancel.cancel();
+                        break;
+                    }
+                }
+                _ = lease_ticker.tick() => {
                     match hb_storage.runs().renew_lease(hb_run_id, &worker_id, hb_gen, lease_secs).await {
                         Ok(true) => {}
                         Ok(false) => {

@@ -311,6 +311,7 @@ mod tests {
             join_rule: Default::default(),
             policy: Default::default(),
             ui: None,
+            interaction: Default::default(),
         });
 
         let roles = BTreeSet::from(["coder".to_string()]);

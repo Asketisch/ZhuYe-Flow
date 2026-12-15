@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { computePredecessorIds } from "../studio/dagControls";
 import type {
   AgentRoleRow,
   EdgeCondition,
@@ -7,6 +8,7 @@ import type {
   NodeSpec,
   WorkflowRecord,
 } from "../types/flow";
+import { InteractionSpecEditor } from "./InteractionSpecEditor";
 import { IconMaximize, IconTrash, IconX } from "./ui/Icons";
 
 interface Props {
@@ -17,6 +19,7 @@ interface Props {
   harnesses: HarnessDescriptor[];
   workflows?: WorkflowRecord[];
   allNodeIds: string[];
+  edges?: EdgeSpec[];
   onPatchNode: (patch: Partial<NodeSpec>) => void;
   onRenameNodeId?: (newId: string) => void;
   onToggleFinally: () => void;
@@ -33,6 +36,7 @@ export function WorkflowInspectorDrawer({
   harnesses,
   workflows = [],
   allNodeIds,
+  edges,
   onPatchNode,
   onRenameNodeId,
   onToggleFinally,
@@ -40,7 +44,7 @@ export function WorkflowInspectorDrawer({
   onPatchEdge,
   onDeleteEdge,
 }: Props) {
-  const [subTab, setSubTab] = useState<"basic" | "exec" | "gates" | "advanced">("basic");
+  const [subTab, setSubTab] = useState<"basic" | "exec" | "interaction" | "gates" | "advanced">("basic");
   const [promptModalOpen, setPromptModalOpen] = useState(false);
   const [draftId, setDraftId] = useState("");
   const [editingIdFor, setEditingIdFor] = useState<string | null>(null);
@@ -158,6 +162,7 @@ export function WorkflowInspectorDrawer({
           [
             ["basic", "基础属性 & 节点类型"],
             ["exec", "重试 / 超时 / 返工策略"],
+            ["interaction", "暂停与等待输入"],
             ["gates", `产物契约 (${artifacts.length}) & 门禁 (${verifyGates.length})`],
             ["advanced", "变量注入 & JSON Config"],
           ] as const
@@ -229,7 +234,7 @@ export function WorkflowInspectorDrawer({
             </label>
 
             <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
-              <span>驳回/失败返工目标 (reject_to)</span>
+              <span>驳回/失败返工目标 (reject_to，仅拓扑前置节点)</span>
               <select
                 className="zf-select"
                 value={selectedNode.reject_to || selectedNode.policy?.reject_to || ""}
@@ -242,13 +247,21 @@ export function WorkflowInspectorDrawer({
                 }}
               >
                 <option value="">无返工目标</option>
-                {allNodeIds
-                  .filter((id) => id !== selectedNode.id)
-                  .map((id) => (
-                    <option key={id} value={id}>
-                      {id}
-                    </option>
-                  ))}
+                {(edges
+                  ? computePredecessorIds(
+                      {
+                        nodes: allNodeIds.map((id) => ({ id }) as NodeSpec),
+                        edges,
+                      },
+                      selectedNode.id,
+                      false,
+                    ).predecessors
+                  : allNodeIds.filter((id) => id !== selectedNode.id)
+                ).map((id) => (
+                  <option key={id} value={id}>
+                    {id}
+                  </option>
+                ))}
               </select>
             </label>
           </div>
@@ -825,6 +838,25 @@ export function WorkflowInspectorDrawer({
             />
           </label>
         </div>
+      )}
+
+      {subTab === "interaction" && (
+        <InteractionSpecEditor
+          node={selectedNode}
+          predecessorIds={
+            edges
+              ? computePredecessorIds(
+                  {
+                    nodes: allNodeIds.map((id) => ({ id }) as NodeSpec),
+                    edges,
+                  },
+                  selectedNode.id,
+                  false,
+                ).predecessors
+              : allNodeIds.filter((id) => id !== selectedNode.id)
+          }
+          onPatchNode={onPatchNode}
+        />
       )}
 
       {promptModalOpen && (

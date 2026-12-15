@@ -9,7 +9,7 @@ pub mod routes;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use flow_domain::CredentialVault;
 use flow_storage::{PgStorage, StorageConfig};
@@ -121,11 +121,11 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/workflows",
-            get(routes::catalog::list_workflows).post(routes::catalog::save_workflow),
+            get(routes::workflows::list_workflows).post(routes::workflows::save_workflow),
         )
         .route(
             "/workflows/validate",
-            post(routes::catalog::validate_workflow),
+            post(routes::workflows::validate_workflow),
         )
         .route(
             "/workflows/preflight",
@@ -133,7 +133,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/workflows/{id}",
-            get(routes::catalog::get_workflow).delete(routes::assets_extra::delete_workflow),
+            get(routes::workflows::get_workflow).delete(routes::assets_extra::delete_workflow),
         )
         .route(
             "/workflows/{id}/publish",
@@ -148,8 +148,17 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::assets_extra::preflight_workflow_by_id),
         )
         .route(
+            "/workflows/{id}/endpoint",
+            put(routes::workflows::set_workflow_endpoint),
+        )
+        // 工作流命名运行端点（Deploy as API）：外部系统按名触发已发布工作流
+        .route(
+            "/run/{endpoint_name}",
+            post(routes::run_endpoint::run_by_endpoint),
+        )
+        .route(
             "/workflows/{id}/clone",
-            post(routes::catalog::clone_workflow),
+            post(routes::workflows::clone_workflow),
         )
         .route("/workflows/{id}/runs", post(routes::runs::trigger_run))
         // Git 代码仓库与需求工作项
@@ -207,6 +216,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/runs/{id}/events",
             get(routes::runs::stream_or_list_run_events),
+        )
+        .route(
+            "/runs/{id}/events/ws",
+            get(routes::run_events_ws::stream_run_events_ws),
         )
         .route(
             "/runs/{id}/logs.txt",

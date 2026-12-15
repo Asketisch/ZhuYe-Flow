@@ -272,6 +272,9 @@ impl AgentHarness for ZhuYeNativeHarness {
                         cache_write_tokens: u64::from(tc.cache_write_tokens),
                         reasoning_tokens: 0,
                         cost_usd: tc.cost_usd.unwrap_or(0.0),
+                        // 归属由 Agent 节点统一标注（引擎侧持有 harness/model 上下文）。
+                        provider: String::new(),
+                        model: String::new(),
                     };
                     if tc.turn_total {
                         turn_total_usage.add_assign(&delta);

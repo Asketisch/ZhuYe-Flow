@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { buildSimpleLineDiff, parseUnifiedDiff } from "./components/ui/DiffViewer";
 import { getDictionariesForTest } from "./i18n/translations";
+import {
+  buildRuntimeBreakpoints,
+  computePredecessorIds,
+  computeResetSubgraphIds,
+  toggleRuntimeBreakpoint,
+} from "./studio/dagControls";
+import { irToFlowGraph } from "./studio/graphCodec";
+import type { WorkflowIr } from "./types/flow";
 import { formatHashRoute, parseHashRoute } from "./utils/hashRoute";
 
 describe("ZhuYe-Flow Web UI Primitives & Hash Routing", () => {
@@ -30,5 +38,58 @@ describe("ZhuYe-Flow Web UI Primitives & Hash Routing", () => {
     expect(files[0].path).toBe("src/app.ts");
     expect(files[0].additions).toBe(2);
     expect(files[0].deletions).toBe(1);
+  });
+
+  it("computes topological predecessors, reset subgraphs, and runtime breakpoints accurately", () => {
+    const wf: WorkflowIr = {
+      schema_version: "zhuye-flow/v1",
+      key: "dag-interactive-test",
+      name: "DAG Test",
+      description: "",
+      defaults: {},
+      nodes: [
+        { id: "plan", title: "Plan", kind: "task", interaction: { pause_after: true } },
+        { id: "impl", title: "Implement", kind: "agent" },
+        { id: "docs", title: "Docs", kind: "task" },
+        { id: "review", title: "Review", kind: "agent" },
+        { id: "deploy", title: "Deploy", kind: "task" },
+      ],
+      edges: [
+        { source: "plan", target: "impl", condition: { type: "on_success" } },
+        { source: "plan", target: "docs", condition: { type: "on_success" } },
+        { source: "impl", target: "review", condition: { type: "on_success" } },
+        { source: "review", target: "deploy", condition: { type: "on_success" } },
+      ],
+      finally_nodes: [],
+    };
+
+    const preds = computePredecessorIds(wf, "review", true);
+    expect(preds.predecessors).toEqual(["review", "impl", "plan"]);
+    expect(preds.distanceMap).toEqual({ review: 0, impl: 1, plan: 2 });
+    expect(preds.predecessors).not.toContain("deploy");
+    expect(preds.predecessors).not.toContain("docs");
+
+    const resetFromImpl = computeResetSubgraphIds(
+      wf.edges,
+      wf.nodes.map((n) => n.id),
+      "impl",
+    );
+    expect(resetFromImpl).toEqual(["impl", "review", "deploy"]);
+    expect(resetFromImpl).not.toContain("docs");
+    expect(resetFromImpl).not.toContain("plan");
+
+    const bp1 = toggleRuntimeBreakpoint(undefined, "before", "impl");
+    expect(bp1).toEqual({ before: ["impl"], after: [] });
+    const bp2 = toggleRuntimeBreakpoint(bp1, "after", "review");
+    expect(bp2).toEqual({ before: ["impl"], after: ["review"] });
+    const bp3 = toggleRuntimeBreakpoint(bp2, "before", "impl");
+    expect(bp3).toEqual(buildRuntimeBreakpoints([], ["review"]));
+
+    const graph = irToFlowGraph(wf, { plan: "paused", impl: "waiting_input" });
+    const planNode = graph.nodes.find((n) => n.id === "plan");
+    const implNode = graph.nodes.find((n) => n.id === "impl");
+    expect(planNode?.data.liveStatus).toBe("paused");
+    expect(planNode?.data.spec.interaction?.pause_after).toBe(true);
+    expect(implNode?.data.liveStatus).toBe("waiting_input");
   });
 });

@@ -2,7 +2,8 @@
 //! 全离线确定性 `MockHarness`，用于零真实 LLM 费用的自动化测试门禁。
 //!
 //! 支持提示词内嵌指令：
-//! - `[[mock:fail]]` / `[[mock:rework]]` / `[[mock:rework:原因]]` / `[[mock:human]]` / `[[mock:human:操作]]`
+//! - `[[mock:fail]]` / `[[mock:rework]]` / `[[mock:rework:原因]]` / `[[mock:rework:target:原因]]`
+//! - `[[mock:human]]` / `[[mock:human:操作]]` / `[[mock:input:field1,field2:提示]]`
 //! - `[[mock:route=a,b]]`：上报分支路由标签
 //! - `[[mock:output=自定义输出]]`：指定返回输出文本
 //! - `[[mock:write:rel_path:content]]`：向工作区安全写入文件（拦截路径穿越）
@@ -15,7 +16,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::Utc;
 use flow_protocol::{
-    FlowEvent, FlowEventCategory, GateDecision, GateFinding, GateResult, TokenUsage,
+    FlowEvent, FlowEventCategory, GateDecision, GateFinding, GateResult, InputFieldSpec,
+    InputFieldType, TokenUsage,
 };
 
 use crate::{AgentHarness, HarnessCapabilities, HarnessError, HarnessInvocation, HarnessOutcome};
@@ -108,54 +110,95 @@ impl AgentHarness for MockHarness {
 
         apply_mock_file_writes(&inv).await?;
 
-        let (decision, reason, action_required, findings) = if inv.prompt.contains("[[mock:fail]]")
-        {
-            (
-                GateDecision::Fail,
-                "mock 显式标记失败".to_string(),
-                None,
-                vec![],
-            )
-        } else if let Some(msg) = extract_tag_value(&inv.prompt, "[[mock:rework:") {
-            (
-                GateDecision::Rework,
-                msg.to_string(),
-                None,
-                vec![GateFinding {
-                    severity: Some("error".to_string()),
-                    title: "Mock 触发返工".to_string(),
-                    evidence: Some(msg.to_string()),
-                }],
-            )
-        } else if inv.prompt.contains("[[mock:rework]]") {
-            (
-                GateDecision::Rework,
-                "mock 触发返工重做".to_string(),
-                None,
-                vec![],
-            )
-        } else if let Some(guide) = extract_tag_value(&inv.prompt, "[[mock:human:") {
-            (
-                GateDecision::Human,
-                "需要人工确认".to_string(),
-                Some(guide.to_string()),
-                vec![],
-            )
-        } else if inv.prompt.contains("[[mock:human]]") {
-            (
-                GateDecision::Human,
-                "需要人工确认".to_string(),
-                Some("请人工核验当前节点产出".to_string()),
-                vec![],
-            )
-        } else {
-            (
-                GateDecision::Pass,
-                "mock harness 自动裁决通过".to_string(),
-                None,
-                vec![],
-            )
-        };
+        let (decision, reason, action_required, jump_to, findings, input_schema) =
+            if inv.prompt.contains("[[mock:fail]]") {
+                (
+                    GateDecision::Fail,
+                    "mock 显式标记失败".to_string(),
+                    None,
+                    None,
+                    vec![],
+                    vec![],
+                )
+            } else if let Some(spec) = extract_tag_value(&inv.prompt, "[[mock:rework:") {
+                let (jto, msg) = if let Some((t, m)) = spec.split_once(':') {
+                    (Some(t.trim().to_string()), m.to_string())
+                } else {
+                    (None, spec.to_string())
+                };
+                (
+                    GateDecision::Rework,
+                    msg.clone(),
+                    None,
+                    jto.filter(|s| !s.is_empty()),
+                    vec![GateFinding {
+                        severity: Some("error".to_string()),
+                        title: "Mock 触发返工".to_string(),
+                        evidence: Some(msg),
+                    }],
+                    vec![],
+                )
+            } else if inv.prompt.contains("[[mock:rework]]") {
+                (
+                    GateDecision::Rework,
+                    "mock 触发返工重做".to_string(),
+                    None,
+                    None,
+                    vec![],
+                    vec![],
+                )
+            } else if let Some(spec) = extract_tag_value(&inv.prompt, "[[mock:input:") {
+                let (fields_raw, prompt_raw) = spec
+                    .split_once(':')
+                    .unwrap_or((spec, "请补充所需结构化输入"));
+                let schema = fields_raw
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|name| InputFieldSpec {
+                        name: name.to_string(),
+                        label: name.to_string(),
+                        field_type: InputFieldType::Text,
+                        required: true,
+                        ..Default::default()
+                    })
+                    .collect();
+                (
+                    GateDecision::Human,
+                    "等待人工结构化输入".to_string(),
+                    Some(prompt_raw.to_string()),
+                    None,
+                    vec![],
+                    schema,
+                )
+            } else if let Some(guide) = extract_tag_value(&inv.prompt, "[[mock:human:") {
+                (
+                    GateDecision::Human,
+                    "需要人工确认".to_string(),
+                    Some(guide.to_string()),
+                    None,
+                    vec![],
+                    vec![],
+                )
+            } else if inv.prompt.contains("[[mock:human]]") {
+                (
+                    GateDecision::Human,
+                    "需要人工确认".to_string(),
+                    Some("请人工核验当前节点产出".to_string()),
+                    None,
+                    vec![],
+                    vec![],
+                )
+            } else {
+                (
+                    GateDecision::Pass,
+                    "mock harness 自动裁决通过".to_string(),
+                    None,
+                    None,
+                    vec![],
+                    vec![],
+                )
+            };
 
         let route = extract_tag_value(&inv.prompt, "[[mock:route=").map_or_else(Vec::new, |raw| {
             raw.split(',')
@@ -218,8 +261,10 @@ impl AgentHarness for MockHarness {
                 reason,
                 action_required,
                 summary: Some(final_output.clone()),
+                jump_to,
                 findings,
                 route,
+                input_schema,
             })
             .await?;
 

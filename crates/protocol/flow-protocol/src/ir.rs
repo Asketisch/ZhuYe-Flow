@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub use crate::governance::PreviewContract;
+pub use crate::interaction::NodeInteractionSpec;
 pub use crate::sandbox::SandboxSpec;
 
 fn default_schema_version() -> String {
@@ -173,6 +174,9 @@ pub struct NodeExecutionPolicy {
     /// 失败/驳回时打回的上游目标节点标识。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reject_to: Option<String>,
+    /// 允许自动/手动回跳的前置节点白名单（空表示允许任意拓扑前置节点）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_jump_targets: Vec<String>,
 }
 
 /// 画布节点位置元数据。
@@ -261,6 +265,9 @@ pub struct NodeSpec {
     /// 可选画布坐标元数据。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui: Option<NodeUiMeta>,
+    /// 节点级断点暂停与结构化等待输入交互配置。
+    #[serde(default, skip_serializing_if = "NodeInteractionSpec::is_empty")]
+    pub interaction: NodeInteractionSpec,
 }
 
 /// 统一工作流中间表示（IR）。

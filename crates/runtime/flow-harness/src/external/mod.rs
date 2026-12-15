@@ -254,8 +254,10 @@ impl AgentHarness for ExternalCliHarness {
                     reason: format!("{} 完成", self.provider.display_name()),
                     action_required: None,
                     summary: Some(final_output.clone()),
+                    jump_to: None,
                     findings: vec![],
                     route,
+                    input_schema: vec![],
                 })
                 .await?;
         }

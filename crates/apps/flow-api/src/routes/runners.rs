@@ -222,7 +222,11 @@ pub async fn runner_heartbeat(
         .heartbeat(r.id, req.active_runs, req.runtimes)
         .await?
         .ok_or_else(|| ApiError::NotFound("Runner 不存在".to_string()))?;
-    Ok(Json(json!(updated)))
+    // 心跳响应附带待领任务数（即时派发提示）：Runner 无需等待轮询周期即可感知新任务。
+    let pending_tasks = state.storage.runners().pending_task_hint(r.id).await?;
+    let mut body = json!(updated);
+    body["pending_tasks"] = json!(pending_tasks);
+    Ok(Json(body))
 }
 
 pub async fn poll_runner_task(

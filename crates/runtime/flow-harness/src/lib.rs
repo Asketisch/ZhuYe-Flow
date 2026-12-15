@@ -228,3 +228,31 @@ impl HarnessRegistry {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod catalog_parity_tests {
+    use super::*;
+
+    /// 防漂移：注册中心默认适配器与 L0 执行器目录必须一一对应。
+    #[test]
+    fn registry_matches_protocol_harness_catalog() {
+        let mut registry: std::collections::BTreeMap<String, HarnessCapabilities> =
+            HarnessRegistry::with_defaults()
+                .list_capabilities()
+                .into_iter()
+                .map(|c| (c.id.clone(), c))
+                .collect();
+        for (id, display, in_process) in flow_protocol::SUPPORTED_HARNESSES {
+            let caps = registry
+                .remove(*id)
+                .unwrap_or_else(|| panic!("目录条目 `{id}` 未在注册中心注册"));
+            assert_eq!(caps.display_name, *display, "`{id}` 展示名不一致");
+            assert_eq!(caps.in_process, *in_process, "`{id}` 进程内标记不一致");
+        }
+        assert!(
+            registry.is_empty(),
+            "注册中心存在目录外的适配器: {:?}",
+            registry.keys().collect::<Vec<_>>()
+        );
+    }
+}

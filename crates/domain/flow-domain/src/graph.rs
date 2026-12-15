@@ -16,6 +16,12 @@ pub enum GraphValidationError {
     UnknownEdgeNode(String),
     #[error("返工目标节点不存在: {node_id} -> {target}")]
     UnknownRejectTarget { node_id: String, target: String },
+    #[error("非法的跳转目标 ({node_id} -> {target}): {reason}")]
+    InvalidJumpTarget {
+        node_id: String,
+        target: String,
+        reason: String,
+    },
     #[error("检测到非法有向环: {0}")]
     CycleDetected(String),
     #[error("沙箱配置无效: {0}")]
@@ -113,6 +119,23 @@ pub fn validate_workflow_ir(ir: &WorkflowIr) -> Result<(), GraphValidationError>
             && let Some(cycle) = dfs_cycle(id, &adj, &mut state, &mut stack)
         {
             return Err(GraphValidationError::CycleDetected(cycle.join(" -> ")));
+        }
+    }
+
+    // 在确认无环后，校验所有静态返工目标与跳转白名单均严格属于拓扑前置节点（或自身）
+    for node in &ir.nodes {
+        for allowed in &node.policy.allowed_jump_targets {
+            crate::graph_jump::validate_jump_target(ir, &node.id, allowed, false)?;
+        }
+        if let Some(target) = &node.policy.reject_to {
+            crate::graph_jump::validate_jump_target(ir, &node.id, target, true)?;
+        }
+        if let NodeKind::Approval {
+            reject_to: Some(target),
+            ..
+        } = &node.kind
+        {
+            crate::graph_jump::validate_jump_target(ir, &node.id, target, true)?;
         }
     }
 
@@ -232,7 +255,11 @@ pub fn evaluate_join_readiness(
     let any_pending = upstream_states.iter().any(|(st, _)| {
         matches!(
             st,
-            NodeRunStatus::Pending | NodeRunStatus::Running | NodeRunStatus::WaitingApproval
+            NodeRunStatus::Pending
+                | NodeRunStatus::Running
+                | NodeRunStatus::Paused
+                | NodeRunStatus::WaitingInput
+                | NodeRunStatus::WaitingApproval
         )
     });
     if any_pending {
@@ -313,6 +340,7 @@ mod tests {
             join_rule: Default::default(),
             policy: NodeExecutionPolicy::default(),
             ui: None,
+            interaction: Default::default(),
         }
     }
 
@@ -365,5 +393,30 @@ mod tests {
             ],
         );
         assert_eq!(ready, Some(true));
+    }
+
+    #[test]
+    fn reject_to_downstream_node_fails_validation() {
+        let mut a = dummy_task("a");
+        a.policy.reject_to = Some("b".to_string());
+        let b = dummy_task("b");
+        let ir = WorkflowIr {
+            schema_version: "v1".to_string(),
+            key: "bad-jump".to_string(),
+            name: "bad-jump".to_string(),
+            description: String::new(),
+            extends: None,
+            metadata: WorkflowMetadata::default(),
+            requirements: vec![],
+            defaults: BTreeMap::new(),
+            sandbox: Default::default(),
+            nodes: vec![a, b],
+            edges: vec![],
+            finally_nodes: vec![],
+        };
+        assert!(matches!(
+            validate_workflow_ir(&ir),
+            Err(GraphValidationError::InvalidJumpTarget { .. })
+        ));
     }
 }

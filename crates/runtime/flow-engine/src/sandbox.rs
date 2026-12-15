@@ -6,16 +6,14 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use flow_nodes::ActiveSandbox;
-use flow_protocol::{
-    FlowEventCategory, SandboxDriver, SandboxMode, SandboxSpec, SandboxStatus, WorkflowSnapshot,
-};
+use flow_protocol::{FlowEventCategory, SandboxMode, SandboxSpec, SandboxStatus, WorkflowSnapshot};
 use flow_storage::{NewSandboxParams, RunRow, SandboxRow};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::sandbox_driver::{
-    clone_workspace_cow, ensure_docker_container, execute_init_commands, remove_docker_container,
-    remove_workspace_dir, resolve_docker_image, resolve_effective_driver,
+    clone_workspace_cow, execute_init_commands, remove_docker_container, remove_workspace_dir,
+    resolve_effective_driver,
 };
 use crate::state::emit_flow_event;
 use crate::{EngineError, WorkflowEngine};
@@ -28,7 +26,7 @@ pub struct PreparedRunSandbox {
     pub owns_lock: bool,
 }
 
-fn short_id(id: uuid::Uuid) -> String {
+pub(crate) fn short_id(id: uuid::Uuid) -> String {
     id.simple().to_string()[..12].to_string()
 }
 
@@ -85,30 +83,16 @@ pub(crate) async fn setup_physical_sandbox(
     )
     .await?;
 
-    let (container_name, container_id, resolved_image) = if driver == SandboxDriver::Docker {
-        let prefix = if row.mode == "persistent" {
-            "zf-sbx-p"
-        } else {
-            "zf-sbx-e"
-        };
-        let cname = row
-            .container_name
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| format!("{prefix}-{}", short_id(row.id)));
-        let img = resolve_docker_image(explicit_image.or(row.image.as_deref())).await;
-        let cid = ensure_docker_container(
-            &cname,
-            &img,
-            &engine.config().workspace_base,
-            &workspace_dir,
+    let (container_name, container_id, resolved_image) =
+        crate::sandbox_runtime::ensure_driver_runtime(
+            driver,
+            row,
             spec,
+            &workspace_dir,
+            &engine.config().workspace_base,
+            explicit_image,
         )
         .await?;
-        (Some(cname), Some(cid), Some(img))
-    } else {
-        (None, None, explicit_image.map(ToString::to_string))
-    };
 
     let active = ActiveSandbox {
         sandbox_id: Some(row.id),

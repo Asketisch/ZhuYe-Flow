@@ -2,6 +2,7 @@
 //! 扩展控制面 MCP 工具集与 `/api/v1/capabilities` 全量操作发现目录。
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -9,8 +10,8 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::routes::{
-    assistant, bots_rooms, eval_evolution, governance, knowledge_markets, previews_issues, runners,
-    schedules_ext,
+    assistant, bots_rooms, eval_evolution, governance, knowledge_markets, previews_issues,
+    run_interactions, runners, runs, schedules_ext,
 };
 
 /// 附加到 MCP `tools/list` 的扩展工具定义数组。
@@ -37,6 +38,12 @@ pub fn extra_tool_defs() -> Vec<Value> {
         json!({ "name": "list_notification_bots", "description": "列出企微/飞书/钉钉通知机器人通道", "inputSchema": { "type": "object", "properties": { "project_id": { "type": "string" } } } }),
         json!({ "name": "test_notification_bot", "description": "触发指定通知机器人的连通性测试", "inputSchema": { "type": "object", "required": ["bot_id"], "properties": { "bot_id": { "type": "string" } } } }),
         json!({ "name": "list_shared_schedules", "description": "浏览团队共享定时任务市场", "inputSchema": { "type": "object" } }),
+        json!({ "name": "pause_run", "description": "暂停正在执行的 Run（支持 after_current 优雅暂停或 immediate 立即暂停）", "inputSchema": { "type": "object", "required": ["run_id"], "properties": { "run_id": { "type": "string" }, "mode": { "type": "string", "enum": ["after_current", "immediate"] } } } }),
+        json!({ "name": "resume_run", "description": "恢复已暂停的 Run（支持附带变量补丁与引导意见）", "inputSchema": { "type": "object", "required": ["run_id"], "properties": { "run_id": { "type": "string" }, "variables_patch": { "type": "object" }, "feedback": { "type": "string" }, "node_id": { "type": "string" } } } }),
+        json!({ "name": "set_run_breakpoints", "description": "动态设置或清空 Run 节点执行前后断点", "inputSchema": { "type": "object", "required": ["run_id"], "properties": { "run_id": { "type": "string" }, "before": { "type": "array", "items": { "type": "string" } }, "after": { "type": "array", "items": { "type": "string" } } } } }),
+        json!({ "name": "submit_node_input", "description": "向等待输入/暂停断点中的节点提交结构化表单输入、放行或引导重跑", "inputSchema": { "type": "object", "required": ["run_id", "node_id"], "properties": { "run_id": { "type": "string" }, "node_id": { "type": "string" }, "action": { "type": "string", "enum": ["submit", "continue", "approve", "guide", "jump", "reject"] }, "values": { "type": "object" }, "feedback": { "type": "string" }, "jump_to": { "type": "string" } } } }),
+        json!({ "name": "list_jump_targets", "description": "查询节点合法可跳转的前置节点清单与影响预览", "inputSchema": { "type": "object", "required": ["run_id", "node_id"], "properties": { "run_id": { "type": "string" }, "node_id": { "type": "string" } } } }),
+        json!({ "name": "jump_to_node", "description": "跳转到指定前置节点并重置受影响下游子图重跑", "inputSchema": { "type": "object", "required": ["run_id", "target_node_id"], "properties": { "run_id": { "type": "string" }, "from_node_id": { "type": "string" }, "target_node_id": { "type": "string" }, "reason": { "type": "string" }, "feedback": { "type": "string" }, "inputs": { "type": "object" }, "variables_patch": { "type": "object" }, "workspace_policy": { "type": "string", "enum": ["keep", "rollback_git"] } } } }),
     ]
 }
 
@@ -282,6 +289,72 @@ pub async fn invoke_ext_tool(
         }
         "list_shared_schedules" => {
             let Json(v) = schedules_ext::list_shared_schedules(State(state), auth)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(v)
+        }
+        "pause_run" => {
+            let rid = uuid_field(&args, "run_id")?;
+            let bytes = Bytes::from(serde_json::to_vec(&args).unwrap_or_default());
+            let Json(v) = runs::pause_run(State(state), auth, Path(rid), bytes)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(v)
+        }
+        "resume_run" => {
+            let rid = uuid_field(&args, "run_id")?;
+            let bytes = Bytes::from(serde_json::to_vec(&args).unwrap_or_default());
+            let Json(v) = runs::resume_run(State(state), auth, Path(rid), bytes)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(v)
+        }
+        "set_run_breakpoints" => {
+            let rid = uuid_field(&args, "run_id")?;
+            let req: flow_protocol::RuntimeBreakpoints =
+                serde_json::from_value(args).map_err(|e| format!("断点参数无效: {e}"))?;
+            let Json(v) =
+                run_interactions::set_run_breakpoints(State(state), auth, Path(rid), Json(req))
+                    .await
+                    .map_err(|e| e.to_string())?;
+            Ok(v)
+        }
+        "submit_node_input" => {
+            let rid = uuid_field(&args, "run_id")?;
+            let nid = args
+                .get("node_id")
+                .and_then(|v| v.as_str())
+                .ok_or("缺少 node_id")?
+                .to_string();
+            let req: run_interactions::SubmitNodeInputReq =
+                serde_json::from_value(args).map_err(|e| format!("交互输入参数无效: {e}"))?;
+            let Json(v) = run_interactions::submit_node_input(
+                State(state),
+                auth,
+                Path((rid, nid)),
+                Json(req),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(v)
+        }
+        "list_jump_targets" => {
+            let rid = uuid_field(&args, "run_id")?;
+            let nid = args
+                .get("node_id")
+                .and_then(|v| v.as_str())
+                .ok_or("缺少 node_id")?
+                .to_string();
+            let Json(v) = run_interactions::list_jump_targets(State(state), auth, Path((rid, nid)))
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(v)
+        }
+        "jump_to_node" => {
+            let rid = uuid_field(&args, "run_id")?;
+            let req: run_interactions::JumpToNodeReq =
+                serde_json::from_value(args).map_err(|e| format!("跳转参数无效: {e}"))?;
+            let Json(v) = run_interactions::jump_to_node(State(state), auth, Path(rid), Json(req))
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(v)

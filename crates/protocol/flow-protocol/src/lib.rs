@@ -12,6 +12,7 @@ pub mod event;
 pub mod gate;
 pub mod governance;
 pub mod inheritance;
+pub mod interaction;
 pub mod ir;
 pub mod run;
 pub mod sandbox;
@@ -22,7 +23,8 @@ pub use assistant::{
     AssistantRef, AssistantSessionSummary, ExecutorDescriptor, ExecutorModelOption,
 };
 pub use catalog::{
-    AgentHookSpec, AgentRoleSpec, McpServerSpec, McpTransport, RepositorySpec, RuleSpec, SkillSpec,
+    AgentHookSpec, AgentRoleSpec, McpServerSpec, McpTransport, RepositorySpec, RuleSpec,
+    SUPPORTED_HARNESSES, SkillSpec, supported_harness_keys,
 };
 pub use eval_runner::{
     RunEvalDimension, RunEvalRecommendation, RunEvaluationReport, RunnerRuntimeInfo,
@@ -36,6 +38,11 @@ pub use governance::{
 };
 pub use inheritance::{
     AnchoredNodeSpec, NodeOverridePatch, WorkflowDeltaSpec, WorkflowTomlDocument,
+};
+pub use interaction::{
+    InputFieldSpec, InputFieldType, InteractionKind, InteractionPhase, JumpTargetCandidate,
+    NodeInputSpec, NodeInteractionSpec, PauseMode, PendingJumpSpec, RuntimeBreakpoints,
+    WorkspaceJumpPolicy,
 };
 pub use ir::{
     AgentSelfLoopPolicy, ArtifactContract, EdgeCondition, EdgeSpec, JoinRule, NodeExecutionPolicy,

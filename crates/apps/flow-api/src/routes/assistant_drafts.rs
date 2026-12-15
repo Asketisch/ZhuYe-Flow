@@ -265,6 +265,7 @@ fn build_draft_workflow_toml(
                 join_rule: JoinRule::AllSuccess,
                 policy: NodeExecutionPolicy::default(),
                 ui: Some(NodeUiMeta { x: 80.0, y: 120.0 }),
+                interaction: Default::default(),
             },
             NodeSpec {
                 id: "implement".to_string(),
@@ -298,6 +299,7 @@ fn build_draft_workflow_toml(
                     ..Default::default()
                 },
                 ui: Some(NodeUiMeta { x: 360.0, y: 120.0 }),
+                interaction: Default::default(),
             },
             NodeSpec {
                 id: "review".to_string(),
@@ -319,6 +321,7 @@ fn build_draft_workflow_toml(
                     ..Default::default()
                 },
                 ui: Some(NodeUiMeta { x: 640.0, y: 120.0 }),
+                interaction: Default::default(),
             },
         ],
         edges: vec![

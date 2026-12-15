@@ -1,5 +1,7 @@
 # ── ZhuYe-Flow Makefile ────────────────────────────────────────────────────
-.PHONY: check clippy test build fmt pr main release e2e migrate seed dev-db dev-down run-all web-install web-build gc help
+.PHONY: check clippy test build fmt pr main release e2e migrate seed dev-db dev-down run-all web-install web-build gc gc-deep help
+
+GC_DAYS ?= 7
 
 ## check: 全 workspace 编译检查
 check:
@@ -65,9 +67,21 @@ web-install:
 web-build:
 	pnpm --dir web build
 
-## gc: 清理 target 下冗余中间缓存
+## gc: 清理 target 下冗余中间缓存（适配 Cargo 1.100 v2 build-dir 布局）
 gc:
-	rm -rf target/*/incremental target/*/*/incremental target/debug/.fingerprint target/debug/examples
+	rm -rf target/*/incremental target/*/*/incremental target/debug/.fingerprint target/debug/examples target/llvm-cov-target target/tmp
+	@for d in target/*/build target/*/*/build; do \
+		if [ -d "$$d" ]; then \
+			find "$$d" -mindepth 2 -maxdepth 2 -type d -mtime +$(GC_DAYS) -exec rm -rf {} + 2>/dev/null || true; \
+			find "$$d" -mindepth 1 -maxdepth 1 -type d -exec rmdir {} + 2>/dev/null || true; \
+		fi; \
+	done
+	@echo "✅ removed incremental/examples/llvm-cov + build units older than $(GC_DAYS)d"
+
+## gc-deep: 深度清理全部 debug 构建缓存（配合全局 sccache 可快速回填）
+gc-deep: gc
+	rm -rf target/debug/build target/debug/deps target/release/build
+	@echo "✅ removed target/{debug,release}/build 与 debug/deps"
 
 ## help: 打印常用开发命令
 help:
@@ -76,10 +90,12 @@ help:
 	@echo "  make clippy      - 全 workspace clippy 检查"
 	@echo "  make test        - 运行全量 Rust 测试"
 	@echo "  make pr          - 运行 PR 门禁套件"
-	@echo "  make main        - 运行主干集成与安全门禁"
+	@echo "  make main        - 主干全量门禁"
 	@echo "  make e2e         - 运行 Fake LLM 全场景端到端测试（自动托管隔离 PG）"
 	@echo "  make release     - 运行发布门禁套件"
 	@echo "  make dev-db      - 启动开发态 PostgreSQL"
 	@echo "  make migrate     - 执行数据库 Schema 迁移"
 	@echo "  make seed        - 导入内置 Role 与 SOP 蓝图"
 	@echo "  make run-all     - 本地单进程启动 API + Worker"
+	@echo "  make gc          - 清 incremental/examples 与超过 $(GC_DAYS) 天的过期构建单元"
+	@echo "  make gc-deep     - 深度清理全部中间构建单元（配合 sccache 快速回填）"

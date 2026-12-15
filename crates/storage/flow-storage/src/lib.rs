@@ -8,6 +8,7 @@
 pub mod blob_store;
 pub mod event_bus;
 pub mod repos;
+pub mod run_launch;
 
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -25,20 +26,21 @@ pub use event_bus::{
     WORKSPACE_OPS_DONE_CHANNEL,
 };
 pub use repos::{
-    AgentRoleRow, AnalyticsRepo, ApiTokenRow, ApprovalRow, ApprovalsRepo, ArtifactRow,
-    ArtifactsRepo, AssistantGenerationRow, AssistantMessageRow, AssistantRepo, AssistantSessionRow,
-    AuditLogRow, BusinessDomainRow, CatalogRepo, CredentialSecretRow, CredentialSummaryRow,
-    CredentialsRepo, DomainAssignmentRow, EvalEvolutionRepo, EvolutionFindingRow,
-    EvolutionProposalRow, GovernanceRepo, HostTrustRow, IssueAttachmentRow, IssueCommentRow,
-    IssueRow, IssuesRepo, KnowledgeConnectorRow, KnowledgeRepo, KnowledgeUsageRow, McpServerRow,
-    MrDeliveryRow, NewSandboxParams, NodeRunRow, NotificationBotRow, NotificationDeliveryRow,
-    NotificationsRepo, OpsRepo, PreviewsMrsRepo, ProjectJoinRequestRow, ProjectMemberRow,
-    ProjectRow, ProjectsRepo, RepositoriesRepo, RepositoryRow, RoleRevisionRow, RoomMessageRow,
-    RuleRow, RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow, RunnerRow,
-    RunnerTaskRow, RunnersRepo, RunsRepo, SandboxRow, SandboxesRepo, ScheduleExecRow,
-    ScheduleExtRow, ScheduleRow, SchedulesExtRepo, SharedScheduleTaskRow, SharedScheduleVersionRow,
-    SkillRow, TeamRoomRow, TokensCredsRepo, UserGitCredRow, UserRow, UsersRepo, WebhookRow,
-    WorkflowRevisionRow, WorkflowRow, WorkflowsRepo, WorkspaceOpRow, WorkspaceOpsRepo,
+    AgentRoleRow, AnalyticsRepo, ApiTokenRow, ApplyJumpParams, ApprovalRow, ApprovalsRepo,
+    ArtifactRow, ArtifactsRepo, AssistantGenerationRow, AssistantMessageRow, AssistantRepo,
+    AssistantSessionRow, AuditLogRow, BusinessDomainRow, CatalogRepo, CredentialSecretRow,
+    CredentialSummaryRow, CredentialsRepo, DomainAssignmentRow, EvalEvolutionRepo,
+    EvolutionFindingRow, EvolutionProposalRow, GovernanceRepo, HostTrustRow, IssueAttachmentRow,
+    IssueCommentRow, IssueRow, IssuesRepo, KnowledgeConnectorRow, KnowledgeRepo, KnowledgeUsageRow,
+    McpServerRow, MrDeliveryRow, NewSandboxParams, NodeRunRow, NotificationBotRow,
+    NotificationDeliveryRow, NotificationsRepo, OpsRepo, PreviewsMrsRepo, PricingRepo,
+    ProjectJoinRequestRow, ProjectMemberRow, ProjectRow, ProjectsRepo, RepositoriesRepo,
+    RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow, RunControlFlags, RunEvaluationRow,
+    RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow, RunnerRow, RunnerTaskRow, RunnersRepo,
+    RunsRepo, SandboxRow, SandboxesRepo, ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo,
+    SharedScheduleTaskRow, SharedScheduleVersionRow, SharedSchedulesRepo, SkillRow, TeamRoomRow,
+    TokensCredsRepo, UserGitCredRow, UserRow, UsersRepo, WebhookRow, WorkflowRevisionRow,
+    WorkflowRow, WorkflowsRepo, WorkspaceOpRow, WorkspaceOpsRepo,
 };
 
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -77,6 +79,18 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "009_assistant_runners_eval_evolution",
         include_str!("../../../../migrations/009_assistant_runners_eval_evolution.sql"),
+    ),
+    (
+        "010_model_pricing",
+        include_str!("../../../../migrations/010_model_pricing.sql"),
+    ),
+    (
+        "011_workflow_run_endpoints",
+        include_str!("../../../../migrations/011_workflow_run_endpoints.sql"),
+    ),
+    (
+        "012_node_interactive_controls",
+        include_str!("../../../../migrations/012_node_interactive_controls.sql"),
     ),
 ];
 
@@ -119,6 +133,13 @@ pub trait ArtifactBlobStore: Send + Sync {
         relative_path: &str,
         bytes: &[u8],
     ) -> Result<(String, String), StorageError>;
+
+    /// 按存储 URI 读取产物字节。
+    ///
+    /// URI scheme 属于接口契约的一部分：各后端产出自读的 scheme
+    /// （本地实现为 `local://`，对象存储后端如 S3 使用自己的 scheme），
+    /// 读方只经本接口访问，不感知具体实现。
+    async fn read_uri(&self, storage_uri: &str) -> Result<Vec<u8>, StorageError>;
 }
 
 /// PostgreSQL 存储门面：封装连接池与各领域 Repo 访问入口。
@@ -126,7 +147,7 @@ pub trait ArtifactBlobStore: Send + Sync {
 pub struct PgStorage {
     pool: Pool,
     database_url: String,
-    blob_store: LocalFsBlobStore,
+    blob_store: std::sync::Arc<dyn ArtifactBlobStore>,
 }
 
 impl std::fmt::Debug for PgStorage {
@@ -163,7 +184,7 @@ impl PgStorage {
         Ok(Self {
             pool,
             database_url: cfg.database_url.clone(),
-            blob_store: LocalFsBlobStore::new(&cfg.artifact_root_dir),
+            blob_store: std::sync::Arc::new(LocalFsBlobStore::new(&cfg.artifact_root_dir)),
         })
     }
 
@@ -234,8 +255,9 @@ impl PgStorage {
         &self.database_url
     }
 
-    pub fn blob_store(&self) -> &LocalFsBlobStore {
-        &self.blob_store
+    /// 取产物存储 seam（`Arc<dyn ArtifactBlobStore>`）。
+    pub fn blob_store(&self) -> std::sync::Arc<dyn ArtifactBlobStore> {
+        self.blob_store.clone()
     }
 
     pub fn event_bus(&self) -> PgEventBus {
@@ -322,6 +344,10 @@ impl PgStorage {
         SchedulesExtRepo::new(self.pool.clone())
     }
 
+    pub fn shared_schedules(&self) -> SharedSchedulesRepo {
+        SharedSchedulesRepo::new(self.pool.clone())
+    }
+
     pub fn runners(&self) -> RunnersRepo {
         RunnersRepo::new(self.pool.clone())
     }
@@ -332,5 +358,9 @@ impl PgStorage {
 
     pub fn eval_evolution(&self) -> EvalEvolutionRepo {
         EvalEvolutionRepo::new(self.pool.clone())
+    }
+
+    pub fn pricing(&self) -> PricingRepo {
+        PricingRepo::new(self.pool.clone())
     }
 }

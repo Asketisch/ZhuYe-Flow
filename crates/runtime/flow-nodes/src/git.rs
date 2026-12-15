@@ -346,10 +346,8 @@ impl NodeExecutor for GitExecutor {
             gate_result: Some(GateResult {
                 decision: GateDecision::Pass,
                 reason: format!("git {action} 完成"),
-                action_required: None,
                 summary: Some(stdout),
-                findings: vec![],
-                route: vec![],
+                ..Default::default()
             }),
             usage: Default::default(),
         })

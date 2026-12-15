@@ -268,7 +268,7 @@ pub async fn list_shared_schedules(
     State(state): State<AppState>,
     _auth: AuthUser,
 ) -> Result<Json<Value>, ApiError> {
-    let db_items = state.storage.schedules_ext().list_shared_tasks().await?;
+    let db_items = state.storage.shared_schedules().list_shared_tasks().await?;
     let builtins = json!([
         {
             "slug": "daily-standup-digest",
@@ -302,7 +302,7 @@ pub async fn publish_shared_schedule(
     }
     let row = state
         .storage
-        .schedules_ext()
+        .shared_schedules()
         .publish_shared_task(
             req.slug.trim(),
             req.name.trim(),
@@ -342,7 +342,7 @@ pub async fn install_shared_schedule(
         RbacAction::EditWorkflowAndCatalog,
     )
     .await?;
-    let all = state.storage.schedules_ext().list_shared_tasks().await?;
+    let all = state.storage.shared_schedules().list_shared_tasks().await?;
     let task = all
         .into_iter()
         .find(|t| t.id == shared_id)
@@ -382,7 +382,7 @@ pub async fn install_shared_schedule(
         .await?;
     let _ = state
         .storage
-        .schedules_ext()
+        .shared_schedules()
         .increment_shared_install(shared_id)
         .await;
     Ok(Json(json!(sched)))

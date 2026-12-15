@@ -1,9 +1,8 @@
-//! 运维与集成仓储：Webhook 触发器、定时任务调度与审计日志。
+//! 运维与集成仓储：Webhook 触发器与审计日志（定时任务已并入 SchedulesExtRepo）。
 
 use chrono::{DateTime, Utc};
 use deadpool_postgres::Pool;
 use serde::{Deserialize, Serialize};
-use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::StorageError;
@@ -21,40 +20,6 @@ pub struct WebhookRow {
     pub default_inputs: serde_json::Value,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-}
-
-/// 定时任务行。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ScheduleRow {
-    pub id: Uuid,
-    pub project_id: Uuid,
-    pub workflow_id: Uuid,
-    pub name: String,
-    pub cron_expr: String,
-    pub enabled: bool,
-    pub default_inputs: serde_json::Value,
-    pub last_run_at: Option<DateTime<Utc>>,
-    pub next_run_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
-impl ScheduleRow {
-    fn from_row(r: &Row) -> Self {
-        Self {
-            id: r.get("id"),
-            project_id: r.get("project_id"),
-            workflow_id: r.get("workflow_id"),
-            name: r.get("name"),
-            cron_expr: r.get("cron_expr"),
-            enabled: r.get("enabled"),
-            default_inputs: r.get("default_inputs"),
-            last_run_at: r.get("last_run_at"),
-            next_run_at: r.get("next_run_at"),
-            created_at: r.get("created_at"),
-            updated_at: r.get("updated_at"),
-        }
-    }
 }
 
 /// 审计日志行。
@@ -172,138 +137,6 @@ impl OpsRepo {
             created_at: r.get("created_at"),
             updated_at: r.get("updated_at"),
         }))
-    }
-
-    pub async fn create_schedule(
-        &self,
-        project_id: Uuid,
-        workflow_id: Uuid,
-        name: &str,
-        cron_expr: &str,
-        default_inputs: serde_json::Value,
-        next_run_at: DateTime<Utc>,
-    ) -> Result<ScheduleRow, StorageError> {
-        let id = Uuid::new_v4();
-        let client = self
-            .pool
-            .get()
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let r = client
-            .query_one(
-                r#"
-                INSERT INTO schedules (id, project_id, workflow_id, name, cron_expr, default_inputs, next_run_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7)
-                RETURNING id, project_id, workflow_id, name, cron_expr, enabled, default_inputs, last_run_at, next_run_at, created_at, updated_at
-                "#,
-                &[&id, &project_id, &workflow_id, &name, &cron_expr, &default_inputs, &next_run_at],
-            )
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(ScheduleRow::from_row(&r))
-    }
-
-    pub async fn list_schedules(&self, project_id: Uuid) -> Result<Vec<ScheduleRow>, StorageError> {
-        let client = self
-            .pool
-            .get()
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let rows = client
-            .query(
-                "SELECT id, project_id, workflow_id, name, cron_expr, enabled, default_inputs, last_run_at, next_run_at, created_at, updated_at FROM schedules WHERE project_id = $1 ORDER BY created_at DESC",
-                &[&project_id],
-            )
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(rows.iter().map(ScheduleRow::from_row).collect())
-    }
-
-    pub async fn list_due_schedules(&self) -> Result<Vec<ScheduleRow>, StorageError> {
-        let client = self
-            .pool
-            .get()
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let rows = client
-            .query(
-                "SELECT id, project_id, workflow_id, name, cron_expr, enabled, default_inputs, last_run_at, next_run_at, created_at, updated_at FROM schedules WHERE enabled = TRUE AND next_run_at IS NOT NULL AND next_run_at <= NOW()",
-                &[],
-            )
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(rows.iter().map(ScheduleRow::from_row).collect())
-    }
-
-    pub async fn advance_schedule(
-        &self,
-        id: Uuid,
-        next_run_at: DateTime<Utc>,
-    ) -> Result<(), StorageError> {
-        let client = self
-            .pool
-            .get()
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        client
-            .execute(
-                "UPDATE schedules SET last_run_at = NOW(), next_run_at = $2, updated_at = NOW() WHERE id = $1",
-                &[&id, &next_run_at],
-            )
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(())
-    }
-
-    pub async fn get_schedule(&self, id: Uuid) -> Result<Option<ScheduleRow>, StorageError> {
-        let client = self
-            .pool
-            .get()
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let row = client
-            .query_opt(
-                "SELECT id, project_id, workflow_id, name, cron_expr, enabled, default_inputs, last_run_at, next_run_at, created_at, updated_at FROM schedules WHERE id = $1",
-                &[&id],
-            )
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(row.as_ref().map(ScheduleRow::from_row))
-    }
-
-    pub async fn toggle_schedule(
-        &self,
-        id: Uuid,
-        enabled: bool,
-    ) -> Result<ScheduleRow, StorageError> {
-        let client = self
-            .pool
-            .get()
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let row = client
-            .query_opt(
-                "UPDATE schedules SET enabled = $2, updated_at = NOW() WHERE id = $1 RETURNING id, project_id, workflow_id, name, cron_expr, enabled, default_inputs, last_run_at, next_run_at, created_at, updated_at",
-                &[&id, &enabled],
-            )
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        row.as_ref()
-            .map(ScheduleRow::from_row)
-            .ok_or_else(|| StorageError::NotFound("定时任务不存在".to_string()))
-    }
-
-    pub async fn delete_schedule(&self, id: Uuid) -> Result<bool, StorageError> {
-        let client = self
-            .pool
-            .get()
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let n = client
-            .execute("DELETE FROM schedules WHERE id = $1", &[&id])
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(n > 0)
     }
 
     pub async fn delete_webhook(&self, id: Uuid) -> Result<bool, StorageError> {

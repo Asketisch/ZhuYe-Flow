@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import {
   applyEdgeChanges,
   applyNodeChanges,
@@ -24,12 +33,16 @@ import {
   reconcileFlowNodes,
   type FlowNodeData,
 } from "../studio/graphCodec";
-import type { WorkflowIr } from "../types/flow";
+import type { RuntimeBreakpoints, WorkflowIr } from "../types/flow";
+
+const RuntimeBreakpointsContext = createContext<RuntimeBreakpoints | undefined>(undefined);
 
 const STATUS_BORDER: Record<string, string> = {
   succeeded: "var(--status-success)",
   running: "var(--status-running)",
   waiting_approval: "var(--status-warning)",
+  waiting_input: "var(--status-warning)",
+  paused: "var(--status-warning)",
   failed: "var(--status-danger)",
   skipped: "var(--status-muted)",
   reworked: "var(--accent-amber)",
@@ -48,6 +61,13 @@ const FlowNodeCard = memo(function FlowNodeCard({
   selected,
 }: NodeProps<Node<FlowNodeData>>) {
   const { spec, isFinally, liveStatus } = data;
+  const breakpoints = useContext(RuntimeBreakpointsContext);
+  const hasPauseBefore =
+    Boolean(spec.interaction?.pause_before) || Boolean(breakpoints?.before?.includes(spec.id));
+  const hasPauseAfter =
+    Boolean(spec.interaction?.pause_after) || Boolean(breakpoints?.after?.includes(spec.id));
+  const hasInputSchema =
+    Boolean(spec.interaction?.before_input) || Boolean(spec.interaction?.after_input);
   const borderColor =
     (liveStatus && STATUS_BORDER[liveStatus]) ||
     (selected ? "var(--accent-amber)" : "var(--border-strong)");
@@ -114,8 +134,38 @@ const FlowNodeCard = memo(function FlowNodeCard({
         {spec.enabled === false && <span>· disabled</span>}
         {spec.skip_condition && <span>· if</span>}
       </div>
-      {(artifactsCount > 0 || gateCount > 0 || hasLoop || rejectTarget) && (
+      {(artifactsCount > 0 ||
+        gateCount > 0 ||
+        hasLoop ||
+        rejectTarget ||
+        hasPauseBefore ||
+        hasPauseAfter ||
+        hasInputSchema) && (
         <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 6 }}>
+          {hasPauseBefore && (
+            <span
+              className="zf-badge"
+              style={{ fontSize: "0.64rem", padding: "0 0.35rem", color: "var(--status-warning)" }}
+            >
+              ⏸ 前停
+            </span>
+          )}
+          {hasPauseAfter && (
+            <span
+              className="zf-badge"
+              style={{ fontSize: "0.64rem", padding: "0 0.35rem", color: "var(--status-warning)" }}
+            >
+              ⏸ 后停
+            </span>
+          )}
+          {hasInputSchema && (
+            <span
+              className="zf-badge"
+              style={{ fontSize: "0.64rem", padding: "0 0.35rem", color: "var(--accent-amber)" }}
+            >
+              ✎ 输入
+            </span>
+          )}
           {gateCount > 0 && (
             <span className="zf-badge" style={{ fontSize: "0.64rem", padding: "0 0.35rem" }}>
               gate×{gateCount}
@@ -148,6 +198,7 @@ const nodeTypes = { flowNode: FlowNodeCard };
 interface Props {
   ir: WorkflowIr;
   liveStatuses?: Record<string, string>;
+  breakpoints?: RuntimeBreakpoints;
   height?: string | number;
   selectedNodeId?: string | null;
   selectedEdgeId?: string | null;
@@ -162,6 +213,7 @@ const EMPTY_STATUSES: Record<string, string> = {};
 export function FlowCanvas({
   ir,
   liveStatuses = EMPTY_STATUSES,
+  breakpoints,
   height = 460,
   selectedNodeId,
   selectedEdgeId,
@@ -307,31 +359,33 @@ export function FlowCanvas({
           {showMinimap ? "Hide Map" : "Map"}
         </button>
       </div>
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        nodeTypes={nodeTypes}
-        fitView
-        fitViewOptions={FIT_VIEW_OPTIONS}
-        minZoom={0.2}
-        maxZoom={2}
-        proOptions={PRO_OPTIONS}
-        onInit={handleInit}
-        onNodesChange={handleNodesChange}
-        onEdgesChange={handleEdgesChange}
-        onNodeClick={handleNodeClick}
-        onEdgeClick={handleEdgeClick}
-        onPaneClick={handlePaneClick}
-        onConnect={handleConnect}
-        onNodeDragStart={handleNodeDragStart}
-        onNodeDragStop={handleNodeDragStop}
-      >
-        <Background color="var(--border-subtle)" gap={18} />
-        <Controls />
-        {showMinimap && (
-          <MiniMap style={MINIMAP_STYLE} nodeColor="var(--accent-amber)" pannable zoomable />
-        )}
-      </ReactFlow>
+      <RuntimeBreakpointsContext.Provider value={breakpoints}>
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          fitView
+          fitViewOptions={FIT_VIEW_OPTIONS}
+          minZoom={0.2}
+          maxZoom={2}
+          proOptions={PRO_OPTIONS}
+          onInit={handleInit}
+          onNodesChange={handleNodesChange}
+          onEdgesChange={handleEdgesChange}
+          onNodeClick={handleNodeClick}
+          onEdgeClick={handleEdgeClick}
+          onPaneClick={handlePaneClick}
+          onConnect={handleConnect}
+          onNodeDragStart={handleNodeDragStart}
+          onNodeDragStop={handleNodeDragStop}
+        >
+          <Background color="var(--border-subtle)" gap={18} />
+          <Controls />
+          {showMinimap && (
+            <MiniMap style={MINIMAP_STYLE} nodeColor="var(--accent-amber)" pannable zoomable />
+          )}
+        </ReactFlow>
+      </RuntimeBreakpointsContext.Provider>
     </div>
   );
 }

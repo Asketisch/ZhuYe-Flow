@@ -37,6 +37,7 @@ fn shell_node(id: &str, command: &str, artifacts: Vec<ArtifactContract>) -> Node
         join_rule: JoinRule::AllSuccess,
         policy: NodeExecutionPolicy::default(),
         ui: None,
+        interaction: Default::default(),
     }
 }
 

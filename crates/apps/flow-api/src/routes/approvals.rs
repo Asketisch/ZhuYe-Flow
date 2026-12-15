@@ -1,11 +1,13 @@
 #![deny(warnings)]
 //! 人工审批收件箱与乐观锁裁决接口（Approve / Guide / Reject）。
 
+use std::collections::BTreeMap;
+
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use chrono::Utc;
-use flow_domain::{PlatformRole, RbacAction};
-use flow_protocol::{FlowEvent, FlowEventCategory};
+use flow_domain::{PlatformRole, RbacAction, validate_and_normalize_inputs, validate_jump_target};
+use flow_protocol::{FlowEvent, FlowEventCategory, InputFieldSpec, WorkflowSnapshot};
 use flow_storage::EventBus;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -29,6 +31,8 @@ pub struct DecideApprovalReq {
     pub decision: String,
     pub feedback: Option<String>,
     pub reject_to: Option<String>,
+    #[serde(default)]
+    pub input_values: Option<BTreeMap<String, serde_json::Value>>,
     pub lock_version: i32,
 }
 
@@ -86,23 +90,60 @@ pub async fn decide_approval(
         "approve" => "approved",
         "guide" => "guided",
         "reject" => "rejected",
+        "submit" => "submitted",
+        "continue" => "continued",
+        "jump" => "jumped",
         other => {
             return Err(ApiError::BadRequest(format!(
-                "不支持的审批决策 `{other}`（支持 approve / guide / reject）"
+                "不支持的交互决策 `{other}`（支持 approve / guide / reject / submit / continue / jump）"
             )));
         }
+    };
+
+    if matches!(req.decision.as_str(), "reject" | "jump")
+        && let Some(target) = req
+            .reject_to
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        && let Some(run) = state.storage.runs().get_by_id(existing.run_id).await?
+        && let Ok(snap) = serde_json::from_value::<WorkflowSnapshot>(run.workflow_snapshot)
+    {
+        validate_jump_target(&snap.workflow, &existing.node_id, target, false)
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    }
+
+    let schema: Vec<InputFieldSpec> =
+        serde_json::from_value(existing.input_schema.clone()).unwrap_or_default();
+    let input_json = if let Some(vals) = req.input_values.as_ref() {
+        if matches!(req.decision.as_str(), "approve" | "submit" | "continue") {
+            let validated =
+                validate_and_normalize_inputs(&schema, vals).map_err(ApiError::BadRequest)?;
+            Some(serde_json::json!(validated.values))
+        } else {
+            Some(serde_json::json!(vals))
+        }
+    } else if matches!(req.decision.as_str(), "approve" | "submit" | "continue")
+        && !schema.is_empty()
+    {
+        let validated = validate_and_normalize_inputs(&schema, &BTreeMap::new())
+            .map_err(ApiError::BadRequest)?;
+        Some(serde_json::json!(validated.values))
+    } else {
+        None
     };
 
     let updated = state
         .storage
         .approvals()
-        .decide_with_lock(
+        .resolve_interaction_with_lock(
             id,
             req.lock_version,
             next_status,
             &req.decision,
             req.feedback.as_deref(),
             req.reject_to.as_deref(),
+            input_json.as_ref(),
             auth.user_id,
         )
         .await?;

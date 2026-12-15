@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::interaction::NodeInteractionSpec;
 use crate::ir::{
     EdgeSpec, NodeSpec, SandboxSpec, WorkflowIr, WorkflowMetadata, WorkflowRequirement,
 };
@@ -43,6 +44,9 @@ pub struct NodeOverridePatch {
     /// 局部覆盖节点策略（超限、重试、返工目标等）。
     #[serde(default)]
     pub policy: BTreeMap<String, serde_json::Value>,
+    /// 覆写节点交互断点与结构化等待输入配置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction: Option<NodeInteractionSpec>,
 }
 
 /// 基于锚点的插入/替换节点条目。

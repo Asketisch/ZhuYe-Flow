@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::{DateTime, Utc};
 use flow_domain::{redact_json_value, select_outgoing_edges};
 use flow_protocol::{
-    EdgeSpec, FlowEvent, FlowEventCategory, GateResult, NodeRunStatus, RouteDecision, TokenUsage,
-    WorkflowIr,
+    EdgeSpec, FlowEvent, FlowEventCategory, GateResult, NodeRunStatus, RouteDecision,
+    RuntimeBreakpoints, TokenUsage, WorkflowIr,
 };
 use flow_storage::{ApprovalRow, EventBus, NodeRunRow, PgStorage, RunRow};
 use serde_json::{Map, Value, json};
@@ -20,12 +20,17 @@ use crate::EngineError;
 pub struct NodeTracker {
     pub status: NodeRunStatus,
     pub attempt: i32,
+    pub attempt_reserved: bool,
     pub rework_count: i32,
     pub exec_count: u32,
     pub outputs: BTreeMap<String, Value>,
     pub gate_result: Option<GateResult>,
     pub route_decision: Option<RouteDecision>,
     pub error: Option<String>,
+    pub interaction_phase: Option<String>,
+    pub before_satisfied: bool,
+    pub usage: TokenUsage,
+    pub git_head_sha: Option<String>,
 }
 
 impl Default for NodeTracker {
@@ -33,12 +38,17 @@ impl Default for NodeTracker {
         Self {
             status: NodeRunStatus::Pending,
             attempt: 0,
+            attempt_reserved: false,
             rework_count: 0,
             exec_count: 0,
             outputs: BTreeMap::new(),
             gate_result: None,
             route_decision: None,
             error: None,
+            interaction_phase: None,
+            before_satisfied: false,
+            usage: TokenUsage::default(),
+            git_head_sha: None,
         }
     }
 }
@@ -51,6 +61,8 @@ pub struct RunRuntimeState {
     pub edge_activated: HashMap<usize, bool>,
     pub artifacts_json: BTreeMap<String, Value>,
     pub total_steps: u64,
+    pub runtime_breakpoints: RuntimeBreakpoints,
+    pub manual_jump_count: u64,
 }
 
 /// 根据 PG `runs` / `node_runs` / `approvals` 行重建断点续跑状态。
@@ -98,10 +110,15 @@ pub fn hydrate_state(
         if row.status == "reworked" {
             entry.rework_count = entry.rework_count.max(row.rework_count);
             entry.status = NodeRunStatus::Pending;
+            entry.attempt_reserved = false;
             entry.outputs.clear();
             entry.gate_result = None;
             entry.route_decision = None;
             entry.error = None;
+            entry.interaction_phase = None;
+            entry.before_satisfied = false;
+            entry.usage = TokenUsage::default();
+            entry.git_head_sha = None;
             continue;
         }
 
@@ -109,6 +126,8 @@ pub fn hydrate_state(
             "succeeded" => NodeRunStatus::Succeeded,
             "failed" => NodeRunStatus::Failed,
             "skipped" => NodeRunStatus::Skipped,
+            "paused" => NodeRunStatus::Paused,
+            "waiting_input" => NodeRunStatus::WaitingInput,
             "waiting_approval" => NodeRunStatus::WaitingApproval,
             "cancelled" => NodeRunStatus::Cancelled,
             // 崩溃恢复场景：此前处于 running 且被新 Worker 接管，重置为 Pending 重跑。
@@ -116,6 +135,14 @@ pub fn hydrate_state(
         };
         entry.status = parsed_status;
         entry.rework_count = row.rework_count;
+        entry.interaction_phase = row.interaction_phase.clone();
+        entry.git_head_sha = row.git_head_sha.clone();
+        entry.usage = serde_json::from_value(row.usage.clone()).unwrap_or_default();
+        entry.attempt_reserved = row.interaction_phase.as_deref() == Some("before")
+            && matches!(
+                parsed_status,
+                NodeRunStatus::Paused | NodeRunStatus::WaitingInput | NodeRunStatus::Pending
+            );
         if let Some(obj) = row.outputs.as_object() {
             entry.outputs = obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         }
@@ -130,8 +157,23 @@ pub fn hydrate_state(
         entry.error = row.error.clone();
     }
 
-    // 保留最新各节点的 ApprovalRow 索引以支持挂起恢复（将在 scheduler 中处理裁决）
-    let _ = approvals;
+    // 同步当前 attempt 已完成的 before 阶段交互，防止断点恢复重复挂起
+    for app in approvals {
+        if app.interaction_phase == "before"
+            && matches!(app.status.as_str(), "approved" | "submitted" | "continued")
+            && let Some(entry) = nodes.get_mut(&app.node_id)
+            && entry.attempt == app.node_attempt
+        {
+            entry.before_satisfied = true;
+        }
+    }
+
+    let runtime_breakpoints: RuntimeBreakpoints =
+        serde_json::from_value(run.runtime_breakpoints.clone()).unwrap_or_default();
+    let manual_jump_count = variables
+        .get("_manual_jump_count")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
 
     let artifacts_json = variables
         .get("_artifacts_json")
@@ -181,6 +223,8 @@ pub fn hydrate_state(
         edge_activated,
         artifacts_json,
         total_steps,
+        runtime_breakpoints,
+        manual_jump_count,
     }
 }
 
@@ -244,7 +288,7 @@ pub fn inject_finally_summary(
 
 /// 统一持久化 `node_runs` 记录，避免多处调用重复样板代码。
 #[allow(clippy::too_many_arguments)]
-pub async fn persist_node_run(
+pub async fn persist_node_run_full(
     storage: &PgStorage,
     run_id: Uuid,
     node_id: &str,
@@ -252,6 +296,8 @@ pub async fn persist_node_run(
     rework_count: i32,
     status: NodeRunStatus,
     is_finally: bool,
+    interaction_phase: Option<&str>,
+    git_head_sha: Option<&str>,
     outputs: &BTreeMap<String, Value>,
     gate_result: Option<&GateResult>,
     route_decision: Option<&RouteDecision>,
@@ -270,6 +316,8 @@ pub async fn persist_node_run(
             status,
             is_finally,
             Some(status.as_str()),
+            interaction_phase,
+            git_head_sha,
             &redact_json_value(&json!(outputs)),
             gate_result.map(|g| json!(g)).as_ref(),
             route_decision.map(|r| json!(r)).as_ref(),
@@ -280,6 +328,45 @@ pub async fn persist_node_run(
         )
         .await?;
     Ok(())
+}
+
+/// 兼容简版持久化 `node_runs` 封装（无特定交互阶段与 Git SHA 时使用）。
+#[allow(clippy::too_many_arguments)]
+pub async fn persist_node_run(
+    storage: &PgStorage,
+    run_id: Uuid,
+    node_id: &str,
+    attempt: i32,
+    rework_count: i32,
+    status: NodeRunStatus,
+    is_finally: bool,
+    outputs: &BTreeMap<String, Value>,
+    gate_result: Option<&GateResult>,
+    route_decision: Option<&RouteDecision>,
+    usage: &TokenUsage,
+    error: Option<&str>,
+    started_at: Option<DateTime<Utc>>,
+    finished_at: Option<DateTime<Utc>>,
+) -> Result<(), EngineError> {
+    persist_node_run_full(
+        storage,
+        run_id,
+        node_id,
+        attempt,
+        rework_count,
+        status,
+        is_finally,
+        None,
+        None,
+        outputs,
+        gate_result,
+        route_decision,
+        usage,
+        error,
+        started_at,
+        finished_at,
+    )
+    .await
 }
 
 /// 统一发送生命周期与控制事件。

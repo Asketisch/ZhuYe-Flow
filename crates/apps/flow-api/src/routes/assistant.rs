@@ -66,24 +66,31 @@ pub async fn list_sessions(
         .await?;
     let items: Vec<AssistantSessionSummary> = rows
         .into_iter()
-        .map(|r| AssistantSessionSummary {
-            id: r.id,
-            project_id: r.project_id,
-            title: r.title,
-            executor_id: r.executor_id,
-            model: r.model,
-            reasoning_effort: r.reasoning_effort,
-            permission_mode: r.permission_mode,
-            workspace_run_id: r.workspace_run_id,
-            usage: TokenUsage {
-                input_tokens: r.total_input_tokens.max(0) as u64,
-                output_tokens: r.total_output_tokens.max(0) as u64,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-                reasoning_tokens: 0,
-                cost_usd: r.total_cost_usd,
-            },
-            updated_at: r.updated_at,
+        .map(|r| {
+            // 会话汇总行自带执行器与模型归属，先取出供用量标注复用。
+            let executor_id = r.executor_id.clone();
+            let model = r.model.clone();
+            AssistantSessionSummary {
+                id: r.id,
+                project_id: r.project_id,
+                title: r.title,
+                executor_id,
+                model,
+                reasoning_effort: r.reasoning_effort,
+                permission_mode: r.permission_mode,
+                workspace_run_id: r.workspace_run_id,
+                usage: TokenUsage {
+                    input_tokens: r.total_input_tokens.max(0) as u64,
+                    output_tokens: r.total_output_tokens.max(0) as u64,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    reasoning_tokens: 0,
+                    cost_usd: r.total_cost_usd,
+                    provider: r.executor_id,
+                    model: r.model,
+                },
+                updated_at: r.updated_at,
+            }
         })
         .collect();
     Ok(Json(json!({ "items": items })))

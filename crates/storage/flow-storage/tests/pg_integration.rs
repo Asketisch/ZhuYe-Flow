@@ -66,6 +66,7 @@ async fn pg_migrations_lease_and_event_bus_end_to_end() {
             join_rule: Default::default(),
             policy: NodeExecutionPolicy::default(),
             ui: None,
+            interaction: Default::default(),
         }],
         edges: vec![],
         finally_nodes: vec![],

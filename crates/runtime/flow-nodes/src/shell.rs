@@ -12,7 +12,7 @@ use flow_protocol::{
 };
 use zhuye_sanitize::redact_string;
 
-use crate::sandbox::{ActiveSandbox, build_shell_command};
+use crate::sandbox::ActiveSandbox;
 use crate::{
     NodeError, NodeExecutor, NodeOutput, NodeRunContext, read_route_file, resolve_timeout,
 };
@@ -27,14 +27,17 @@ pub struct ShellCmdOutcome {
     pub stdout: String,
     pub stderr: String,
     pub route: Vec<String>,
+    pub gate_result: Option<GateResult>,
 }
 
-fn prepare_route_paths(
+fn prepare_sidecar_paths(
     workspace_dir: &Path,
     scratch_dir: &Path,
     uses_docker: bool,
+    prefix: &str,
+    ext: &str,
 ) -> (PathBuf, String) {
-    let fname = format!("route-{}.txt", uuid::Uuid::new_v4());
+    let fname = format!("{prefix}-{}.{ext}", uuid::Uuid::new_v4());
     if uses_docker {
         let host_dir = workspace_dir.join(".zhuye_flow_scratch");
         let host_path = host_dir.join(&fname);
@@ -45,6 +48,15 @@ fn prepare_route_paths(
         let env_str = host_path.to_string_lossy().into_owned();
         (host_path, env_str)
     }
+}
+
+async fn read_gate_file(path: &Path) -> Option<GateResult> {
+    let raw = tokio::fs::read_to_string(path).await.ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    serde_json::from_str::<GateResult>(trimmed).ok()
 }
 
 /// 兼容旧签名：按 [`SandboxSpec`] 在当前工作区执行沙箱 Shell 命令。
@@ -89,21 +101,36 @@ pub async fn run_sandboxed_shell_in(
     tokio::fs::create_dir_all(workspace_dir).await?;
     tokio::fs::create_dir_all(scratch_dir).await?;
 
-    let (route_host_path, route_env_val) =
-        prepare_route_paths(workspace_dir, scratch_dir, sandbox.uses_docker());
+    let (route_host_path, route_env_val) = prepare_sidecar_paths(
+        workspace_dir,
+        scratch_dir,
+        sandbox.uses_docker(),
+        "route",
+        "txt",
+    );
+    let (gate_host_path, gate_env_val) = prepare_sidecar_paths(
+        workspace_dir,
+        scratch_dir,
+        sandbox.uses_docker(),
+        "gate",
+        "json",
+    );
     if let Some(parent) = route_host_path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
 
-    let (mut cmd, seatbelt_profile_path) = build_shell_command(
+    let mut env_with_gate = extra_env.clone();
+    env_with_gate.insert("ZHUYE_FLOW_GATE_FILE".to_string(), gate_env_val);
+
+    let (mut cmd, seatbelt_profile_path) = sandbox.build_exec_command(
         command,
         workspace_dir,
         scratch_dir,
-        sandbox,
-        extra_env,
+        &env_with_gate,
         &route_env_val,
     )?;
 
+    cmd.kill_on_drop(true);
     let child = cmd.spawn()?;
     let wait_res = tokio::select! {
         _ = cancel.cancelled() => {
@@ -122,13 +149,16 @@ pub async fn run_sandboxed_shell_in(
     };
 
     let route = read_route_file(&route_host_path).await;
+    let gate_result = read_gate_file(&gate_host_path).await;
     cleanup_temp(Some(&route_host_path)).await;
+    cleanup_temp(Some(&gate_host_path)).await;
 
     Ok(ShellCmdOutcome {
         exit_code: output.status.code().unwrap_or(-1),
         stdout: redact_string(&String::from_utf8_lossy(&output.stdout)),
         stderr: redact_string(&String::from_utf8_lossy(&output.stderr)),
         route,
+        gate_result,
     })
 }
 
@@ -182,6 +212,7 @@ impl NodeExecutor for ShellExecutor {
         let mut combined_stdout = String::new();
         let mut combined_stderr = String::new();
         let mut all_routes = Vec::new();
+        let mut explicit_gate: Option<GateResult> = None;
         let mut last_exit = 0i32;
 
         for cmd_str in &commands {
@@ -212,6 +243,23 @@ impl NodeExecutor for ShellExecutor {
                 if !all_routes.contains(&r) {
                     all_routes.push(r);
                 }
+            }
+            if let Some(g) = outcome.gate_result {
+                for r in &g.route {
+                    if !all_routes.contains(r) {
+                        all_routes.push(r.clone());
+                    }
+                }
+                let stop_early = matches!(
+                    g.decision,
+                    GateDecision::Human | GateDecision::Rework | GateDecision::Fail
+                );
+                explicit_gate = Some(g);
+                last_exit = outcome.exit_code;
+                if stop_early {
+                    break;
+                }
+                continue;
             }
             last_exit = outcome.exit_code;
 
@@ -255,16 +303,32 @@ impl NodeExecutor for ShellExecutor {
             outputs.insert("json".to_string(), parsed);
         }
 
-        Ok(NodeOutput {
-            outputs,
-            gate_result: Some(GateResult {
+        let gate = if let Some(mut g) = explicit_gate {
+            for r in all_routes {
+                if !g.route.contains(&r) {
+                    g.route.push(r);
+                }
+            }
+            if g.summary.is_none() && !combined_stdout.is_empty() {
+                g.summary = Some(combined_stdout);
+            }
+            g
+        } else {
+            GateResult {
                 decision: GateDecision::Pass,
                 reason: format!("shell 执行完成（exit_code={last_exit}）"),
                 action_required: None,
                 summary: Some(combined_stdout),
+                jump_to: None,
                 findings: vec![],
                 route: all_routes,
-            }),
+                input_schema: vec![],
+            }
+        };
+
+        Ok(NodeOutput {
+            outputs,
+            gate_result: Some(gate),
             usage: Default::default(),
         })
     }
@@ -336,6 +400,7 @@ mod tests {
             join_rule: Default::default(),
             policy: Default::default(),
             ui: None,
+            interaction: Default::default(),
         };
         let ctx = test_ctx(
             dir.path(),
@@ -354,5 +419,36 @@ mod tests {
                 .contains("hello-world")
         );
         assert_eq!(out.gate_result.unwrap().route, vec!["branch_a".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn shell_reads_gate_file_for_human_input_or_rework() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = NodeSpec {
+            id: "sh_gate".to_string(),
+            title: "ShellGate".to_string(),
+            kind: NodeKind::Task {
+                executor: "shell".to_string(),
+            },
+            enabled: true,
+            config: BTreeMap::new(),
+            inject_variables: BTreeMap::new(),
+            skip_condition: None,
+            artifact_outputs: vec![],
+            join_rule: Default::default(),
+            policy: Default::default(),
+            ui: None,
+            interaction: Default::default(),
+        };
+        let ctx = test_ctx(
+            dir.path(),
+            serde_json::json!({
+                "command": "printf '%s' '{\"decision\":\"rework\",\"jump_to\":\"build\",\"reason\":\"校验失败\"}' > \"$ZHUYE_FLOW_GATE_FILE\""
+            }),
+        );
+        let out = ShellExecutor.execute(&node, ctx).await.unwrap();
+        let gate = out.gate_result.unwrap();
+        assert_eq!(gate.decision, GateDecision::Rework);
+        assert_eq!(gate.jump_to.as_deref(), Some("build"));
     }
 }

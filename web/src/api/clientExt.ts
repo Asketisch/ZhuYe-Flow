@@ -1,5 +1,13 @@
 import { apiFetch } from "./client";
 import type {
+  ApprovalRecord,
+  JumpTargetCandidate,
+  PauseMode,
+  RunRecord,
+  RuntimeBreakpoints,
+  WorkspaceJumpPolicy,
+} from "../types/flow";
+import type {
   ApiTokenItem,
   AssistantGenerationItem,
   AssistantMessageItem,
@@ -30,9 +38,38 @@ import type {
   TeamRoomItem,
   UserGitCredItem,
   DomainAssignmentItem,
+  ModelPricingItem,
+  CostReportItem,
 } from "../types/flowExt";
 
 export const flowExtApi = {
+  // 模型费率卡与成本核算投影（上报金额优先，费率卡公价回退）
+  listPricing: () => apiFetch<{ items: ModelPricingItem[] }>("/pricing"),
+  createPricing: (payload: {
+    provider: string;
+    model: string;
+    input_per_m_usd?: number;
+    output_per_m_usd?: number;
+    cache_read_per_m_usd?: number;
+    cache_write_per_m_usd?: number;
+    currency?: string;
+    source?: string;
+    note?: string;
+    effective_from?: string;
+  }) => apiFetch<ModelPricingItem>("/pricing", { method: "POST", body: JSON.stringify(payload) }),
+  deletePricing: (id: string) => apiFetch<{ deleted: boolean }>(`/pricing/${id}`, { method: "DELETE" }),
+  getCostReport: (projectId?: string, days?: number) => {
+    const qs = new URLSearchParams();
+    if (projectId) qs.set("project_id", projectId);
+    if (days) qs.set("days", String(days));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<{
+      days: number;
+      project_id: string | null;
+      report: CostReportItem;
+      rate_card_size: number;
+    }>(`/analytics/cost-report${suffix}`);
+  },
   // 个人配置、API Token 揭示、Git SSH/HTTP、GitHub、平台账号及执行器目录
   listExecutorModels: () => apiFetch<{ items: ExecutorCatalogItem[] }>("/executor-models"),
   getMyPreferences: () => apiFetch<{ preferences: Record<string, unknown> }>("/users/me/preferences"),
@@ -475,4 +512,75 @@ export const flowExtApi = {
       method: "POST",
       body: JSON.stringify({ steer_text }),
     }),
+
+  // DAG 交互控制：暂停策略、带补丁恢复、结构化输入、动态断点与前置节点跳转
+  pauseRunWithMode: (runId: string, mode: PauseMode = "after_current") =>
+    apiFetch<{ ok: boolean; action: string; mode: PauseMode }>(`/runs/${runId}/pause`, {
+      method: "POST",
+      body: JSON.stringify({ mode }),
+    }),
+  resumeRunWithPatch: (
+    runId: string,
+    payload: {
+      variables_patch?: Record<string, unknown>;
+      feedback?: string;
+      node_id?: string;
+    } = {},
+  ) =>
+    apiFetch<{ ok: boolean; action: string; run: RunRecord }>(`/runs/${runId}/resume`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  submitNodeInput: (
+    runId: string,
+    nodeId: string,
+    payload: {
+      action: "continue" | "submit" | "approve" | "guide" | "jump" | "reject";
+      values?: Record<string, unknown>;
+      feedback?: string;
+      jump_to?: string;
+      lock_version?: number;
+    },
+  ) =>
+    apiFetch<{ ok: boolean; interaction: ApprovalRecord }>(
+      `/runs/${runId}/nodes/${encodeURIComponent(nodeId)}/input`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
+  listJumpTargets: (runId: string, nodeId: string) =>
+    apiFetch<{ items: JumpTargetCandidate[] }>(
+      `/runs/${runId}/nodes/${encodeURIComponent(nodeId)}/jump-targets`,
+    ),
+  jumpToNode: (
+    runId: string,
+    payload: {
+      from_node_id?: string | null;
+      target_node_id: string;
+      reason?: string;
+      feedback?: string;
+      inputs?: Record<string, unknown>;
+      variables_patch?: Record<string, unknown>;
+      workspace_policy?: WorkspaceJumpPolicy;
+      pause_mode?: PauseMode;
+    },
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      deferred: boolean;
+      reset_nodes?: string[];
+      run: RunRecord;
+    }>(`/runs/${runId}/jump`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  setRunBreakpoints: (runId: string, breakpoints: RuntimeBreakpoints) =>
+    apiFetch<{ ok: boolean; runtime_breakpoints: RuntimeBreakpoints; run: RunRecord }>(
+      `/runs/${runId}/breakpoints`,
+      {
+        method: "PUT",
+        body: JSON.stringify(breakpoints),
+      },
+    ),
 };

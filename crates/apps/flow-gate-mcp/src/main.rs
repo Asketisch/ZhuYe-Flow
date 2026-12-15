@@ -9,7 +9,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
-use flow_protocol::{GateDecision, GateFinding, GateResult};
+use flow_protocol::{GateDecision, GateFinding, GateResult, InputFieldSpec};
 use serde_json::{Value, json};
 
 #[derive(Debug, Parser)]
@@ -63,6 +63,12 @@ fn parse_gate_args(args: &Value) -> Result<GateResult, String> {
         .get("summary")
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
+    let jump_to = args
+        .get("jump_to")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
     let findings: Vec<GateFinding> = args
         .get("findings")
         .cloned()
@@ -77,14 +83,23 @@ fn parse_gate_args(args: &Value) -> Result<GateResult, String> {
         .transpose()
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
+    let input_schema: Vec<InputFieldSpec> = args
+        .get("input_schema")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
 
     Ok(GateResult {
         decision,
         reason,
         action_required,
         summary,
+        jump_to,
         findings,
         route,
+        input_schema,
     })
 }
 
@@ -118,8 +133,10 @@ fn handle_jsonrpc_request(
                             "reason": { "type": "string" },
                             "action_required": { "type": "string" },
                             "summary": { "type": "string" },
+                            "jump_to": { "type": "string" },
                             "findings": { "type": "array" },
-                            "route": { "type": "array", "items": { "type": "string" } }
+                            "route": { "type": "array", "items": { "type": "string" } },
+                            "input_schema": { "type": "array" }
                         }
                     }
                 },
@@ -257,7 +274,9 @@ mod tests {
                     "arguments": {
                         "decision": "rework",
                         "reason": "单测未过",
-                        "route": ["fix"]
+                        "jump_to": "implement",
+                        "route": ["fix"],
+                        "input_schema": [{"name": "note", "label": "备注"}]
                     }
                 }
             }),
@@ -270,6 +289,8 @@ mod tests {
         let persisted: GateResult =
             serde_json::from_str(&std::fs::read_to_string(&out_file).unwrap()).unwrap();
         assert_eq!(persisted.decision, GateDecision::Rework);
+        assert_eq!(persisted.jump_to.as_deref(), Some("implement"));
         assert_eq!(persisted.route, vec!["fix"]);
+        assert_eq!(persisted.input_schema.len(), 1);
     }
 }

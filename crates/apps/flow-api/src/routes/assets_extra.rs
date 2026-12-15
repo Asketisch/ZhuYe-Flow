@@ -1,10 +1,10 @@
 //! 资产目录扩展接口：Rules 规则 CRUD、安全删除、角色版本历史/恢复、MCP 批量导入与探针、工作流发布/恢复/删除/全量预检。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use flow_domain::{ExtendedPreflightInput, PlatformRole, RbacAction, run_preflight_extended};
+use flow_domain::{PlatformRole, RbacAction};
 use flow_protocol::{McpServerSpec, McpTransport, RuleSpec, WorkflowIr};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::{AuthUser, require_project_permission};
 use crate::error::ApiError;
-use crate::routes::catalog::{ProjectScopeQuery, available_harness_keys, resolve_workflow_input};
+use crate::routes::catalog::{ProjectScopeQuery, resolve_workflow_input};
 use crate::routes::workspace::dispatch_workspace_op;
 
 #[derive(Deserialize)]
@@ -307,76 +307,6 @@ pub async fn delete_workflow(
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
-pub(crate) async fn compute_extended_preflight(
-    state: &AppState,
-    user_id: Uuid,
-    project_id: Option<Uuid>,
-    ir: &WorkflowIr,
-) -> Result<flow_protocol::PreflightReport, ApiError> {
-    let roles_rows = state.storage.catalog().list_roles(project_id).await?;
-    let skills_rows = state.storage.catalog().list_skills(project_id).await?;
-    let mcps_rows = state.storage.catalog().list_mcps(project_id).await?;
-    let rules_rows = state.storage.catalog().list_rules(project_id).await?;
-
-    let mut available_roles = BTreeSet::new();
-    let mut role_skills = BTreeMap::new();
-    let mut role_mcps = BTreeMap::new();
-    let mut role_rules = BTreeMap::new();
-    for r in roles_rows {
-        available_roles.insert(r.key.clone());
-        if let Ok(spec) = serde_json::from_value::<flow_protocol::AgentRoleSpec>(r.spec_json) {
-            role_skills.insert(r.key.clone(), spec.skills);
-            role_mcps.insert(r.key.clone(), spec.mcp_servers);
-            role_rules.insert(r.key, spec.rules);
-        }
-    }
-
-    let available_skills: BTreeSet<String> = skills_rows.into_iter().map(|s| s.key).collect();
-    let available_mcps: BTreeSet<String> = mcps_rows.into_iter().map(|m| m.key).collect();
-    let available_rules: BTreeSet<String> = rules_rows.into_iter().map(|rl| rl.key).collect();
-    let available_creds: BTreeSet<String> = state
-        .storage
-        .credentials()
-        .list_visible_for_user(user_id, project_id)
-        .await?
-        .into_iter()
-        .map(|c| c.name)
-        .collect();
-    let available_sandboxes: BTreeSet<String> = state
-        .storage
-        .sandboxes()
-        .list_for_project(project_id, Some("persistent"), false, 200)
-        .await?
-        .into_iter()
-        .map(|s| s.key)
-        .collect();
-    let available_repos = if let Some(pid) = project_id {
-        let mut set = BTreeSet::new();
-        for repo in state.storage.repositories().list_for_project(pid).await? {
-            set.insert(repo.id.to_string());
-            set.insert(repo.name);
-        }
-        Some(set)
-    } else {
-        None
-    };
-
-    Ok(run_preflight_extended(ExtendedPreflightInput {
-        ir,
-        available_roles: &available_roles,
-        role_skills: &role_skills,
-        role_mcps: &role_mcps,
-        role_rules: &role_rules,
-        available_skills: &available_skills,
-        available_mcps: &available_mcps,
-        available_rules: &available_rules,
-        available_harnesses: &available_harness_keys(),
-        available_credentials: &available_creds,
-        available_persistent_sandboxes: Some(&available_sandboxes),
-        available_repositories: available_repos.as_ref(),
-    }))
-}
-
 pub async fn preflight_workflow_by_id(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -393,7 +323,14 @@ pub async fn preflight_workflow_by_id(
     }
     let ir: WorkflowIr = serde_json::from_value(wf.resolved_ir)
         .map_err(|e| ApiError::Internal(format!("工作流 IR 解析失败: {e}")))?;
-    let report = compute_extended_preflight(&state, auth.user_id, wf.project_id, &ir).await?;
+    let report = flow_storage::run_launch::extended_preflight(
+        &state.storage,
+        Some(auth.user_id),
+        wf.project_id,
+        &ir,
+        &flow_protocol::supported_harness_keys(),
+    )
+    .await?;
     Ok(Json(serde_json::json!(report)))
 }
 
@@ -407,6 +344,13 @@ pub async fn preflight_inline(
     }
     let (_, _, ir) =
         resolve_workflow_input(&state, req.project_id, req.source_toml.as_deref(), req.ir).await?;
-    let report = compute_extended_preflight(&state, auth.user_id, req.project_id, &ir).await?;
+    let report = flow_storage::run_launch::extended_preflight(
+        &state.storage,
+        Some(auth.user_id),
+        req.project_id,
+        &ir,
+        &flow_protocol::supported_harness_keys(),
+    )
+    .await?;
     Ok(Json(serde_json::json!(report)))
 }

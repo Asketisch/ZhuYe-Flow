@@ -361,3 +361,45 @@ export interface DomainAssignmentItem {
   note: string;
   created_at: string;
 }
+
+// ── 模型费率卡与成本核算投影 ─────────────────────────────────────────────
+export interface ModelPricingItem {
+  provider: string;
+  model: string;
+  input_per_m_usd: number;
+  output_per_m_usd: number;
+  cache_read_per_m_usd: number;
+  cache_write_per_m_usd: number;
+  currency: string;
+  source: string;
+  note: string;
+  effective_from: string;
+}
+
+export interface CostLineItem {
+  provider: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  reasoning_tokens: number;
+  reported_cost_usd: number;
+  entries: number;
+  pricing_source: "reported" | "rate_card" | "unknown";
+  input_cost_usd: number;
+  output_cost_usd: number;
+  cache_read_cost_usd: number;
+  cache_write_cost_usd: number;
+  total_cost_usd: number;
+}
+
+export interface CostReportItem {
+  rows: CostLineItem[];
+  total_cost_usd: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_cache_read_tokens: number;
+  total_cache_write_tokens: number;
+  priced_coverage: number;
+}

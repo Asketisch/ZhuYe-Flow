@@ -28,6 +28,7 @@ pub async fn handle_post_run(engine: &WorkflowEngine, run: &RunRow, outcome: &En
     let event_type = match outcome.status {
         RunStatus::Succeeded => "run.succeeded",
         RunStatus::Failed => "run.failed",
+        RunStatus::WaitingInput => "run.waiting_input",
         RunStatus::WaitingApproval => "run.waiting_approval",
         _ => return,
     };
@@ -263,7 +264,10 @@ pub async fn run_due_schedules_ext(engine: &WorkflowEngine) {
         execute_single_schedule(engine, &sched).await;
         let next = crate::cron::next_cron_occurrence(&sched.cron_expr, Utc::now())
             .unwrap_or_else(|_| Utc::now() + chrono::Duration::hours(1));
-        let _ = storage.ops().advance_schedule(sched.id, next).await;
+        let _ = storage
+            .schedules_ext()
+            .advance_schedule(sched.id, next)
+            .await;
     }
 }
 

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use flow_domain::{redact_json_value, validate_and_normalize_inputs};
+use flow_domain::{MANAGER_NODE_ID, redact_json_value, validate_and_normalize_inputs};
 use flow_protocol::{
     EdgeSpec, InputFieldSpec, NodeKind, NodeRunStatus, PendingJumpSpec, RunStatus, TokenUsage,
     WorkflowIr,
@@ -12,6 +12,7 @@ use flow_storage::{ApprovalRow, RunRow};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use crate::report_cache::{BuildReportParams, RunReportCache, build_node_report};
 use crate::resume::finalize_resumed_pass;
 use crate::rework::{
     JumpRequestOptions, JumpTriggerSource, consume_pending_jump, trigger_jump_back,
@@ -103,7 +104,69 @@ pub async fn reconcile_waiting_interactions(
     edges: &[EdgeSpec],
     approvals: &[ApprovalRow],
     state: &mut RunRuntimeState,
+    mut report_cache: Option<&mut RunReportCache>,
 ) -> Result<Option<String>, EngineError> {
+    state.variables.remove("_manager_pending_human");
+    if let Some(mgr_app) = approvals
+        .iter()
+        .filter(|a| a.node_id == MANAGER_NODE_ID)
+        .max_by_key(|a| (a.created_at, a.lock_version))
+    {
+        match mgr_app.status.as_str() {
+            "pending" => {
+                let st = if mgr_app.interaction_kind == "input" {
+                    "waiting_input"
+                } else {
+                    "waiting_approval"
+                };
+                state
+                    .variables
+                    .insert("_manager_pending_human".to_string(), json!(st));
+            }
+            "approved" | "submitted" | "continued" => {
+                state.manager_completion_done = true;
+                state
+                    .variables
+                    .insert("_manager_completion_approved".to_string(), json!(true));
+            }
+            "rejected" | "jumped" => {
+                let reason = mgr_app
+                    .feedback
+                    .clone()
+                    .unwrap_or_else(|| "人工驳回管理 Agent 终态验收".to_string());
+                if let Some(target) = mgr_app
+                    .reject_to
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    state.manager_completion_done = false;
+                    state.variables.remove("_manager_completion_approved");
+                    trigger_jump_back(
+                        engine.storage(),
+                        run.id,
+                        ir,
+                        edges,
+                        state,
+                        target,
+                        target,
+                        &reason,
+                        json!([]),
+                        JumpRequestOptions {
+                            source: Some(JumpTriggerSource::Human),
+                            feedback: Some(reason.clone()),
+                            actor_user_id: mgr_app.decided_by,
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                } else {
+                    return Ok(Some(reason));
+                }
+            }
+            _ => {}
+        }
+    }
+
     for node in &ir.nodes {
         let cur_status = state.nodes.get(&node.id).map(|t| t.status);
         let is_waiting = matches!(
@@ -249,6 +312,27 @@ pub async fn reconcile_waiting_interactions(
                     promoted_inputs,
                 )
                 .await?;
+                if let Some(cache) = report_cache.as_deref_mut()
+                    && let Some(t) = state.nodes.get(&node.id)
+                {
+                    let entry = build_node_report(
+                        engine.storage(),
+                        run.id,
+                        BuildReportParams {
+                            node,
+                            attempt: t.attempt.max(1),
+                            rework_count: t.rework_count,
+                            node_status: NodeRunStatus::Succeeded,
+                            handled_by: Some("human_resumed"),
+                            started_at: t.started_at,
+                            outputs: &t.outputs,
+                            error: None,
+                            fallback_summary: "人工确认通过",
+                        },
+                    )
+                    .await;
+                    cache.append_entry(engine.storage(), entry).await;
+                }
             }
             (_, "guided") => {
                 let fb = app.feedback.clone().unwrap_or_default();

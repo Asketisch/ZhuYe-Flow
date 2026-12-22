@@ -112,6 +112,7 @@ async fn persistent_and_ephemeral_sandboxes_full_lifecycle() {
         )],
         edges: vec![],
         finally_nodes: vec![],
+        manager: None,
     };
 
     let wf_p = storage
@@ -241,6 +242,7 @@ async fn persistent_and_ephemeral_sandboxes_full_lifecycle() {
         )],
         edges: vec![],
         finally_nodes: vec![],
+        manager: None,
     };
 
     let wf_e = storage

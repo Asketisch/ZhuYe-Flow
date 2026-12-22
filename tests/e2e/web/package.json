@@ -1,0 +1,15 @@
+{
+  "name": "zhuye-flow-e2e-web",
+  "private": true,
+  "version": "0.1.0",
+  "description": "ZhuYe-Flow 浏览器端到端 UI 测试子套件（与 web/package.json 隔离）",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.51.1",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
+}

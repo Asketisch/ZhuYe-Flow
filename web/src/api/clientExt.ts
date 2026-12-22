@@ -1,4 +1,4 @@
-import { apiFetch } from "./client";
+import { apiFetch, getStoredToken } from "./client";
 import type {
   ApprovalRecord,
   JumpTargetCandidate,
@@ -7,6 +7,7 @@ import type {
   RuntimeBreakpoints,
   WorkspaceJumpPolicy,
 } from "../types/flow";
+import type { RunManagerOverview } from "../types/flowExt";
 import type {
   ApiTokenItem,
   AssistantGenerationItem,
@@ -583,4 +584,12 @@ export const flowExtApi = {
         body: JSON.stringify(breakpoints),
       },
     ),
+
+  // 工作流级管理 Agent 介入记录与双态节点汇报日志缓存
+  getRunManager: (runId: string) =>
+    apiFetch<RunManagerOverview>(`/runs/${runId}/manager`),
+  downloadRunManagerReportCacheUrl: (runId: string) => {
+    const token = getStoredToken();
+    return `/api/v1/runs/${runId}/manager/report-cache${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+  },
 };

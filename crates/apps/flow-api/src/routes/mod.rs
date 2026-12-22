@@ -26,6 +26,7 @@ pub mod run_endpoint;
 pub mod run_events_pump;
 pub mod run_events_ws;
 pub mod run_interactions;
+pub mod run_manager;
 pub mod runners;
 pub mod runs;
 pub mod sandboxes;

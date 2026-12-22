@@ -28,19 +28,21 @@ pub use event_bus::{
 pub use repos::{
     AgentRoleRow, AnalyticsRepo, ApiTokenRow, ApplyJumpParams, ApprovalRow, ApprovalsRepo,
     ArtifactRow, ArtifactsRepo, AssistantGenerationRow, AssistantMessageRow, AssistantRepo,
-    AssistantSessionRow, AuditLogRow, BusinessDomainRow, CatalogRepo, CredentialSecretRow,
-    CredentialSummaryRow, CredentialsRepo, DomainAssignmentRow, EvalEvolutionRepo,
-    EvolutionFindingRow, EvolutionProposalRow, GovernanceRepo, HostTrustRow, IssueAttachmentRow,
-    IssueCommentRow, IssueRow, IssuesRepo, KnowledgeConnectorRow, KnowledgeRepo, KnowledgeUsageRow,
-    McpServerRow, MrDeliveryRow, NewSandboxParams, NodeRunRow, NotificationBotRow,
-    NotificationDeliveryRow, NotificationsRepo, OpsRepo, PreviewsMrsRepo, PricingRepo,
-    ProjectJoinRequestRow, ProjectMemberRow, ProjectRow, ProjectsRepo, RepositoriesRepo,
-    RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow, RunControlFlags, RunEvaluationRow,
-    RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow, RunnerRow, RunnerTaskRow, RunnersRepo,
-    RunsRepo, SandboxRow, SandboxesRepo, ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo,
-    SharedScheduleTaskRow, SharedScheduleVersionRow, SharedSchedulesRepo, SkillRow, TeamRoomRow,
-    TokensCredsRepo, UserGitCredRow, UserRow, UsersRepo, WebhookRow, WorkflowRevisionRow,
-    WorkflowRow, WorkflowsRepo, WorkspaceOpRow, WorkspaceOpsRepo,
+    AssistantSessionRow, AuditLogRow, BusinessDomainRow, CatalogRepo, CompleteDecisionParams,
+    CredentialSecretRow, CredentialSummaryRow, CredentialsRepo, DomainAssignmentRow,
+    EvalEvolutionRepo, EvolutionFindingRow, EvolutionProposalRow, GovernanceRepo, HostTrustRow,
+    IssueAttachmentRow, IssueCommentRow, IssueRow, IssuesRepo, KnowledgeConnectorRow,
+    KnowledgeRepo, KnowledgeUsageRow, ManagerInterventionRow, ManagerInterventionsRepo,
+    McpServerRow, MrDeliveryRow, NewInterventionParams, NewSandboxParams, NodeRunRow,
+    NotificationBotRow, NotificationDeliveryRow, NotificationsRepo, OpsRepo, PreviewsMrsRepo,
+    PricingRepo, ProjectJoinRequestRow, ProjectMemberRow, ProjectRow, ProjectsRepo,
+    RepositoriesRepo, RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow, RunControlFlags,
+    RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow, RunnerRow,
+    RunnerTaskRow, RunnersRepo, RunsRepo, SandboxRow, SandboxesRepo, ScheduleExecRow,
+    ScheduleExtRow, SchedulesExtRepo, SharedScheduleTaskRow, SharedScheduleVersionRow,
+    SharedSchedulesRepo, SkillRow, TeamRoomRow, TokensCredsRepo, UserGitCredRow, UserRow,
+    UsersRepo, WebhookRow, WorkflowRevisionRow, WorkflowRow, WorkflowsRepo, WorkspaceOpRow,
+    WorkspaceOpsRepo,
 };
 
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -91,6 +93,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "012_node_interactive_controls",
         include_str!("../../../../migrations/012_node_interactive_controls.sql"),
+    ),
+    (
+        "013_workflow_manager_agent",
+        include_str!("../../../../migrations/013_workflow_manager_agent.sql"),
     ),
 ];
 
@@ -362,5 +368,9 @@ impl PgStorage {
 
     pub fn pricing(&self) -> PricingRepo {
         PricingRepo::new(self.pool.clone())
+    }
+
+    pub fn manager_interventions(&self) -> ManagerInterventionsRepo {
+        ManagerInterventionsRepo::new(self.pool.clone())
     }
 }

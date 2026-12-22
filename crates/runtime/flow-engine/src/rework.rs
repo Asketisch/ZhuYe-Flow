@@ -30,6 +30,8 @@ pub enum JumpTriggerSource {
     AutoGate,
     /// 人工交互显式发起的前置节点跳转（不受 `max_reworks` 阻断）。
     Human,
+    /// 工作流管理 Agent 发起的故障恢复或终态返工跳转（受 `max_interventions` 预算约束）。
+    Manager,
 }
 
 /// 节点前置跳转附加参数。
@@ -136,7 +138,7 @@ pub async fn trigger_jump_back(
                 "节点 `{target_node_id}` 自动返工次数已达上限（{cur_rework}/{effective_limit}），终止返工避免死循环"
             )));
         }
-    } else {
+    } else if trigger_source == JumpTriggerSource::Human {
         state.manual_jump_count += 1;
         state.variables.insert(
             "_manual_jump_count".to_string(),
@@ -255,8 +257,13 @@ pub async fn trigger_jump_back(
         .variables
         .insert("rework_findings".to_string(), findings_json);
 
+    let trigger_label = match trigger_source {
+        JumpTriggerSource::Human => "human",
+        JumpTriggerSource::Manager => "manager",
+        JumpTriggerSource::AutoGate => "auto_gate",
+    };
     let history_entry = json!({
-        "source": if trigger_source == JumpTriggerSource::Human { "human" } else { "auto_gate" },
+        "source": trigger_label,
         "from_node": source_node_id,
         "target_node": target_node_id,
         "reason": reason,
@@ -278,7 +285,7 @@ pub async fn trigger_jump_back(
         "target_node": target_node_id,
         "reset_nodes": reset_ids,
         "reason": reason,
-        "trigger": if trigger_source == JumpTriggerSource::Human { "human" } else { "auto_gate" },
+        "trigger": trigger_label,
     });
     for ev_type in ["node.rework_triggered", "node.jumped_back"] {
         let _ = bus

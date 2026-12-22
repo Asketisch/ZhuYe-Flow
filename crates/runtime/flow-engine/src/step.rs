@@ -14,7 +14,11 @@ use serde_json::{Value, json};
 use crate::EngineError;
 use crate::WorkflowEngine;
 use crate::interaction::apply_after_interaction_if_needed;
+use crate::manager_agent::FailedNodeContext;
 use crate::node_exec::SingleNodeOutcome;
+use crate::report_cache::{
+    BuildReportParams, RunReportCache, record_node_report_if_enabled, record_skip_report_if_enabled,
+};
 use crate::resume::{compute_route_for_node, mark_skipped_node};
 use crate::rework::{JumpRequestOptions, JumpTriggerSource, trigger_jump_back};
 use crate::state::{
@@ -49,6 +53,7 @@ pub async fn propagate_and_collect_ready(
     ir: &WorkflowIr,
     edges: &[EdgeSpec],
     state: &mut RunRuntimeState,
+    mut report_cache: Option<&mut RunReportCache>,
 ) -> Result<(Vec<NodeSpec>, Option<String>), EngineError> {
     loop {
         let mut progressed = false;
@@ -64,9 +69,31 @@ pub async fn propagate_and_collect_ready(
             let readiness = evaluate_join_readiness(node.join_rule, &upstream);
             if readiness == Some(false) {
                 mark_skipped_node(engine, run, edges, state, node, "上游分支条件未命中").await?;
+                let t = state.nodes.get(&node.id);
+                record_skip_report_if_enabled(
+                    engine.storage(),
+                    run.id,
+                    node,
+                    t.map_or(1, |x| x.attempt),
+                    t.map_or(0, |x| x.rework_count),
+                    "上游分支条件未命中",
+                    report_cache.as_deref_mut(),
+                )
+                .await;
                 progressed = true;
             } else if !node.enabled && readiness == Some(true) {
                 mark_skipped_node(engine, run, edges, state, node, "节点已禁用").await?;
+                let t = state.nodes.get(&node.id);
+                record_skip_report_if_enabled(
+                    engine.storage(),
+                    run.id,
+                    node,
+                    t.map_or(1, |x| x.attempt),
+                    t.map_or(0, |x| x.rework_count),
+                    "节点已禁用",
+                    report_cache.as_deref_mut(),
+                )
+                .await;
                 progressed = true;
             }
         }
@@ -97,6 +124,17 @@ pub async fn propagate_and_collect_ready(
                         "满足 skip_condition 条件跳过",
                     )
                     .await?;
+                    let t = state.nodes.get(&node.id);
+                    record_skip_report_if_enabled(
+                        engine.storage(),
+                        run.id,
+                        node,
+                        t.map_or(1, |x| x.attempt),
+                        t.map_or(0, |x| x.rework_count),
+                        "满足 skip_condition 条件跳过",
+                        report_cache.as_deref_mut(),
+                    )
+                    .await;
                 }
                 Ok(false) => ready.push(node.clone()),
                 Err(e) => {
@@ -112,7 +150,7 @@ pub async fn propagate_and_collect_ready(
     Ok((ready, None))
 }
 
-/// 归并单个并发完成的节点产出，处理动态/静态返工跳转、执行后交互挂起、产物缓存与失败判定。
+/// 归并单个并发完成的节点产出，处理动态/静态返工跳转、执行后交互挂起、产物缓存、双态汇报缓存与失败判定。
 #[allow(clippy::too_many_arguments)]
 pub async fn process_joined_outcome(
     engine: &WorkflowEngine,
@@ -125,7 +163,8 @@ pub async fn process_joined_outcome(
     nid: String,
     attempt: i32,
     res: Result<SingleNodeOutcome, EngineError>,
-) -> Result<Option<String>, EngineError> {
+    mut report_cache: Option<&mut RunReportCache>,
+) -> Result<Option<FailedNodeContext>, EngineError> {
     if batch_reset_nodes.contains(&nid) {
         return Ok(None);
     }
@@ -138,12 +177,14 @@ pub async fn process_joined_outcome(
             let tracker = state.nodes.entry(nid.clone()).or_default();
             tracker.status = NodeRunStatus::Failed;
             tracker.error = Some(msg.clone());
+            let rework_cnt = tracker.rework_count;
+            let started_at = tracker.started_at;
             let _ = persist_node_run(
                 engine.storage(),
                 run.id,
                 &nid,
                 attempt,
-                tracker.rework_count,
+                rework_cnt,
                 NodeRunStatus::Failed,
                 false,
                 &BTreeMap::new(),
@@ -155,7 +196,31 @@ pub async fn process_joined_outcome(
                 Some(Utc::now()),
             )
             .await;
-            return Ok(Some(msg));
+            let report_seq = record_node_report_if_enabled(
+                engine.storage(),
+                run.id,
+                BuildReportParams {
+                    node: node_spec,
+                    attempt,
+                    rework_count: rework_cnt,
+                    node_status: NodeRunStatus::Failed,
+                    handled_by: None,
+                    started_at,
+                    outputs: &BTreeMap::new(),
+                    error: Some(&msg),
+                    fallback_summary: "节点执行异常",
+                },
+                report_cache.as_deref_mut(),
+            )
+            .await;
+            return Ok(Some(FailedNodeContext {
+                node_id: nid,
+                title: node_spec.title.clone(),
+                attempt,
+                error: msg,
+                gate_result: None,
+                report_seq,
+            }));
         }
     };
 
@@ -220,10 +285,17 @@ pub async fn process_joined_outcome(
             }
             return Ok(None);
         }
-        return Ok(Some(format!(
-            "节点 `{nid}` 要求返工，但既未返回 jump_to 也未配置 reject_to 目标: {}",
-            gate.reason
-        )));
+        return Ok(Some(FailedNodeContext {
+            node_id: nid.clone(),
+            title: node_spec.title.clone(),
+            attempt,
+            error: format!(
+                "节点 `{nid}` 要求返工，但既未返回 jump_to 也未配置 reject_to 目标: {}",
+                gate.reason
+            ),
+            gate_result: Some(gate.clone()),
+            report_seq: None,
+        }));
     }
 
     // 处理执行期挂起等待（Approval 节点或 GateDecision::Human）
@@ -361,15 +433,50 @@ pub async fn process_joined_outcome(
     )
     .await;
 
-    if outcome.status == NodeRunStatus::Failed {
-        let has_recovery = rd.as_ref().is_some_and(|r| !r.selected_targets.is_empty());
-        if !has_recovery {
-            return Ok(Some(
-                outcome
-                    .error
-                    .unwrap_or_else(|| format!("节点 `{nid}` 执行失败")),
-            ));
-        }
+    let has_recovery = outcome.status == NodeRunStatus::Failed
+        && rd.as_ref().is_some_and(|r| !r.selected_targets.is_empty());
+    let report_seq = if matches!(
+        outcome.status,
+        NodeRunStatus::Succeeded | NodeRunStatus::Failed
+    ) {
+        let tracker_ref = state.nodes.get(&nid);
+        let empty_outputs = BTreeMap::new();
+        record_node_report_if_enabled(
+            engine.storage(),
+            run.id,
+            BuildReportParams {
+                node: node_spec,
+                attempt,
+                rework_count: tracker_ref.map_or(0, |t| t.rework_count),
+                node_status: outcome.status,
+                handled_by: has_recovery.then_some("on_failure_edge"),
+                started_at: tracker_ref.and_then(|t| t.started_at),
+                outputs: tracker_ref.map_or(&empty_outputs, |t| &t.outputs),
+                error: outcome.error.as_deref(),
+                fallback_summary: if outcome.status == NodeRunStatus::Succeeded {
+                    "节点执行成功"
+                } else {
+                    "节点执行失败"
+                },
+            },
+            report_cache,
+        )
+        .await
+    } else {
+        None
+    };
+
+    if outcome.status == NodeRunStatus::Failed && !has_recovery {
+        return Ok(Some(FailedNodeContext {
+            node_id: nid.clone(),
+            title: node_spec.title.clone(),
+            attempt,
+            error: outcome
+                .error
+                .unwrap_or_else(|| format!("节点 `{nid}` 执行失败")),
+            gate_result: outcome.gate_result,
+            report_seq,
+        }));
     }
 
     Ok(None)

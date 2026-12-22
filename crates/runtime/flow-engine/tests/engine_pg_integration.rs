@@ -229,6 +229,7 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
             },
         ],
         finally_nodes: vec![n_finally],
+        manager: None,
     };
 
     let wf_row = storage

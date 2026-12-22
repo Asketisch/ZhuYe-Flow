@@ -40,6 +40,36 @@ fn extract_tag_value<'a>(prompt: &'a str, prefix: &str) -> Option<&'a str> {
     Some(&rest[..end])
 }
 
+/// 解析离线管理 Agent 决策脚本（按终态/轮次/通用优先级匹配，避免 JSON 内嵌套字符截断）。
+fn extract_manager_mock_decision(
+    prompt: &str,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    if !env.contains_key("ZHUYE_FLOW_MANAGER_DECISION_FILE") {
+        return None;
+    }
+    let round = env
+        .get("ZHUYE_FLOW_MANAGER_ROUND")
+        .map_or("1", String::as_str);
+    let trigger = env
+        .get("ZHUYE_FLOW_MANAGER_TRIGGER")
+        .map_or("node_failed", String::as_str);
+
+    let mut prefixes = Vec::new();
+    if trigger == "workflow_completed" {
+        prefixes.push("[[mock:manager_complete=".to_string());
+    }
+    prefixes.push(format!("[[mock:manager_round_{round}="));
+    prefixes.push("[[mock:manager=".to_string());
+
+    for prefix in prefixes {
+        if let Some(val) = extract_tag_value(prompt, &prefix) {
+            return Some(val.trim().to_string());
+        }
+    }
+    None
+}
+
 async fn apply_mock_file_writes(inv: &HarnessInvocation) -> Result<(), HarnessError> {
     let mut rest = inv.prompt.as_str();
     let prefix = "[[mock:write:";
@@ -109,6 +139,37 @@ impl AgentHarness for MockHarness {
         }
 
         apply_mock_file_writes(&inv).await?;
+
+        if let Some(mgr_json) = extract_manager_mock_decision(&inv.prompt, &inv.env) {
+            if let Some(dec_path) = inv.env.get("ZHUYE_FLOW_MANAGER_DECISION_FILE") {
+                let p = std::path::Path::new(dec_path);
+                if let Some(parent) = p.parent() {
+                    tokio::fs::create_dir_all(parent).await?;
+                }
+                tokio::fs::write(p, mgr_json.as_bytes()).await?;
+            }
+            let usage = TokenUsage {
+                input_tokens: 10,
+                output_tokens: 5,
+                ..TokenUsage::default()
+            };
+            let _ = inv
+                .event_tx
+                .send(FlowEvent {
+                    seq: 0,
+                    run_id: inv.run_id,
+                    node_id: Some(inv.node_id.clone()),
+                    category: FlowEventCategory::Model,
+                    event_type: "mock.manager_decided".to_string(),
+                    payload: serde_json::json!({ "decision_json": mgr_json }),
+                    timestamp: Utc::now(),
+                })
+                .await;
+            return Ok(HarnessOutcome {
+                final_output: mgr_json,
+                usage,
+            });
+        }
 
         let (decision, reason, action_required, jump_to, findings, input_schema) =
             if inv.prompt.contains("[[mock:fail]]") {

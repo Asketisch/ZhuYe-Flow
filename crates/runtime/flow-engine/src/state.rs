@@ -31,6 +31,7 @@ pub struct NodeTracker {
     pub before_satisfied: bool,
     pub usage: TokenUsage,
     pub git_head_sha: Option<String>,
+    pub started_at: Option<DateTime<Utc>>,
 }
 
 impl Default for NodeTracker {
@@ -49,6 +50,7 @@ impl Default for NodeTracker {
             before_satisfied: false,
             usage: TokenUsage::default(),
             git_head_sha: None,
+            started_at: None,
         }
     }
 }
@@ -63,6 +65,8 @@ pub struct RunRuntimeState {
     pub total_steps: u64,
     pub runtime_breakpoints: RuntimeBreakpoints,
     pub manual_jump_count: u64,
+    pub manager_interventions: u32,
+    pub manager_completion_done: bool,
 }
 
 /// 根据 PG `runs` / `node_runs` / `approvals` 行重建断点续跑状态。
@@ -137,6 +141,7 @@ pub fn hydrate_state(
         entry.rework_count = row.rework_count;
         entry.interaction_phase = row.interaction_phase.clone();
         entry.git_head_sha = row.git_head_sha.clone();
+        entry.started_at = row.started_at;
         entry.usage = serde_json::from_value(row.usage.clone()).unwrap_or_default();
         entry.attempt_reserved = row.interaction_phase.as_deref() == Some("before")
             && matches!(
@@ -174,6 +179,14 @@ pub fn hydrate_state(
         .get("_manual_jump_count")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
+    let manager_interventions = variables
+        .get("_manager_interventions")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
+    let manager_completion_done = variables
+        .get("_manager_completion_approved")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     let artifacts_json = variables
         .get("_artifacts_json")
@@ -225,6 +238,8 @@ pub fn hydrate_state(
         total_steps,
         runtime_breakpoints,
         manual_jump_count,
+        manager_interventions,
+        manager_completion_done,
     }
 }
 

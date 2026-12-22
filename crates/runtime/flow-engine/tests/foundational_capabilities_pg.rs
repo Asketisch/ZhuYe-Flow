@@ -265,6 +265,7 @@ async fn git_prep_rules_revisions_human_artifacts_workspace_rpc_and_pass_node_pg
             },
         ],
         finally_nodes: vec![],
+        manager: None,
     };
 
     let wf_row = storage

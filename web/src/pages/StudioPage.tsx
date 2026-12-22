@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Connection, Node } from "@xyflow/react";
 import { flowApi } from "../api/client";
 import { FlowCanvas } from "../components/FlowCanvas";
+import { ManagerSpecEditor } from "../components/ManagerSpecEditor";
 import { buildSimpleLineDiff, DiffViewer } from "../components/ui/DiffViewer";
 import {
   IconCheck,
@@ -693,7 +694,7 @@ export function StudioPage({
           {dict.autoLayout}
         </button>
         <button className="zf-btn" onClick={() => setShowSettings(true)}>
-          工作流设置
+          工作流设置{ir.manager?.enabled ? " · 管理Agent✓" : ""}
         </button>
         <button className="zf-btn" disabled={busy} onClick={() => void saveWorkflow(false)}>
           {dict.saveDraft}
@@ -1076,6 +1077,12 @@ export function StudioPage({
               />
               每次运行启用独立 Git Worktree / 隔离沙箱工作区 (isolated_workspace)
             </label>
+            <ManagerSpecEditor
+              value={ir.manager}
+              roles={roles}
+              harnesses={harnesses}
+              onChange={(next) => commitIr((p) => ({ ...p, manager: next }))}
+            />
           </div>
         </div>
       )}

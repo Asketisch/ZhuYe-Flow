@@ -339,6 +339,7 @@ fn build_draft_workflow_toml(
             },
         ],
         finally_nodes: Vec::new(),
+        manager: None,
     };
     let toml_text = to_toml_pretty(&ir).ok()?;
     Some((key, clean_name, toml_text))

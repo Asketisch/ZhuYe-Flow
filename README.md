@@ -9,6 +9,7 @@
 ## 核心特性
 
 - **Task × Agent 自由混搭**：统一 `WorkflowIr` 中间表示，将确定性任务（Shell / HTTP / Git / Artifact / Transform）、AI Agent（进程内原生 `ZhuYe`、离线 `Mock` 与 10 种主流外部 CLI：`claude-code` / `codex` / `cursor` / `opencode` / `codebuddy` / `kimi-code` / `deepseek` / `pi` / `antigravity` / `zcode`）以及控制节点（人工审批关口 / `SubFlow` / `Join` / `finally_nodes` 收尾）自由编排为 DAG。
+- **工作流级管理 Agent（Manager Agent）与双态缓冲汇报**：在 `WorkflowIr.manager`（Studio 工作流设置）中可选启用默认只读的内嵌监督者。节点正常完成、条件跳过或已命中静态 `OnFailure` 补偿边时仅向 `node_reports.jsonl` 缓存追加脱敏摘要（权威副本落 `ArtifactBlobStore`，只读镜像落 `.zhuye_flow_scratch/_manager/`），**零额外 LLM 激活**；仅在无静态补偿边的节点失败（且自身重试/自纠错耗尽）或主流程结束时携带历史日志缓存唤醒，分别执行故障恢复（`retry_node` / `jump_to` / `pass_node` / `ask_human` / `fail_run`）或终态复盘与下游联动（`complete` / `trigger_workflow` / `ask_human` / 可选 `jump_to`），并受 `max_interventions`、`on_exhausted` 与 `on_manager_error` 护栏约束；Run 详情页提供专属「管理 Agent」观测标签页，支持查看介入决策时间线与下载 `node_reports.jsonl`。
 - **AI 对话工作台与协同协作室**：主机器人流式对话面板支持 `@role` / `@workflow` / `@repository` 上下文引用、模型与思考强度切换、`Auto / Confirm / Plan` 权限提案审批、随对话派发工作流与右侧工作区 IDE 联动，以及项目级多人协作室（Rooms）。
 - **知识库连接器、MCP 市场与 SkillHub 商店**：支持只读连接 WeKnora / Obsidian / Notion / 思源笔记 / 飞书 / 本地知识库与探活检索，并在执行期自动注入上下文；内置 MCP 官方工具市场与 SkillHub 技能商店支持一键安装到项目。
 - **远程执行机（Runners）、通知机器人与 AI 定时任务**：提供一次性绑定码与 `zhuye-flow runner` 远程执行机守护进程（上报可用 CLI 与心跳）、企微/飞书/钉钉/Webhook 通知机器人（HMAC 验签与投递日志）、AI 直达定时任务（`ai_prompt` 与 5x Cron 预览）及共享定时模板市场。

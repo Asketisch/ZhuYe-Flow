@@ -7,7 +7,8 @@ use axum::routing::{delete, get, post, put};
 use crate::AppState;
 use crate::routes::{
     account_settings, assistant, bots_rooms, eval_evolution, governance, knowledge_markets,
-    mcp_tools_ext, previews_issues, pricing, run_interactions, runners, schedules_ext, workspace,
+    mcp_tools_ext, previews_issues, pricing, run_interactions, run_manager, runners, schedules_ext,
+    workspace,
 };
 
 /// 将个人设置、治理、知识库、市场、通知通道、预览、AI 工作台、评估/进化与 Runners 路由挂载至 `/api/v1`。
@@ -187,6 +188,15 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/runs/{id}/breakpoints",
             put(run_interactions::set_run_breakpoints),
+        )
+        // 工作流级管理 Agent 介入决策与节点汇报缓存
+        .route(
+            "/runs/{id}/manager",
+            get(run_manager::get_run_manager_overview),
+        )
+        .route(
+            "/runs/{id}/manager/report-cache",
+            get(run_manager::download_run_manager_report_cache),
         )
         .route("/issues/{id}/reopen", post(previews_issues::reopen_issue))
         .route("/issues/{id}/close", post(previews_issues::close_issue))

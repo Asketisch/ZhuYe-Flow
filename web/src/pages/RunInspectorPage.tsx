@@ -4,6 +4,7 @@ import { flowExtApi } from "../api/clientExt";
 import { FlowCanvas } from "../components/FlowCanvas";
 import { JumpBackModal } from "../components/JumpBackModal";
 import { NodeInteractionPanel } from "../components/NodeInteractionPanel";
+import { RunManagerPanel } from "../components/RunManagerPanel";
 import { DiffViewer } from "../components/ui/DiffViewer";
 import { RichMarkdown } from "../components/ui/RichMarkdown";
 import { useUiFeedback } from "../components/ui/ToastProvider";
@@ -19,7 +20,7 @@ import type {
   RunRecord,
   SandboxRecord,
 } from "../types/flow";
-import type { RunEvaluationItem, RunPreviewItem } from "../types/flowExt";
+import type { RunEvaluationItem, RunManagerOverview, RunPreviewItem } from "../types/flowExt";
 
 interface Props {
   dict: I18nDict;
@@ -57,9 +58,10 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [rawEventView, setRawEventView] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<"events" | "workspace" | "artifacts" | "preview" | "eval">("events");
+  const [activeTab, setActiveTab] = useState<"events" | "manager" | "workspace" | "artifacts" | "preview" | "eval">("events");
   const [previewInfo, setPreviewInfo] = useState<RunPreviewItem | null>(null);
   const [runEval, setRunEval] = useState<RunEvaluationItem | null>(null);
+  const [managerOverview, setManagerOverview] = useState<RunManagerOverview | null>(null);
   const [pauseMode, setPauseMode] = useState<PauseMode>("after_current");
   const [jumpModalFromNode, setJumpModalFromNode] = useState<string | null | undefined>(undefined);
   const [patchResumeOpen, setPatchResumeOpen] = useState(false);
@@ -86,8 +88,13 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
       setSandbox(d.sandbox ?? null);
       const ev = await flowApi.listEvents(id, 0);
       setEvents(ev.items);
-      void flowExtApi.getRunPreview(id).then(setPreviewInfo).catch(() => setPreviewInfo(null));
+      if (d.run.workflow_snapshot?.workflow?.metadata?.preview?.enabled) {
+        void flowExtApi.getRunPreview(id).then(setPreviewInfo).catch(() => setPreviewInfo(null));
+      } else {
+        setPreviewInfo(null);
+      }
       void flowExtApi.getRunEval(id).then(setRunEval).catch(() => setRunEval(null));
+      void flowExtApi.getRunManager(id).then(setManagerOverview).catch(() => setManagerOverview(null));
     } catch (e) {
       ui.error(e instanceof Error ? e.message : String(e));
     }
@@ -117,6 +124,9 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
             setApprovals(d.approvals);
             setSandbox(d.sandbox ?? null);
           }).catch(() => {});
+          if (parsed.event_type.startsWith("manager.")) {
+            void flowExtApi.getRunManager(selectedRunId).then(setManagerOverview).catch(() => {});
+          }
         }
       },
     });
@@ -387,7 +397,7 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
                 <span className="zf-badge">{run.status}</span>
                 <span className="zf-badge">⏱ {formatDurationMs(run.started_at, run.finished_at)}</span>
                 <span className="zf-badge">
-                  Tokens: {run.usage_totals.input_tokens + run.usage_totals.output_tokens} (${run.usage_totals.cost_usd.toFixed(4)})
+                  Tokens: {(run.usage_totals?.input_tokens ?? 0) + (run.usage_totals?.output_tokens ?? 0)} (${(run.usage_totals?.cost_usd ?? 0).toFixed(4)})
                 </span>
                 {run.work_branch && <span className="zf-badge">git: {run.work_branch}</span>}
                 {sandbox && (
@@ -601,10 +611,16 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
               />
             )}
 
-            {/* 底部五视图切换 */}
+            {/* 底部视图切换 */}
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
               <button className={`zf-btn ${activeTab === "events" ? "zf-btn-primary" : ""}`} onClick={() => setActiveTab("events")}>
                 实时事件与轨迹 ({filteredEvents.length})
+              </button>
+              <button className={`zf-btn ${activeTab === "manager" ? "zf-btn-primary" : ""}`} onClick={() => setActiveTab("manager")}>
+                {dict.managerAgent}
+                {managerOverview?.manager_spec?.enabled
+                  ? ` (${managerOverview.summary.total_interventions}/${managerOverview.summary.total_reports})`
+                  : ""}
               </button>
               <button className={`zf-btn ${activeTab === "workspace" ? "zf-btn-primary" : ""}`} onClick={() => setActiveTab("workspace")}>
                 {dict.workspaceTab}
@@ -665,6 +681,15 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
                   ))}
                 </div>
               </div>
+            )}
+
+            {activeTab === "manager" && (
+              <RunManagerPanel
+                dict={dict}
+                runId={run.id}
+                overview={managerOverview}
+                onSelectRun={onSelectRun}
+              />
             )}
 
             {activeTab === "workspace" && <WorkspacePane kind="run" targetId={run.id} />}

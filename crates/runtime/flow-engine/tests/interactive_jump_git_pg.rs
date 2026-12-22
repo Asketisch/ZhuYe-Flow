@@ -45,6 +45,7 @@ async fn pause_modes_and_runtime_breakpoints_pg() {
         nodes: vec![s1, s2, s3],
         edges: vec![edge("step1", "step2"), edge("step2", "step3")],
         finally_nodes: vec![],
+        manager: None,
     };
     let wf_row = storage
         .workflows()
@@ -241,6 +242,7 @@ async fn immediate_pause_and_git_rollback_on_jump_pg() {
         nodes: vec![step1, step2, step3],
         edges: vec![edge("step1", "step2"), edge("step2", "step3")],
         finally_nodes: vec![],
+        manager: None,
     };
     let wf_row = storage
         .workflows()

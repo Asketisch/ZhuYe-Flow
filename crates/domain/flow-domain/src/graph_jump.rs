@@ -220,6 +220,7 @@ mod tests {
                 },
             ],
             finally_nodes: vec![],
+            manager: None,
         }
     }
 

@@ -403,3 +403,65 @@ export interface CostReportItem {
   total_cache_write_tokens: number;
   priced_coverage: number;
 }
+
+// ── 工作流级管理 Agent 与节点汇报日志缓存 ──────────────────────────────────
+export interface NodeReportEntryItem {
+  seq: number;
+  node_id: string;
+  title: string;
+  kind: string;
+  attempt: number;
+  rework_count: number;
+  status: "ok" | "failed";
+  node_status: string;
+  handled_by?: string | null;
+  duration_ms: number;
+  summary: string;
+  outputs_digest: Record<string, unknown>;
+  artifacts: string[];
+  log_excerpt: string;
+  error?: string | null;
+  recorded_at: string;
+}
+
+export interface ManagerInterventionItem {
+  id: string;
+  run_id: string;
+  seq: number;
+  trigger_kind: "node_failed" | "workflow_completed" | string;
+  trigger_node_id?: string | null;
+  trigger_node_attempt?: number | null;
+  status: "running" | "decided" | "error" | "budget_exhausted" | string;
+  harness: string;
+  model?: string | null;
+  report_cache_uri?: string | null;
+  cached_report_count: number;
+  decision_action?: string | null;
+  decision_json?: Record<string, unknown> | null;
+  summary?: string | null;
+  next_steps: string[];
+  triggered_run_id?: string | null;
+  usage: Record<string, unknown>;
+  error?: string | null;
+  started_at: string;
+  finished_at?: string | null;
+}
+
+export interface RunManagerOverview {
+  run_id: string;
+  manager_spec?: import("./flow").WorkflowManagerSpec | null;
+  has_cache_file: boolean;
+  report_cache_uri?: string | null;
+  summary: {
+    total_reports: number;
+    ok_reports: number;
+    failed_reports: number;
+    total_interventions: number;
+    failure_interventions: number;
+    final_summary?: string | null;
+    next_steps: string[];
+    triggered_run_id?: string | null;
+  };
+  interventions: ManagerInterventionItem[];
+  reports: NodeReportEntryItem[];
+}

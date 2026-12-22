@@ -10,6 +10,7 @@ pub mod eval_evolution;
 pub mod governance;
 pub mod issues;
 pub mod knowledge;
+pub mod manager_interventions;
 pub mod node_runs;
 pub mod notifications;
 pub mod ops;
@@ -48,6 +49,9 @@ pub use governance::{
 };
 pub use issues::{IssueCommentRow, IssueRow, IssuesRepo};
 pub use knowledge::{KnowledgeConnectorRow, KnowledgeRepo, KnowledgeUsageRow};
+pub use manager_interventions::{
+    CompleteDecisionParams, ManagerInterventionRow, ManagerInterventionsRepo, NewInterventionParams,
+};
 pub use node_runs::{NodeRunRow, RunEventRow};
 pub use notifications::{
     NotificationBotRow, NotificationDeliveryRow, NotificationsRepo, RoomMessageRow, TeamRoomRow,

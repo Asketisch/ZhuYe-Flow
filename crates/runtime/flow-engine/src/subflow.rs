@@ -74,7 +74,7 @@ pub async fn collect_node_artifacts(
 pub async fn execute_subflow_node(
     engine: &WorkflowEngine,
     parent_run: &RunRow,
-    node: &NodeSpec,
+    _node: &NodeSpec,
     workflow_ref: &str,
     input_mapping: &BTreeMap<String, String>,
     prompt_vars: &BTreeMap<String, Value>,
@@ -114,7 +114,8 @@ pub async fn execute_subflow_node(
         .runs()
         .claim_specific_run(
             child_run.id,
-            &format!("{}:sub:{}", engine.config().worker_id, node.id),
+            // 与 engine 内部 finish_or_suspend_lease 使用同一 worker_id，避免租约围栏拒写子工作流终态
+            &engine.config().worker_id,
             60,
         )
         .await?

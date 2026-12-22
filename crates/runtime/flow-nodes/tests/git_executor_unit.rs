@@ -32,6 +32,7 @@ fn git_ctx(work: &Path, scratch: &Path, cfg: serde_json::Value) -> NodeRunContex
         nodes: vec![],
         edges: vec![],
         finally_nodes: vec![],
+        manager: None,
     };
     NodeRunContext {
         run_id: uuid::Uuid::new_v4(),

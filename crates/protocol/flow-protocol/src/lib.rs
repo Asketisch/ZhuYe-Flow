@@ -14,6 +14,7 @@ pub mod governance;
 pub mod inheritance;
 pub mod interaction;
 pub mod ir;
+pub mod manager;
 pub mod run;
 pub mod sandbox;
 pub mod workspace;
@@ -46,8 +47,12 @@ pub use interaction::{
 };
 pub use ir::{
     AgentSelfLoopPolicy, ArtifactContract, EdgeCondition, EdgeSpec, JoinRule, NodeExecutionPolicy,
-    NodeKind, NodeSpec, NodeUiMeta, VerificationGate, WorkflowIr, WorkflowMetadata,
-    WorkflowRequirement,
+    NodeKind, NodeSpec, NodeUiMeta, VerificationGate, WorkflowIr, WorkflowManagerSpec,
+    WorkflowMetadata, WorkflowRequirement,
+};
+pub use manager::{
+    ManagerDecision, ManagerDecisionAction, ManagerInterventionSummary, ManagerTrigger,
+    NodeReportEntry, NodeReportStatus,
 };
 pub use run::{
     ApprovalDecision, ApprovalStatus, CredentialScope, NodeRunRecord, NodeRunStatus,

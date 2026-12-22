@@ -116,6 +116,7 @@ async fn task_pause_before_after_and_structured_input_guide_self_pg() {
         nodes: vec![plan, impl_node],
         edges: vec![edge("plan", "impl")],
         finally_nodes: vec![],
+        manager: None,
     };
     let wf_row = storage
         .workflows()

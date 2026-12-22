@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 pub use crate::governance::PreviewContract;
 pub use crate::interaction::NodeInteractionSpec;
+pub use crate::manager::WorkflowManagerSpec;
 pub use crate::sandbox::SandboxSpec;
 
 fn default_schema_version() -> String {
@@ -306,4 +307,7 @@ pub struct WorkflowIr {
     /// 收尾节点队列（无论主流程成功、失败或取消均必然执行）。
     #[serde(default)]
     pub finally_nodes: Vec<NodeSpec>,
+    /// 可选：工作流级管理 Agent 监督配置（故障决策与终态全量日志复盘）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<WorkflowManagerSpec>,
 }

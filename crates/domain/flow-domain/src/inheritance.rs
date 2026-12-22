@@ -263,6 +263,10 @@ pub fn merge_workflow_inheritance(parent: &WorkflowIr, delta: &WorkflowDeltaSpec
         &[],
     );
 
+    if let Some(manager) = &delta.manager {
+        out.manager = Some(manager.clone());
+    }
+
     out
 }
 
@@ -353,6 +357,7 @@ mod tests {
             nodes: vec![task_node("step_a", "shell"), task_node("step_b", "shell")],
             edges: vec![],
             finally_nodes: vec![task_node("fin_a", "transform")],
+            manager: None,
         }
     }
 

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use zhuye_protocol::{ContentBlock, PermissionMode, ToolError, ToolOutput};
 use zhuye_tools::{Tool, ToolContext};
 
-use flow_protocol::{GateDecision, GateFinding, GateResult, InputFieldSpec};
+use flow_protocol::{GateDecision, GateFinding, GateResult, InputFieldSpec, ManagerDecision};
 
 use crate::GateResultSink;
 
@@ -231,6 +231,88 @@ impl Tool for WorkflowGetVarTool {
             content: vec![ContentBlock::text(text)],
             is_error: false,
             metadata: json!({ "keys_count": keys.len() }),
+            elapsed_ms: 0,
+        })
+    }
+}
+
+/// 供工作流管理 Agent 提交结构化恢复或终态决策的内置工具。
+pub struct SubmitManagerDecisionTool {
+    decision_file: std::path::PathBuf,
+}
+
+impl SubmitManagerDecisionTool {
+    /// 使用目标决策文件路径构造工具实例。
+    pub fn new(decision_file: std::path::PathBuf) -> Self {
+        Self { decision_file }
+    }
+}
+
+#[async_trait]
+impl Tool for SubmitManagerDecisionTool {
+    fn name(&self) -> &str {
+        "submit_manager_decision"
+    }
+
+    fn description(&self) -> &str {
+        "提交工作流管理 Agent 的最终结构化决策（action: retry_node / jump_to / pass_node / ask_human / fail_run / complete / trigger_workflow）。"
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "required": ["action", "reason"],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["retry_node", "jump_to", "pass_node", "ask_human", "fail_run", "complete", "trigger_workflow"]
+                },
+                "reason": { "type": "string" },
+                "summary": { "type": "string" },
+                "target_node_id": { "type": "string" },
+                "guidance": { "type": "string" },
+                "variables_patch": { "type": "object" },
+                "route": { "type": "array", "items": { "type": "string" } },
+                "workspace_policy": { "type": "string", "enum": ["keep", "rollback_git"] },
+                "action_required": { "type": "string" },
+                "input_schema": { "type": "array", "items": { "type": "object" } },
+                "next_workflow_key": { "type": "string" },
+                "next_workflow_inputs": { "type": "object" },
+                "next_steps": { "type": "array", "items": { "type": "string" } }
+            }
+        })
+    }
+
+    fn required_permission(&self) -> PermissionMode {
+        PermissionMode::Auto
+    }
+
+    async fn execute(&self, _ctx: ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let decision: ManagerDecision =
+            serde_json::from_value(args).map_err(|e| ToolError::InvalidArgs {
+                message: format!("ManagerDecision 参数校验失败: {e}"),
+            })?;
+        let serialized = serde_json::to_string_pretty(&decision)
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+        if let Some(parent) = self.decision_file.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| ToolError::Execution(format!("创建决策目录失败: {e}")))?;
+        }
+        let tmp = self.decision_file.with_extension("json.tmp");
+        tokio::fs::write(&tmp, serialized.as_bytes())
+            .await
+            .map_err(|e| ToolError::Execution(format!("写入临时决策文件失败: {e}")))?;
+        tokio::fs::rename(&tmp, &self.decision_file)
+            .await
+            .map_err(|e| ToolError::Execution(format!("原子落盘决策文件失败: {e}")))?;
+        Ok(ToolOutput {
+            content: vec![ContentBlock::text(format!(
+                "已记录管理决策: {}",
+                decision.action.as_str()
+            ))],
+            is_error: false,
+            metadata: json!({ "recorded": true, "action": decision.action.as_str() }),
             elapsed_ms: 0,
         })
     }

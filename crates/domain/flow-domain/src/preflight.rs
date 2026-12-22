@@ -112,6 +112,29 @@ pub fn run_preflight_with_sandboxes(
         }
     }
 
+    if let Some(mgr) = ir.manager.as_ref().filter(|m| m.enabled) {
+        if let Some(role) = mgr.role_ref.as_deref().filter(|s| !s.trim().is_empty())
+            && !available_roles.contains(role)
+        {
+            issues.push(PreflightIssue {
+                severity: "error".to_string(),
+                key: role.to_string(),
+                node_id: Some(crate::manager_policy::MANAGER_NODE_ID.to_string()),
+                message: format!("管理 Agent 引用的角色 '{role}' 不存在"),
+            });
+        }
+        if let Some(h) = mgr.harness.as_deref().filter(|s| !s.trim().is_empty())
+            && !available_harnesses.contains(h)
+        {
+            issues.push(PreflightIssue {
+                severity: "error".to_string(),
+                key: h.to_string(),
+                node_id: Some(crate::manager_policy::MANAGER_NODE_ID.to_string()),
+                message: format!("管理 Agent 指定的 Harness '{h}' 未注册"),
+            });
+        }
+    }
+
     let has_error = issues.iter().any(|i| i.severity == "error");
     PreflightReport {
         ready: !has_error,
@@ -202,6 +225,49 @@ pub fn run_preflight_extended(input: ExtendedPreflightInput<'_>) -> PreflightRep
         }
     }
 
+    if let Some(mgr) = input.ir.manager.as_ref().filter(|m| m.enabled)
+        && let Some(role_key) = mgr.role_ref.as_deref().filter(|s| !s.trim().is_empty())
+    {
+        if let Some(sks) = input.role_skills.get(role_key) {
+            for sk in sks {
+                if !input.available_skills.contains(sk) {
+                    report.issues.push(PreflightIssue {
+                        severity: "error".to_string(),
+                        key: sk.clone(),
+                        node_id: Some(crate::manager_policy::MANAGER_NODE_ID.to_string()),
+                        message: format!("管理 Agent 角色 '{role_key}' 依赖的技能 '{sk}' 不存在"),
+                    });
+                }
+            }
+        }
+        if let Some(mcps) = input.role_mcps.get(role_key) {
+            for mk in mcps {
+                if !input.available_mcps.contains(mk) {
+                    report.issues.push(PreflightIssue {
+                        severity: "error".to_string(),
+                        key: mk.clone(),
+                        node_id: Some(crate::manager_policy::MANAGER_NODE_ID.to_string()),
+                        message: format!("管理 Agent 角色 '{role_key}' 依赖的 MCP '{mk}' 不存在"),
+                    });
+                }
+            }
+        }
+        if let Some(rules) = input.role_rules.get(role_key) {
+            for rk in rules {
+                if !input.available_rules.contains(rk) {
+                    report.issues.push(PreflightIssue {
+                        severity: "warning".to_string(),
+                        key: rk.clone(),
+                        node_id: Some(crate::manager_policy::MANAGER_NODE_ID.to_string()),
+                        message: format!(
+                            "管理 Agent 角色 '{role_key}' 引用的规则 '{rk}' 未在目录中注册（将作为内联文本提示）"
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
     if let Some(repo_ref) = input
         .ir
         .metadata
@@ -246,6 +312,7 @@ mod tests {
             nodes: vec![],
             edges: vec![],
             finally_nodes: vec![],
+            manager: None,
         }
     }
 
@@ -340,5 +407,26 @@ mod tests {
         assert!(report.issues.iter().any(|i| i.key == "missing-repo"));
         assert!(report.issues.iter().any(|i| i.key == "missing-skill"));
         assert!(report.issues.iter().any(|i| i.key == "missing-rule"));
+    }
+
+    #[test]
+    fn enabled_manager_preflight_checks_role_and_harness() {
+        let mut ir = empty_ir(SandboxSpec::default());
+        ir.manager = Some(flow_protocol::WorkflowManagerSpec {
+            enabled: true,
+            role_ref: Some("missing-mgr-role".to_string()),
+            harness: Some("missing-harness".to_string()),
+            ..Default::default()
+        });
+        let report = run_preflight_with_sandboxes(
+            &ir,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            None,
+        );
+        assert!(!report.ready);
+        assert!(report.issues.iter().any(|i| i.key == "missing-mgr-role"));
+        assert!(report.issues.iter().any(|i| i.key == "missing-harness"));
     }
 }

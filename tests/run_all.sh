@@ -56,7 +56,21 @@ run_release() {
 
 run_e2e() {
   echo "==> [e2e] PostgreSQL + Fake LLM HTTP 服务 + Web/API/Worker/CLI 全链路端到端测试"
-  ./tests/e2e/run_e2e.sh
+  if [[ -n "${DATABASE_URL:-}" ]]; then
+    ./tests/e2e/run_e2e.sh
+  else
+    ./tests/e2e/run_e2e.sh --isolated-pg
+  fi
+}
+
+run_e2e_split() {
+  echo "==> [e2e-split] 分离 api + worker 双进程全链路端到端测试"
+  ./tests/e2e/run_e2e.sh --isolated-pg --split
+}
+
+run_e2e_web() {
+  echo "==> [e2e-web] 后端 E2E + Playwright 真实浏览器 Web UI 端到端测试"
+  ./tests/e2e/run_e2e.sh --isolated-pg --with-web-ui
 }
 
 case "$LAYER" in
@@ -81,6 +95,12 @@ case "$LAYER" in
   e2e)
     run_e2e
     ;;
+  e2e-split)
+    run_e2e_split
+    ;;
+  e2e-web)
+    run_e2e_web
+    ;;
   all)
     run_static
     run_integration
@@ -89,7 +109,7 @@ case "$LAYER" in
     run_e2e
     ;;
   *)
-    echo "未知测试层: $LAYER (可选: static | backend | integration | security | frontend | release | e2e | all)" >&2
+    echo "未知测试层: $LAYER (可选: static | backend | integration | security | frontend | release | e2e | e2e-split | e2e-web | all)" >&2
     exit 3
     ;;
 esac

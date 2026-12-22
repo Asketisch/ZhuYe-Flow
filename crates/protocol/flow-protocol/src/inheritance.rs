@@ -11,6 +11,7 @@ use crate::interaction::NodeInteractionSpec;
 use crate::ir::{
     EdgeSpec, NodeSpec, SandboxSpec, WorkflowIr, WorkflowMetadata, WorkflowRequirement,
 };
+use crate::manager::WorkflowManagerSpec;
 
 /// 单节点的局部覆写补丁。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -118,6 +119,9 @@ pub struct WorkflowDeltaSpec {
     /// 在 Finally 队列尾部追加。
     #[serde(default)]
     pub append_finally_nodes: Vec<NodeSpec>,
+    /// 覆写工作流级管理 Agent 配置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<WorkflowManagerSpec>,
 }
 
 /// 统一 TOML 文档枚举：既可直接表示完整工作流，也可表示 `extends` 增量派生定义。

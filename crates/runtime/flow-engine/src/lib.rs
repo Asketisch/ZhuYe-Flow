@@ -6,9 +6,13 @@
 
 pub mod git_prep;
 pub mod interaction;
+pub mod manager_actions;
+pub mod manager_agent;
+pub mod manager_helpers;
 pub mod node_exec;
 pub mod preview_archive;
 pub mod reconcile;
+pub mod report_cache;
 pub mod resume;
 pub mod rework;
 pub mod sandbox;

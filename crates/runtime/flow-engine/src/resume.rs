@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use chrono::Utc;
+use flow_domain::redact_json_value;
 use flow_domain::select_outgoing_edges;
 use flow_nodes::ActiveSandbox;
 use flow_protocol::{
     EdgeSpec, FlowEventCategory, GateDecision, GateResult, NodeRunStatus, NodeSpec, RouteDecision,
-    TokenUsage, WorkflowSnapshot,
+    RunStatus, TokenUsage, WorkflowSnapshot,
 };
 use flow_storage::RunRow;
 use serde_json::{Value, json};
@@ -21,7 +22,7 @@ use crate::state::{
     RunRuntimeState, emit_flow_event, inject_finally_summary, persist_node_run,
     persist_node_run_full, record_node_outputs_in_vars,
 };
-use crate::{EngineError, WorkflowEngine};
+use crate::{EngineError, EngineOutcome, WorkflowEngine};
 
 /// 根据节点门禁结果与产物 JSON 计算并记录全部出边的激活状态。
 pub fn compute_route_for_node(
@@ -346,4 +347,141 @@ pub async fn execute_finally_queue(
         }
     }
     finally_err
+}
+
+/// 处理 Run 挂起或终态收尾（执行 `finally_nodes`、预览归档、释放 Lease 与发射终态事件）。
+#[allow(clippy::too_many_arguments)]
+pub async fn finalize_run_outcome(
+    engine: &WorkflowEngine,
+    run: &RunRow,
+    snapshot: &WorkflowSnapshot,
+    state: &mut RunRuntimeState,
+    decrypted_env: &BTreeMap<String, String>,
+    workspace_dir: &Path,
+    sandbox: &ActiveSandbox,
+    cancel: &CancellationToken,
+    depth: u8,
+    suspend_status: Option<RunStatus>,
+    mut fatal_error: Option<String>,
+) -> Result<EngineOutcome, EngineError> {
+    if let Some(suspend) = suspend_status
+        && matches!(
+            suspend,
+            RunStatus::Paused | RunStatus::WaitingInput | RunStatus::WaitingApproval
+        )
+    {
+        let vars_json = redact_json_value(&json!(state.variables));
+        let usage_json = json!(state.usage_totals);
+        engine
+            .storage()
+            .runs()
+            .finish_or_suspend_lease(
+                run.id,
+                &engine.config().worker_id,
+                run.execution_generation,
+                suspend,
+                &vars_json,
+                &usage_json,
+                None,
+            )
+            .await?;
+        emit_flow_event(
+            engine.storage(),
+            run.id,
+            None,
+            FlowEventCategory::Control,
+            &format!("run.{}", suspend.as_str()),
+            json!({}),
+        )
+        .await;
+        return Ok(EngineOutcome {
+            status: suspend,
+            usage: state.usage_totals.clone(),
+            error: None,
+        });
+    }
+
+    let final_status = if suspend_status == Some(RunStatus::Cancelled) {
+        RunStatus::Cancelled
+    } else if fatal_error.is_some() {
+        RunStatus::Failed
+    } else {
+        RunStatus::Succeeded
+    };
+    let main_node_status = match final_status {
+        RunStatus::Succeeded => NodeRunStatus::Succeeded,
+        RunStatus::Cancelled => NodeRunStatus::Cancelled,
+        _ => NodeRunStatus::Failed,
+    };
+
+    if let Some(ferr) = execute_finally_queue(
+        engine,
+        run,
+        snapshot,
+        state,
+        decrypted_env,
+        workspace_dir,
+        sandbox,
+        cancel,
+        depth,
+        main_node_status,
+    )
+    .await
+        && fatal_error.is_none()
+        && final_status == RunStatus::Succeeded
+    {
+        fatal_error = Some(ferr);
+    }
+
+    let resolved_final = if fatal_error.is_some() && final_status == RunStatus::Succeeded {
+        RunStatus::Failed
+    } else {
+        final_status
+    };
+    if resolved_final == RunStatus::Succeeded {
+        crate::preview_archive::archive_run_preview_if_enabled(
+            engine.storage(),
+            run,
+            snapshot,
+            workspace_dir,
+        )
+        .await;
+    }
+
+    let vars_json = redact_json_value(&json!(state.variables));
+    let usage_json = json!(state.usage_totals);
+    let updated = engine
+        .storage()
+        .runs()
+        .finish_or_suspend_lease(
+            run.id,
+            &engine.config().worker_id,
+            run.execution_generation,
+            resolved_final,
+            &vars_json,
+            &usage_json,
+            fatal_error.as_deref(),
+        )
+        .await?;
+    if updated {
+        emit_flow_event(
+            engine.storage(),
+            run.id,
+            None,
+            FlowEventCategory::Lifecycle,
+            "run.finished",
+            json!({
+                "status": resolved_final.as_str(),
+                "error": fatal_error,
+                "usage": state.usage_totals,
+            }),
+        )
+        .await;
+    }
+
+    Ok(EngineOutcome {
+        status: resolved_final,
+        usage: state.usage_totals.clone(),
+        error: fatal_error,
+    })
 }

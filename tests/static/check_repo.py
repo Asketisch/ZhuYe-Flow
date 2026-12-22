@@ -34,6 +34,8 @@ SCAN_EXCLUDES = {
     "dist",
     "zhuye-agent",
     ".test-results",
+    "test-results",
+    "web-report",
     "__pycache__",
 }
 

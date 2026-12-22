@@ -126,6 +126,7 @@ async fn dynamic_jump_to_cleans_subgraph_vars_and_bypasses_max_reworks_pg() {
             edge("branch_b", "join_end"),
         ],
         finally_nodes: vec![],
+        manager: None,
     };
     let wf_row = storage
         .workflows()

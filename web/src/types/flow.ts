@@ -359,6 +359,26 @@ export interface WorkflowRequirement {
   hint?: string | null;
 }
 
+export interface WorkflowManagerSpec {
+  enabled: boolean;
+  role_ref?: string | null;
+  harness?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  prompt?: string | null;
+  readonly?: boolean;
+  on_node_failure?: boolean;
+  on_workflow_complete?: boolean;
+  allow_completion_rework?: boolean;
+  max_interventions?: number;
+  timeout_secs?: number | null;
+  on_exhausted?: "fail" | "human" | string;
+  on_manager_error?: "fail" | "human" | "ignore" | string;
+  allowed_next_workflows?: string[];
+  max_entry_log_chars?: number;
+  max_inline_cache_chars?: number;
+}
+
 export interface WorkflowIr {
   schema_version: string;
   key: string;
@@ -372,6 +392,7 @@ export interface WorkflowIr {
   nodes: NodeSpec[];
   edges: EdgeSpec[];
   finally_nodes: NodeSpec[];
+  manager?: WorkflowManagerSpec | null;
 }
 
 export interface WorkflowRecord {

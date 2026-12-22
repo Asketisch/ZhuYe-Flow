@@ -50,7 +50,21 @@ TASKS: dict[str, dict] = {
         "coverage": "conditional",
         "enabled": True,
         "command": ["tests/run_all.sh", "e2e"],
-        "note": "全链路 E2E 测试（PostgreSQL + 伪装 LLM HTTP 服务 + 外部 CLI 桥接 + Web/API/Worker）",
+        "note": "全链路 E2E 测试（S1–S12：PG + 伪装 LLM HTTP + 外部 CLI 桥接 + 交互控制 + 管理 Agent）",
+        "timeout_s": 1800,
+    },
+    "flow.e2e.split": {
+        "coverage": "conditional",
+        "enabled": True,
+        "command": ["tests/run_all.sh", "e2e-split"],
+        "note": "双进程隔离 E2E（独立 api + worker 通过 PG 租约与 LISTEN/NOTIFY 协作）",
+        "timeout_s": 1800,
+    },
+    "flow.e2e.web": {
+        "coverage": "conditional",
+        "enabled": False,
+        "command": ["tests/run_all.sh", "e2e-web"],
+        "note": "可选 Playwright 真实浏览器 Web UI E2E 子套件（认证/Studio/RunInspector/管理 Agent 面板）",
         "timeout_s": 1800,
     },
 }
@@ -75,12 +89,19 @@ SUITES: dict[str, list[str]] = {
     "e2e": [
         "flow.e2e.fake_llm",
     ],
+    "e2e-split": [
+        "flow.e2e.split",
+    ],
+    "e2e-web": [
+        "flow.e2e.web",
+    ],
     "nightly": [
         "flow.unit.backend",
         "flow.integration.engine",
         "flow.security",
         "flow.release",
         "flow.e2e.fake_llm",
+        "flow.e2e.split",
     ],
     "release": [
         "flow.static",
@@ -89,6 +110,7 @@ SUITES: dict[str, list[str]] = {
         "flow.integration.engine",
         "flow.release",
         "flow.e2e.fake_llm",
+        "flow.e2e.split",
     ],
 }
 
@@ -100,4 +122,6 @@ CASE_INDEX: dict[str, str] = {
     "F-SEC": "flow.security",
     "F-REL": "flow.release",
     "F-E2E": "flow.e2e.fake_llm",
+    "F-E2E-SPLIT": "flow.e2e.split",
+    "F-E2E-WEB": "flow.e2e.web",
 }

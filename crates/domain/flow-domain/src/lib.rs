@@ -12,6 +12,7 @@ pub mod graph;
 pub mod graph_jump;
 pub mod inheritance;
 pub mod input_validation;
+pub mod manager_policy;
 pub mod notify;
 pub mod preflight;
 pub mod pricing;
@@ -37,6 +38,11 @@ pub use graph_jump::{
 };
 pub use inheritance::{InheritanceError, merge_workflow_inheritance, resolve_inheritance_chain};
 pub use input_validation::{ValidatedInputs, validate_and_normalize_inputs};
+pub use manager_policy::{
+    MANAGER_CACHE_BLOB_REL_PATH, MANAGER_CACHE_LOCAL_REL_PATH, MANAGER_NODE_ID, ManagerPromptInput,
+    format_cached_reports_for_prompt, format_manager_prompt, parse_manager_decision,
+    truncate_log_head_tail, validate_manager_decision, validate_manager_spec,
+};
 pub use notify::{
     NotifyTemplateVars, build_channel_payload, hmac_sha256_hex, render_notification_text,
 };

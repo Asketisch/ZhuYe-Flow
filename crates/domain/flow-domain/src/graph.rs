@@ -26,6 +26,8 @@ pub enum GraphValidationError {
     CycleDetected(String),
     #[error("沙箱配置无效: {0}")]
     InvalidSandboxConfig(String),
+    #[error("管理 Agent 配置无效: {0}")]
+    InvalidManagerConfig(String),
 }
 
 /// 当显式 `edges` 为空时，按 `nodes` 列表顺序生成默认线性执行边。
@@ -138,6 +140,8 @@ pub fn validate_workflow_ir(ir: &WorkflowIr) -> Result<(), GraphValidationError>
             crate::graph_jump::validate_jump_target(ir, &node.id, target, true)?;
         }
     }
+
+    crate::manager_policy::validate_manager_spec(ir)?;
 
     Ok(())
 }
@@ -359,6 +363,7 @@ mod tests {
             nodes: vec![dummy_task("a"), dummy_task("b")],
             edges: vec![],
             finally_nodes: vec![],
+            manager: None,
         };
         assert_eq!(resolve_effective_edges(&ir).len(), 1);
         assert!(validate_workflow_ir(&ir).is_ok());
@@ -413,6 +418,7 @@ mod tests {
             nodes: vec![a, b],
             edges: vec![],
             finally_nodes: vec![],
+            manager: None,
         };
         assert!(matches!(
             validate_workflow_ir(&ir),

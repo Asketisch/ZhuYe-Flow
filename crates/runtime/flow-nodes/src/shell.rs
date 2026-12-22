@@ -367,6 +367,7 @@ mod tests {
                     nodes: vec![],
                     edges: vec![],
                     finally_nodes: vec![],
+                    manager: None,
                 },
                 roles: BTreeMap::new(),
                 skills: BTreeMap::new(),

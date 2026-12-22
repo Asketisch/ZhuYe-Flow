@@ -16,9 +16,14 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::interaction::check_before_interaction;
+use crate::manager_actions::{
+    ManagerLoopDirective, handle_batch_failure, handle_workflow_completion,
+};
+use crate::manager_agent::FailedNodeContext;
 use crate::node_exec::{SingleNodeOutcome, run_node_attempt};
 use crate::reconcile::{handle_cancelled_or_yield, reconcile_waiting_interactions};
-use crate::resume::execute_finally_queue;
+use crate::report_cache::RunReportCache;
+use crate::resume::finalize_run_outcome;
 use crate::rework::{apply_pending_git_rollback_if_needed, consume_pending_jump};
 use crate::state::{emit_flow_event, hydrate_state, persist_node_run_full};
 use crate::step::{process_joined_outcome, propagate_and_collect_ready};
@@ -45,9 +50,35 @@ pub async fn run_scheduler_loop(
     let node_rows = engine.storage().runs().list_node_runs(run.id).await?;
     let approvals = engine.storage().approvals().list_by_run(run.id).await?;
     let mut state = hydrate_state(&ir, &edges, run, &node_rows, &approvals);
+    let mut report_cache = if let Some(mgr) = ir.manager.as_ref().filter(|m| m.enabled) {
+        let uri_hint = state
+            .variables
+            .get("_manager_report_cache_uri")
+            .and_then(|v| v.as_str());
+        Some(
+            RunReportCache::hydrate_or_new(
+                engine.storage(),
+                run.id,
+                &workspace_dir,
+                uri_hint,
+                mgr.max_entry_log_chars,
+            )
+            .await,
+        )
+    } else {
+        None
+    };
 
-    let mut fatal_error =
-        reconcile_waiting_interactions(engine, run, &ir, &edges, &approvals, &mut state).await?;
+    let mut fatal_error = reconcile_waiting_interactions(
+        engine,
+        run,
+        &ir,
+        &edges,
+        &approvals,
+        &mut state,
+        report_cache.as_mut(),
+    )
+    .await?;
 
     if fatal_error.is_none()
         && let Some(raw_pj) = &run.pending_jump
@@ -136,8 +167,15 @@ pub async fn run_scheduler_loop(
             }
         }
 
-        let (candidates, prep_err) =
-            propagate_and_collect_ready(engine, run, &ir, &edges, &mut state).await?;
+        let (candidates, prep_err) = propagate_and_collect_ready(
+            engine,
+            run,
+            &ir,
+            &edges,
+            &mut state,
+            report_cache.as_mut(),
+        )
+        .await?;
         if let Some(err) = prep_err {
             fatal_error = Some(err);
             break;
@@ -169,6 +207,51 @@ pub async fn run_scheduler_loop(
                 .any(|t| t.status == NodeRunStatus::Paused)
             {
                 suspend_status = Some(RunStatus::Paused);
+            } else if let Some(pending_st) = state
+                .variables
+                .get("_manager_pending_human")
+                .and_then(|v| v.as_str())
+            {
+                suspend_status = Some(if pending_st == "waiting_input" {
+                    RunStatus::WaitingInput
+                } else {
+                    RunStatus::WaitingApproval
+                });
+            } else if !state.manager_completion_done
+                && let Some(cache) = report_cache.as_mut()
+                && ir
+                    .manager
+                    .as_ref()
+                    .is_some_and(|m| m.enabled && m.on_workflow_complete)
+            {
+                match handle_workflow_completion(
+                    engine,
+                    run,
+                    &snapshot,
+                    &edges,
+                    &mut state,
+                    &decrypted_env,
+                    &workspace_dir,
+                    &sandbox,
+                    &cancel,
+                    cache,
+                )
+                .await?
+                {
+                    ManagerLoopDirective::ContinueLoop => {
+                        let vars_json = redact_json_value(&json!(state.variables));
+                        let usage_json = json!(state.usage_totals);
+                        engine
+                            .storage()
+                            .runs()
+                            .update_runtime_vars(run.id, &vars_json, &usage_json)
+                            .await?;
+                        continue;
+                    }
+                    ManagerLoopDirective::Suspend(st) => suspend_status = Some(st),
+                    ManagerLoopDirective::Fail(err) => fatal_error = Some(err),
+                    ManagerLoopDirective::FinishSucceeded => {}
+                }
             }
             break;
         }
@@ -180,6 +263,7 @@ pub async fn run_scheduler_loop(
             .saturating_add(
                 state
                     .manual_jump_count
+                    .saturating_add(u64::from(state.manager_interventions))
                     .saturating_mul(ir.nodes.len() as u64 + 4),
             )
             .min(500);
@@ -211,11 +295,13 @@ pub async fn run_scheduler_loop(
             tracker.exec_count += 1;
             tracker.status = NodeRunStatus::Running;
             tracker.interaction_phase = None;
+            tracker.started_at = Some(Utc::now());
             state.total_steps += 1;
 
             let attempt = tracker.attempt;
             let rework_count = tracker.rework_count;
             let git_sha_ref = tracker.git_head_sha.clone();
+            let started_at = tracker.started_at;
             persist_node_run_full(
                 engine.storage(),
                 run.id,
@@ -231,7 +317,7 @@ pub async fn run_scheduler_loop(
                 None,
                 &TokenUsage::default(),
                 None,
-                Some(Utc::now()),
+                started_at,
                 None,
             )
             .await?;
@@ -281,6 +367,7 @@ pub async fn run_scheduler_loop(
         }
 
         let mut batch_reset_nodes: BTreeSet<String> = BTreeSet::new();
+        let mut batch_failures: Vec<FailedNodeContext> = Vec::new();
         while let Some(joined) = join_set.join_next().await {
             let (nid, attempt, res) = joined.map_err(|e| EngineError::Execution(e.to_string()))?;
             // 若立即暂停/异步跳转中断了本节点，将其落库为 Paused 而非永久 Cancelled
@@ -317,7 +404,7 @@ pub async fn run_scheduler_loop(
                 .await;
                 continue;
             }
-            if let Some(err) = process_joined_outcome(
+            if let Some(fail_ctx) = process_joined_outcome(
                 engine,
                 run,
                 &ir,
@@ -328,11 +415,46 @@ pub async fn run_scheduler_loop(
                 nid,
                 attempt,
                 res,
+                report_cache.as_mut(),
             )
             .await?
-                && fatal_error.is_none()
             {
-                fatal_error = Some(err);
+                batch_failures.push(fail_ctx);
+            }
+        }
+
+        if let Some(cache) = report_cache.as_ref()
+            && let Some(uri) = cache.storage_uri()
+        {
+            state
+                .variables
+                .insert("_manager_report_cache_uri".to_string(), json!(uri));
+        }
+
+        if !batch_failures.is_empty() {
+            if let Some(cache) = report_cache.as_mut() {
+                match handle_batch_failure(
+                    engine,
+                    run,
+                    &snapshot,
+                    &edges,
+                    &mut state,
+                    &batch_failures,
+                    &decrypted_env,
+                    &workspace_dir,
+                    &sandbox,
+                    &cancel,
+                    cache,
+                )
+                .await?
+                {
+                    ManagerLoopDirective::ContinueLoop => {}
+                    ManagerLoopDirective::Suspend(st) => suspend_status = Some(st),
+                    ManagerLoopDirective::Fail(err) => fatal_error = Some(err),
+                    ManagerLoopDirective::FinishSucceeded => {}
+                }
+            } else {
+                fatal_error = Some(batch_failures[0].error.clone());
             }
         }
 
@@ -343,60 +465,12 @@ pub async fn run_scheduler_loop(
             .runs()
             .update_runtime_vars(run.id, &vars_json, &usage_json)
             .await?;
+        if suspend_status.is_some() {
+            break;
+        }
     }
 
-    if let Some(suspend) = suspend_status
-        && matches!(
-            suspend,
-            RunStatus::Paused | RunStatus::WaitingInput | RunStatus::WaitingApproval
-        )
-    {
-        let vars_json = redact_json_value(&json!(state.variables));
-        let usage_json = json!(state.usage_totals);
-        engine
-            .storage()
-            .runs()
-            .finish_or_suspend_lease(
-                run.id,
-                &engine.config().worker_id,
-                run.execution_generation,
-                suspend,
-                &vars_json,
-                &usage_json,
-                None,
-            )
-            .await?;
-        emit_flow_event(
-            engine.storage(),
-            run.id,
-            None,
-            FlowEventCategory::Control,
-            &format!("run.{}", suspend.as_str()),
-            json!({}),
-        )
-        .await;
-        return Ok(EngineOutcome {
-            status: suspend,
-            usage: state.usage_totals,
-            error: None,
-        });
-    }
-
-    let final_status = if suspend_status == Some(RunStatus::Cancelled) {
-        RunStatus::Cancelled
-    } else if fatal_error.is_some() {
-        RunStatus::Failed
-    } else {
-        RunStatus::Succeeded
-    };
-
-    let main_node_status = match final_status {
-        RunStatus::Succeeded => NodeRunStatus::Succeeded,
-        RunStatus::Cancelled => NodeRunStatus::Cancelled,
-        _ => NodeRunStatus::Failed,
-    };
-
-    if let Some(ferr) = execute_finally_queue(
+    finalize_run_outcome(
         engine,
         run,
         &snapshot,
@@ -406,66 +480,8 @@ pub async fn run_scheduler_loop(
         &sandbox,
         &cancel,
         depth,
-        main_node_status,
+        suspend_status,
+        fatal_error,
     )
     .await
-        && fatal_error.is_none()
-        && final_status == RunStatus::Succeeded
-    {
-        fatal_error = Some(ferr);
-    }
-
-    let resolved_final = if fatal_error.is_some() && final_status == RunStatus::Succeeded {
-        RunStatus::Failed
-    } else {
-        final_status
-    };
-
-    if resolved_final == RunStatus::Succeeded {
-        crate::preview_archive::archive_run_preview_if_enabled(
-            engine.storage(),
-            run,
-            &snapshot,
-            &workspace_dir,
-        )
-        .await;
-    }
-
-    let vars_json = redact_json_value(&json!(state.variables));
-    let usage_json = json!(state.usage_totals);
-    let updated = engine
-        .storage()
-        .runs()
-        .finish_or_suspend_lease(
-            run.id,
-            &engine.config().worker_id,
-            run.execution_generation,
-            resolved_final,
-            &vars_json,
-            &usage_json,
-            fatal_error.as_deref(),
-        )
-        .await?;
-
-    if updated {
-        emit_flow_event(
-            engine.storage(),
-            run.id,
-            None,
-            FlowEventCategory::Lifecycle,
-            "run.finished",
-            json!({
-                "status": resolved_final.as_str(),
-                "error": fatal_error,
-                "usage": state.usage_totals,
-            }),
-        )
-        .await;
-    }
-
-    Ok(EngineOutcome {
-        status: resolved_final,
-        usage: state.usage_totals,
-        error: fatal_error,
-    })
 }

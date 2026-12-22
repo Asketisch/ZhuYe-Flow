@@ -16,7 +16,7 @@ use zhuye_hooks::builtins::PlanModeGate;
 use zhuye_protocol::EventMsg;
 use zhuye_sanitize::redact_string;
 
-use crate::zhuye_tools::{SubmitGateResultTool, WorkflowGetVarTool};
+use crate::zhuye_tools::{SubmitGateResultTool, SubmitManagerDecisionTool, WorkflowGetVarTool};
 use crate::{AgentHarness, HarnessCapabilities, HarnessError, HarnessInvocation, HarnessOutcome};
 
 /// 基于 `zhuye` crate 的进程内原生 Harness。
@@ -123,9 +123,13 @@ async fn materialize_skills(skills: &[SkillSpec], dir: &Path) -> Result<bool, Ha
 
 fn apply_tool_policy(agent: &Zhuye, role: Option<&AgentRoleSpec>, readonly: bool) -> Vec<String> {
     let tools = agent.thread().tools();
-    let protected: HashSet<&'static str> = ["submit_gate_result", "workflow_get_var"]
-        .into_iter()
-        .collect();
+    let protected: HashSet<&'static str> = [
+        "submit_gate_result",
+        "workflow_get_var",
+        "submit_manager_decision",
+    ]
+    .into_iter()
+    .collect();
     let allowed: HashSet<&str> = role
         .map(|r| r.allowed_tools.iter().map(String::as_str).collect())
         .unwrap_or_default();
@@ -229,6 +233,18 @@ impl AgentHarness for ZhuYeNativeHarness {
             zhuye_tools::ToolSource::Runtime,
             Arc::new(WorkflowGetVarTool::new(inv.workflow_vars.clone())),
         );
+        if let Some(dec_path) = inv
+            .env
+            .get("ZHUYE_FLOW_MANAGER_DECISION_FILE")
+            .filter(|s| !s.trim().is_empty())
+        {
+            tools_reg.register_with_source(
+                zhuye_tools::ToolSource::Runtime,
+                Arc::new(SubmitManagerDecisionTool::new(std::path::PathBuf::from(
+                    dec_path,
+                ))),
+            );
+        }
         if !inv.mcp_servers.is_empty() {
             let bridged =
                 crate::mcp_bridge::build_tools_for_servers(&inv.mcp_servers, &inv.env).await;
@@ -340,10 +356,17 @@ mod tests {
             .thread()
             .tools()
             .register(Arc::new(WorkflowGetVarTool::new(BTreeMap::new())));
+        agent
+            .thread()
+            .tools()
+            .register(Arc::new(SubmitManagerDecisionTool::new(
+                dir.path().join("manager_decision.json"),
+            )));
 
         let retained = apply_tool_policy(&agent, None, true);
         assert!(retained.contains(&"submit_gate_result".to_string()));
         assert!(retained.contains(&"workflow_get_var".to_string()));
+        assert!(retained.contains(&"submit_manager_decision".to_string()));
         assert!(!retained.contains(&"write".to_string()));
         assert!(!retained.contains(&"edit".to_string()));
         assert!(agent.thread().tools().get("write").is_none());

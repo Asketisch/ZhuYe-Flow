@@ -52,16 +52,19 @@ pub fn validate_workflow_ir(ir: &WorkflowIr) -> Result<(), GraphValidationError>
     if ir.nodes.is_empty() {
         return Err(GraphValidationError::EmptyWorkflow);
     }
-    if ir.sandbox.resolved_driver().is_none() {
-        return Err(GraphValidationError::InvalidSandboxConfig(format!(
-            "不支持的沙箱驱动 `{}`（可选: auto / os_sandbox / docker / cow / passthrough）",
-            ir.sandbox.driver
-        )));
+    if let Err(err) = crate::sandbox_policy::validate_sandbox_spec(&ir.sandbox, false) {
+        return Err(GraphValidationError::InvalidSandboxConfig(err));
     }
-    if ir.sandbox.memory_mb == Some(0) {
-        return Err(GraphValidationError::InvalidSandboxConfig(
-            "沙箱内存限制 memory_mb 必须大于 0".to_string(),
-        ));
+    for node in ir.nodes.iter().chain(ir.finally_nodes.iter()) {
+        if let Some(patch) = &node.sandbox
+            && let Err(err) =
+                crate::sandbox_policy::validate_sandbox_override(&ir.sandbox, patch, false)
+        {
+            return Err(GraphValidationError::InvalidSandboxConfig(format!(
+                "节点 `{}` 沙箱覆写无效: {err}",
+                node.id
+            )));
+        }
     }
 
     let mut ids = BTreeSet::new();
@@ -345,6 +348,7 @@ mod tests {
             policy: NodeExecutionPolicy::default(),
             ui: None,
             interaction: Default::default(),
+            sandbox: None,
         }
     }
 

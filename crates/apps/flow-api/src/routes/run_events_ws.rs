@@ -20,17 +20,24 @@ use crate::auth::AuthUser;
 use crate::error::ApiError;
 use crate::routes::runs::load_authorized_run;
 
+#[derive(Deserialize)]
+pub struct RunEventsWsQuery {
+    pub after_seq: Option<i64>,
+}
+
 /// 升级为 WebSocket 连接并持续推送 Run 事件。
 pub async fn stream_run_events_ws(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(run_id): Path<Uuid>,
+    axum::extract::Query(q): axum::extract::Query<RunEventsWsQuery>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject).await?;
     let storage = state.storage.clone();
+    let initial_after = q.after_seq.unwrap_or(0).max(0);
     Ok(ws.on_upgrade(move |socket| async move {
-        run_event_socket(socket, storage, run_id).await;
+        run_event_socket(socket, storage, run_id, initial_after).await;
     }))
 }
 
@@ -40,7 +47,12 @@ struct WsClientFrame {
     after_seq: Option<i64>,
 }
 
-async fn run_event_socket(mut socket: WebSocket, storage: PgStorage, run_id: Uuid) {
+async fn run_event_socket(
+    mut socket: WebSocket,
+    storage: PgStorage,
+    run_id: Uuid,
+    initial_after: i64,
+) {
     // 先回放存量事件，再经 LISTEN/NOTIFY 监听增量（与 SSE 共用同一回放泵）。
     let mut listener = match storage.event_bus().spawn_run_listener(run_id).await {
         Ok(l) => l,
@@ -55,7 +67,7 @@ async fn run_event_socket(mut socket: WebSocket, storage: PgStorage, run_id: Uui
             return;
         }
     };
-    let mut pump = crate::routes::run_events_pump::RunEventPump::new(&storage, run_id, 0);
+    let mut pump = crate::routes::run_events_pump::RunEventPump::new(&storage, run_id, initial_after);
     for ev in pump.replay_initial().await {
         if send_event(&mut socket, &ev).await.is_err() {
             return;

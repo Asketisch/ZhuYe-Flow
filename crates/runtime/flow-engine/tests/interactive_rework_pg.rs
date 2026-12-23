@@ -90,6 +90,7 @@ async fn dynamic_jump_to_cleans_subgraph_vars_and_bypasses_max_reworks_pg() {
         },
         ui: None,
         interaction: NodeInteractionSpec::default(),
+        sandbox: None,
     };
 
     let join_end = NodeSpec {
@@ -105,6 +106,7 @@ async fn dynamic_jump_to_cleans_subgraph_vars_and_bypasses_max_reworks_pg() {
         policy: NodeExecutionPolicy::default(),
         ui: None,
         interaction: NodeInteractionSpec::default(),
+        sandbox: None,
     };
 
     let wf_ir = WorkflowIr {

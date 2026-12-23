@@ -78,9 +78,14 @@ pub enum SandboxStatus {
     Provisioning,
     Ready,
     Busy,
+    Paused,
     Stopped,
     StopRequested,
+    PauseRequested,
+    UnpauseRequested,
+    RestartRequested,
     ResetRequested,
+    RecreateRequested,
     DestroyRequested,
     Destroyed,
     Error,
@@ -92,9 +97,14 @@ impl SandboxStatus {
             Self::Provisioning => "provisioning",
             Self::Ready => "ready",
             Self::Busy => "busy",
+            Self::Paused => "paused",
             Self::Stopped => "stopped",
             Self::StopRequested => "stop_requested",
+            Self::PauseRequested => "pause_requested",
+            Self::UnpauseRequested => "unpause_requested",
+            Self::RestartRequested => "restart_requested",
             Self::ResetRequested => "reset_requested",
+            Self::RecreateRequested => "recreate_requested",
             Self::DestroyRequested => "destroy_requested",
             Self::Destroyed => "destroyed",
             Self::Error => "error",
@@ -111,12 +121,21 @@ pub struct SandboxSpec {
     /// 隔离驱动标识（支持 `auto` / `os_sandbox` / `docker` / `cow` / `passthrough`）。
     #[serde(default)]
     pub driver: String,
+    /// 可选：引用的沙箱环境模板（Profile）键名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_ref: Option<String>,
     /// 关联的常驻沙盒键（`persistent` 模式下为绑定目标；`ephemeral` 模式下可选作 CoW 种子母版）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_ref: Option<String>,
     /// 容器沙盒基础镜像（`docker` 驱动下生效，缺省采用平台配置默认镜像）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// 容器工作目录（默认 `/workspace`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+    /// 网络隔离模式（默认 `none`；配置 `allowed_domains` 时自动升为 `allowlist`）。
+    #[serde(default)]
+    pub network_mode: crate::sandbox_ext::SandboxNetworkMode,
     /// 网络出口允许域名白名单（空表示默认禁止外网）。
     #[serde(default)]
     pub allowed_domains: Vec<String>,
@@ -132,12 +151,76 @@ pub struct SandboxSpec {
     /// 可选容器内存上限（MB）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_mb: Option<u64>,
+    /// 可选容器最大进程数限制（默认 256）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pids_limit: Option<u32>,
+    /// 可选工作区磁盘配额（MB）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_limit_mb: Option<u64>,
+    /// 可选 `/dev/shm` 大小（MB）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shm_size_mb: Option<u64>,
+    /// 可选 GPU 数量请求。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_count: Option<u32>,
+    /// 单次命令/exec 默认超时（秒）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_timeout_secs: Option<u64>,
+    /// 常驻沙箱空闲自动停止 TTL（秒）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_ttl_secs: Option<u64>,
+    /// 镜像拉取策略。
+    #[serde(default)]
+    pub pull_policy: crate::sandbox_ext::SandboxPullPolicy,
+    /// 可选镜像仓库凭据名称（Vault 引用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_credential_ref: Option<String>,
+    /// 配置漂移策略。
+    #[serde(default)]
+    pub drift_policy: crate::sandbox_ext::SandboxDriftPolicy,
+    /// 容器内 Agent 调用 LLM 的转发模式。
+    #[serde(default)]
+    pub llm_relay_mode: crate::sandbox_ext::SandboxLlmRelayMode,
+    /// 环境变量与 Vault 凭据引用。
+    #[serde(default)]
+    pub env: crate::sandbox_ext::SandboxEnvSpec,
+    /// 额外卷/缓存/绑定挂载。
+    #[serde(default)]
+    pub mounts: Vec<crate::sandbox_ext::SandboxMountSpec>,
+    /// 端口映射（仅常驻沙箱调试使用）。
+    #[serde(default)]
+    pub ports: Vec<crate::sandbox_ext::SandboxPortSpec>,
+    /// DNS 服务器覆写列表。
+    #[serde(default)]
+    pub dns: Vec<String>,
+    /// 额外 `/etc/hosts` 条目。
+    #[serde(default)]
+    pub extra_hosts: Vec<String>,
+    /// 容器安全加固策略（默认非 root、`cap_drop: [ALL]`、`no_new_privileges: true`）。
+    #[serde(default)]
+    pub security: crate::sandbox_ext::SandboxSecuritySpec,
+    /// 自定义启动命令（缺省 `["sleep", "infinity"]`）。
+    #[serde(default)]
+    pub entrypoint: Vec<String>,
+    /// 自定义 Docker labels。
+    #[serde(default)]
+    pub labels: std::collections::BTreeMap<String, String>,
 }
 
 impl SandboxSpec {
     /// 解析驱动标识；未知驱动返回 `None`。
     pub fn resolved_driver(&self) -> Option<SandboxDriver> {
         SandboxDriver::parse(&self.driver)
+    }
+
+    /// 返回生效的网络模式：显式声明 `allowlist` 或存在白名单域名且未设为 `bridge`/`host` 时生效。
+    pub fn effective_network_mode(&self) -> crate::sandbox_ext::SandboxNetworkMode {
+        use crate::sandbox_ext::SandboxNetworkMode;
+        if self.network_mode == SandboxNetworkMode::None && !self.allowed_domains.is_empty() {
+            SandboxNetworkMode::Allowlist
+        } else {
+            self.network_mode
+        }
     }
 }
 
@@ -150,6 +233,10 @@ mod tests {
         let spec: SandboxSpec = serde_json::from_str("{}").unwrap();
         assert_eq!(spec.mode, SandboxMode::Ephemeral);
         assert_eq!(spec.resolved_driver(), Some(SandboxDriver::Auto));
+        assert_eq!(
+            spec.effective_network_mode(),
+            crate::sandbox_ext::SandboxNetworkMode::None
+        );
     }
 
     #[test]
@@ -164,9 +251,14 @@ mod tests {
             init_commands: vec!["git status".to_string()],
             cpu_limit: Some("2.0".to_string()),
             memory_mb: Some(2048),
+            ..Default::default()
         };
         let raw = serde_json::to_string(&spec).unwrap();
         let back: SandboxSpec = serde_json::from_str(&raw).unwrap();
         assert_eq!(back, spec);
+        assert_eq!(
+            back.effective_network_mode(),
+            crate::sandbox_ext::SandboxNetworkMode::Allowlist
+        );
     }
 }

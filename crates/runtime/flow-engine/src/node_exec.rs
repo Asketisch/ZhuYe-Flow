@@ -292,6 +292,7 @@ pub async fn run_node_attempt(
                 ));
             }
         }
+        crate::phase_watchdog::drain_pending_steers_into_prompt(engine.storage(), run.id, &node.id, &mut augmented).await;
         if let Value::Object(map) = &mut effective_config {
             map.insert("prompt".to_string(), json!(augmented));
         }
@@ -316,14 +317,16 @@ pub async fn run_node_attempt(
             });
         }
 
-        let (tx, mut rx) = mpsc::channel::<FlowEvent>(128);
-        let bus = engine.storage().event_bus();
-        let fwd_handle = tokio::spawn(async move {
-            use flow_storage::EventBus;
-            while let Some(ev) = rx.recv().await {
-                let _ = bus.publish(&ev).await;
-            }
-        });
+        let (tx, rx) = mpsc::channel::<FlowEvent>(256);
+        let fwd_handle = crate::phase_watchdog::spawn_batched_event_forwarder(
+            engine.storage().clone(),
+            run.id,
+            node.id.clone(),
+            attempt,
+            sandbox.sandbox_id,
+            sandbox.container_name.clone(),
+            rx,
+        );
 
         let scratch_dir = workspace_dir
             .join(".zhuye_flow_scratch")
@@ -386,15 +389,15 @@ pub async fn run_node_attempt(
     }
 
     let Some(mut out) = node_out else {
+        let reason = last_err.clone().unwrap_or_else(|| "节点执行失败".to_string());
+        crate::phase_watchdog::record_node_failure_reason(engine.storage(), run.id, &node.id, attempt, &reason).await;
         return Ok(SingleNodeOutcome {
             status: NodeRunStatus::Failed,
             outputs: BTreeMap::new(),
             promoted: BTreeMap::new(),
             gate_result: Some(GateResult {
                 decision: GateDecision::Fail,
-                reason: last_err
-                    .clone()
-                    .unwrap_or_else(|| "节点执行失败".to_string()),
+                reason,
                 ..Default::default()
             }),
             usage: total_usage,
@@ -468,7 +471,11 @@ pub async fn run_node_attempt(
         _ => NodeRunStatus::Succeeded,
     };
     let err = if status == NodeRunStatus::Failed {
-        out.gate_result.as_ref().map(|g| g.reason.clone())
+        let msg = out.gate_result.as_ref().map(|g| g.reason.clone());
+        if let Some(ref m) = msg {
+            crate::phase_watchdog::record_node_failure_reason(engine.storage(), run.id, &node.id, attempt, m).await;
+        }
+        msg
     } else {
         None
     };

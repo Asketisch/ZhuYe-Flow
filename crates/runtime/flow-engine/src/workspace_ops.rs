@@ -73,11 +73,67 @@ async fn handle_workspace_op(
             )
             .await
         }
-        "sandbox" => {
-            let (ws, sbx) = resolve_sandbox_workspace(engine, row.target_id).await?;
-            handle_dir_op(&ws, &sbx, None, &BTreeMap::new(), &row.op, &row.payload).await
-        }
+        "sandbox" => match row.op.as_str() {
+            "runtime_info" => {
+                let default_img = std::env::var("ZHUYE_FLOW_SANDBOX_IMAGE")
+                    .unwrap_or_else(|_| crate::sandbox_driver::DEFAULT_SANDBOX_IMAGE.to_string());
+                let info = crate::sandbox_console::probe_docker_runtime(&default_img).await;
+                serde_json::to_value(info).map_err(|e| e.to_string())
+            }
+            "top" | "logs" | "inspect" | "stats" => handle_sandbox_console_op(engine, row).await,
+            _ => {
+                let (ws, sbx) = resolve_sandbox_workspace(engine, row.target_id).await?;
+                handle_dir_op(&ws, &sbx, None, &BTreeMap::new(), &row.op, &row.payload).await
+            }
+        },
         other => Err(format!("不支持的操作目标类型 `{other}`")),
+    }
+}
+
+async fn handle_sandbox_console_op(
+    engine: &WorkflowEngine,
+    row: &WorkspaceOpRow,
+) -> Result<Value, String> {
+    let sbx = engine
+        .storage()
+        .sandboxes()
+        .get_by_id(row.target_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "沙箱实例不存在".to_string())?;
+    let cname = sbx
+        .container_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "当前沙箱未绑定 Docker 容器".to_string())?;
+    match row.op.as_str() {
+        "top" => {
+            let items = crate::sandbox_console::list_docker_top(cname).await?;
+            Ok(json!({ "items": items }))
+        }
+        "logs" => {
+            let tail = row.payload.get("tail").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
+            let ts = row.payload.get("timestamps").and_then(|v| v.as_bool()).unwrap_or(true);
+            let items = crate::sandbox_console::read_docker_logs(cname, tail, ts).await?;
+            Ok(json!({ "items": items }))
+        }
+        "inspect" => {
+            let spec: SandboxSpec = serde_json::from_value(sbx.spec_json).unwrap_or_default();
+            let hash = flow_domain::compute_sandbox_spec_hash(&spec);
+            let snap = crate::sandbox_console::fetch_docker_inspect(cname, Some(&hash)).await?;
+            let _ = engine
+                .storage()
+                .sandboxes()
+                .update_runtime_snapshot(sbx.id, &snap, Some(&hash))
+                .await;
+            serde_json::to_value(snap).map_err(|e| e.to_string())
+        }
+        "stats" => {
+            let sample = crate::sandbox_console::sample_docker_stats(cname).await?;
+            let _ = engine.storage().sandboxes().update_stats(sbx.id, &sample).await;
+            serde_json::to_value(sample).map_err(|e| e.to_string())
+        }
+        other => Err(format!("不支持的沙箱控制台操作 `{other}`")),
     }
 }
 

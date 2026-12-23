@@ -6,7 +6,6 @@ use std::path::Path;
 use std::process::Stdio;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use flow_domain::{validate_branch_name, validate_repo_url};
 use flow_protocol::{FlowEvent, FlowEventCategory, GateDecision, GateResult, NodeSpec};
 use tokio::process::Command;
@@ -310,22 +309,28 @@ impl NodeExecutor for GitExecutor {
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let (code, stdout, stderr) = run_git(&arg_refs, &ctx, timeout).await?;
 
-        let _ = ctx
-            .event_tx
-            .send(FlowEvent {
-                seq: 0,
-                run_id: ctx.run_id,
-                node_id: Some(node.id.clone()),
-                category: FlowEventCategory::Tool,
-                event_type: format!("git.{action}"),
-                payload: serde_json::json!({
-                    "exit_code": code,
-                    "stdout": stdout,
-                    "stderr": stderr,
-                }),
-                timestamp: Utc::now(),
-            })
-            .await;
+        let (out_prev, out_trunc) = flow_domain::truncate_preview_utf8(
+            &stdout,
+            flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES,
+        );
+        let (err_prev, err_trunc) = flow_domain::truncate_preview_utf8(
+            &stderr,
+            flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES,
+        );
+        let mut ev = FlowEvent::new(
+            ctx.run_id,
+            Some(node.id.clone()),
+            FlowEventCategory::Tool,
+            format!("git.{action}"),
+            serde_json::json!({
+                "exit_code": code,
+                "stdout": out_prev,
+                "stderr": err_prev,
+            }),
+        );
+        ev.attempt = Some(ctx.attempt);
+        ev.truncated = out_trunc || err_trunc;
+        let _ = ctx.event_tx.send(ev).await;
 
         if code != 0 {
             return Err(NodeError::Execution(format!(

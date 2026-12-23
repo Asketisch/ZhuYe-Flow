@@ -7,8 +7,8 @@ use axum::routing::{delete, get, post, put};
 use crate::AppState;
 use crate::routes::{
     account_settings, assistant, bots_rooms, eval_evolution, governance, knowledge_markets,
-    mcp_tools_ext, previews_issues, pricing, run_interactions, run_manager, runners, schedules_ext,
-    workspace,
+    mcp_tools_ext, previews_issues, pricing, run_interactions, run_manager, run_progress, runners,
+    sandbox_console, sandbox_streams, schedules_ext, workspace,
 };
 
 /// 将个人设置、治理、知识库、市场、通知通道、预览、AI 工作台、评估/进化与 Runners 路由挂载至 `/api/v1`。
@@ -197,6 +197,75 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/runs/{id}/manager/report-cache",
             get(run_manager::download_run_manager_report_cache),
+        )
+        // 默认大节点进度总览、单节点多轮下钻与运行中引导
+        .route("/runs/{id}/progress", get(run_progress::get_run_progress))
+        .route(
+            "/runs/{id}/nodes/{node_id}/detail",
+            get(run_progress::get_node_detail),
+        )
+        .route(
+            "/runs/{id}/nodes/{node_id}/steer",
+            post(run_progress::steer_run_node),
+        )
+        // 沙箱环境模板、配置更新、生命周期扩展、Inspect/日志/Stats/终端与 GC
+        .route(
+            "/sandbox-profiles",
+            get(sandbox_console::list_profiles).post(sandbox_console::create_profile),
+        )
+        .route(
+            "/sandbox-profiles/{id}",
+            put(sandbox_console::update_profile).delete(sandbox_console::delete_profile),
+        )
+        .route(
+            "/sandboxes/runtime-info",
+            get(sandbox_console::get_sandbox_runtime_info),
+        )
+        .route("/sandboxes/gc", post(sandbox_console::gc_sandboxes))
+        .route(
+            "/sandboxes/{id}/config",
+            axum::routing::patch(sandbox_console::patch_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/pause",
+            post(sandbox_console::pause_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/unpause",
+            post(sandbox_console::unpause_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/restart",
+            post(sandbox_console::restart_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/recreate",
+            post(sandbox_console::recreate_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/clone",
+            post(sandbox_console::clone_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/inspect",
+            get(sandbox_console::get_sandbox_inspect),
+        )
+        .route("/sandboxes/{id}/top", get(sandbox_console::get_sandbox_top))
+        .route(
+            "/sandboxes/{id}/logs",
+            get(sandbox_console::get_sandbox_logs),
+        )
+        .route(
+            "/sandboxes/{id}/events",
+            get(sandbox_console::list_sandbox_events),
+        )
+        .route(
+            "/sandboxes/{id}/console/{kind}",
+            get(sandbox_streams::stream_sandbox_console),
+        )
+        .route(
+            "/sandboxes/{id}/terminal/ws",
+            get(sandbox_streams::sandbox_terminal_ws),
         )
         .route("/issues/{id}/reopen", post(previews_issues::reopen_issue))
         .route("/issues/{id}/close", post(previews_issues::close_issue))

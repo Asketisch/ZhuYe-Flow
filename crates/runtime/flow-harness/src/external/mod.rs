@@ -140,28 +140,40 @@ impl AgentHarness for ExternalCliHarness {
         )?;
 
         let bin = self.provider.default_binary();
+        let mut docker_env_file: Option<std::path::PathBuf> = None;
         let mut cmd = if let Some(cname) = in_docker {
-            let mut c = Command::new("docker");
-            c.arg("exec")
-                .arg("-i")
-                .arg("-w")
-                .arg("/workspace")
-                .arg("-e")
-                .arg(format!("HOME={runtime_home_str}"))
-                .arg("-e")
-                .arg(format!("XDG_CONFIG_HOME={runtime_home_str}/.config"))
-                .arg("-e")
-                .arg(format!("XDG_DATA_HOME={runtime_home_str}/.local/share"))
-                .arg("-e")
-                .arg(format!("TMPDIR={runtime_home_str}/.tmp"))
-                .arg("-e")
-                .arg(format!("ZHUYE_FLOW_GATE_FILE={runtime_gate_str}"))
-                .arg("-e")
-                .arg(format!("ZHUYE_FLOW_ROUTE_FILE={runtime_route_str}"));
-            for (k, v) in &inv.env {
-                c.arg("-e").arg(format!("{k}={v}"));
+            let mut mapped_env = inv.env.clone();
+            if let Some(dec_raw) = mapped_env.get("ZHUYE_FLOW_MANAGER_DECISION_FILE").cloned() {
+                let dec_mapped = crate::sandbox_agent_exec::map_host_to_container_path(
+                    std::path::Path::new(&dec_raw),
+                    &inv.workspace_dir,
+                );
+                mapped_env.insert("ZHUYE_FLOW_MANAGER_DECISION_FILE".to_string(), dec_mapped);
             }
-            c.arg(cname).arg(&bin).args(&args);
+            let xdg_cfg = format!("{runtime_home_str}/.config");
+            let xdg_data = format!("{runtime_home_str}/.local/share");
+            let tmp_dir = format!("{runtime_home_str}/.tmp");
+            let sys_env = [
+                ("HOME", runtime_home_str.as_str()),
+                ("XDG_CONFIG_HOME", xdg_cfg.as_str()),
+                ("XDG_DATA_HOME", xdg_data.as_str()),
+                ("TMPDIR", tmp_dir.as_str()),
+                ("ZHUYE_FLOW_GATE_FILE", runtime_gate_str.as_str()),
+                ("ZHUYE_FLOW_ROUTE_FILE", runtime_route_str.as_str()),
+            ];
+            let env_path = crate::sandbox_agent_exec::write_docker_env_file(
+                &inv.scratch_dir,
+                &sys_env,
+                &mapped_env,
+            )
+            .await?;
+            let mut c = Command::new("docker");
+            c.args(["exec", "-i", "-w", "/workspace", "--env-file"])
+                .arg(&env_path)
+                .arg(cname)
+                .arg(&bin)
+                .args(&args);
+            docker_env_file = Some(env_path);
             c
         } else {
             let scrubbed_env =
@@ -178,19 +190,65 @@ impl AgentHarness for ExternalCliHarness {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| HarnessError::Init(format!("启动外部 CLI `{bin}` 失败: {e}")))?;
+        let started = std::time::Instant::now();
+        let mut child = match cmd.spawn() {
+            Ok(ch) => ch,
+            Err(e) => {
+                if let Some(p) = docker_env_file.take() {
+                    let _ = tokio::fs::remove_file(p).await;
+                }
+                return Err(HarnessError::Init(format!("启动外部 CLI `{bin}` 失败: {e}")));
+            }
+        };
+
+        // 并发流式读取 stderr，保留 exit=0 告警并防止管道阻塞。
+        let stderr_tx = inv.event_tx.clone();
+        let stderr_run = inv.run_id;
+        let stderr_node = inv.node_id.clone();
+        let stderr_prov = self.provider.id().to_string();
+        let stderr_task = child.stderr.take().map(|err_pipe| {
+            tokio::spawn(async move {
+                let mut err_reader = BufReader::new(err_pipe).lines();
+                let mut excerpt = String::new();
+                while let Ok(Some(line)) = err_reader.next_line().await {
+                    let (clean, truncated) = flow_domain::truncate_preview_utf8(
+                        &line,
+                        flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES,
+                    );
+                    if excerpt.len() < 4096 {
+                        if !excerpt.is_empty() {
+                            excerpt.push('\n');
+                        }
+                        excerpt.push_str(&clean);
+                    }
+                    let mut ev = flow_protocol::FlowEvent::new(
+                        stderr_run,
+                        Some(stderr_node.clone()),
+                        flow_protocol::FlowEventCategory::Log,
+                        format!("external.{stderr_prov}.stderr"),
+                        serde_json::json!({ "line": clean }),
+                    );
+                    ev.stream = Some("stderr".to_string());
+                    ev.truncated = truncated;
+                    let _ = stderr_tx.send(ev).await;
+                }
+                excerpt
+            })
+        });
 
         let stdout = child.stdout.take().expect("stdout piped");
         let mut reader = BufReader::new(stdout).lines();
         let mut final_output = String::new();
         let mut usage = TokenUsage::default();
+        let mut tool_call_count = 0u64;
 
         loop {
             tokio::select! {
                 _ = inv.cancel.cancelled() => {
                     let _ = child.kill().await;
+                    if let Some(p) = docker_env_file.take() {
+                        let _ = tokio::fs::remove_file(p).await;
+                    }
                     return Err(HarnessError::Cancelled);
                 }
                 line_res = reader.next_line() => {
@@ -203,6 +261,11 @@ impl AgentHarness for ExternalCliHarness {
                                 &inv.node_id,
                                 &clean,
                             );
+                            if ev.category == flow_protocol::FlowEventCategory::Tool
+                                && !ev.event_type.contains("delta")
+                            {
+                                tool_call_count += 1;
+                            }
                             if let Some(t) = maybe_text {
                                 if !final_output.is_empty() {
                                     final_output.push('\n');
@@ -221,12 +284,12 @@ impl AgentHarness for ExternalCliHarness {
         }
 
         let status = child.wait().await?;
-        let stderr_bytes = if let Some(mut err_pipe) = child.stderr.take() {
-            let mut buf = Vec::new();
-            let _ = tokio::io::AsyncReadExt::read_to_end(&mut err_pipe, &mut buf).await;
-            redact_string(&String::from_utf8_lossy(&buf))
-        } else {
-            String::new()
+        if let Some(p) = docker_env_file.take() {
+            let _ = tokio::fs::remove_file(p).await;
+        }
+        let stderr_bytes = match stderr_task {
+            Some(h) => h.await.unwrap_or_default(),
+            None => String::new(),
         };
 
         if !status.success() {
@@ -265,6 +328,16 @@ impl AgentHarness for ExternalCliHarness {
         Ok(HarnessOutcome {
             final_output: redact_string(&final_output),
             usage,
+            stderr_excerpt: if stderr_bytes.is_empty() {
+                None
+            } else {
+                Some(stderr_bytes)
+            },
+            tool_call_count,
+            turn_count: 1,
+            duration_ms: started.elapsed().as_millis() as u64,
+            session_id: None,
+            rollout_uri: None,
         })
     }
 }

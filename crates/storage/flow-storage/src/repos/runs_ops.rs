@@ -374,7 +374,8 @@ impl RunsRepo {
         let rows = client
             .query(
                 r#"
-                SELECT seq, run_id, node_id, category, event_type, payload, created_at
+                SELECT seq, run_id, node_id, category, event_type, payload, created_at,
+                       attempt, span_id, parent_span_id, stream, truncated, full_output_uri
                 FROM run_events
                 WHERE run_id = $1
                   AND seq > $2
@@ -387,17 +388,48 @@ impl RunsRepo {
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(rows
-            .iter()
-            .map(|r| RunEventRow {
-                seq: r.get("seq"),
-                run_id: r.get("run_id"),
-                node_id: r.get("node_id"),
-                category: r.get("category"),
-                event_type: r.get("event_type"),
-                payload: r.get("payload"),
-                created_at: r.get("created_at"),
-            })
-            .collect())
+        Ok(rows.iter().map(RunEventRow::from_row).collect())
+    }
+
+    /// 列出某父 Run 关联的子工作流 Run。
+    pub async fn list_child_runs(
+        &self,
+        parent_run_id: Uuid,
+    ) -> Result<Vec<super::runs::RunRow>, StorageError> {
+        let client = self
+            .pool()
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let sql = format!(
+            "SELECT {} FROM runs WHERE parent_run_id = $1 ORDER BY created_at ASC",
+            super::runs::RUN_COLS
+        );
+        let rows = client
+            .query(&sql, &[&parent_run_id])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(rows.iter().map(super::runs::RunRow::from_row).collect())
+    }
+
+    /// 保存 Run 启动时的沙箱覆写快照。
+    pub async fn set_sandbox_overrides(
+        &self,
+        run_id: Uuid,
+        overrides: &serde_json::Value,
+    ) -> Result<(), StorageError> {
+        let client = self
+            .pool()
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        client
+            .execute(
+                "UPDATE runs SET sandbox_overrides = $2, updated_at = NOW() WHERE id = $1",
+                &[&run_id, overrides],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(())
     }
 }

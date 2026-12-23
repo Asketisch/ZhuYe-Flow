@@ -185,145 +185,144 @@ impl AgentHarness for ZhuYeNativeHarness {
         if inv.cancel.is_cancelled() {
             return Err(HarnessError::Cancelled);
         }
-
-        let model = inv
-            .model
+        if let Some(cname) = inv
+            .docker_container
             .clone()
-            .or_else(|| inv.role.as_ref().and_then(|r| r.default_model.clone()))
-            .or_else(|| std::env::var("ZHUYE_MODEL").ok().filter(|s| !s.is_empty()))
-            .unwrap_or_else(|| "mock".to_string());
-
-        let rollout_dir = inv.scratch_dir.join("rollout");
-        let traces_dir = inv.scratch_dir.join("traces");
-        let skills_dir = inv.scratch_dir.join("skills");
-        let has_skills = materialize_skills(&inv.skills, &skills_dir).await?;
-
-        let effective_readonly = inv.readonly || inv.role.as_ref().is_some_and(|r| r.readonly);
-        let prompt = compose_system_prompt(&inv);
-
-        let mut builder = Zhuye::builder(model.clone())
-            .workspace(&inv.workspace_dir)
-            .approvals(false)
-            .cancel_token(inv.cancel.clone())
-            .with_rollout_dir(rollout_dir)
-            .with_traces_dir(traces_dir);
-
-        if has_skills {
-            builder = builder.with_skills_dir(&skills_dir);
-        }
-
-        let agent = builder
-            .build()
-            .map_err(|e| HarnessError::Init(e.to_string()))?;
-
-        crate::native_endpoints::apply_custom_endpoints(
-            agent.thread().registry(),
-            &model,
-            &inv.env,
-        )?;
-
-        // 直接以 Runtime source 注册宿主控制工具与关联外部 MCP 工具：确保不被 builtin curated
-        // 列表隐藏而对模型不可见，同时保留 Auto 权限与只读门控一致性。
-        let tools_reg = agent.thread().tools();
-        tools_reg.register_with_source(
-            zhuye_tools::ToolSource::Runtime,
-            Arc::new(SubmitGateResultTool::new(inv.gate_sink.clone())),
-        );
-        tools_reg.register_with_source(
-            zhuye_tools::ToolSource::Runtime,
-            Arc::new(WorkflowGetVarTool::new(inv.workflow_vars.clone())),
-        );
-        if let Some(dec_path) = inv
-            .env
-            .get("ZHUYE_FLOW_MANAGER_DECISION_FILE")
             .filter(|s| !s.trim().is_empty())
         {
-            tools_reg.register_with_source(
-                zhuye_tools::ToolSource::Runtime,
-                Arc::new(SubmitManagerDecisionTool::new(std::path::PathBuf::from(
-                    dec_path,
-                ))),
-            );
+            return crate::sandbox_agent_exec::execute_native_in_docker(inv, &cname).await;
         }
-        if !inv.mcp_servers.is_empty() {
-            let bridged =
-                crate::mcp_bridge::build_tools_for_servers(&inv.mcp_servers, &inv.env).await;
-            for tool in bridged {
-                tools_reg.register_with_source(zhuye_tools::ToolSource::Runtime, tool);
-            }
-        }
-
-        let retained_tools = apply_tool_policy(&agent, inv.role.as_ref(), effective_readonly);
-        if effective_readonly {
-            agent
-                .thread()
-                .register_hook(PlanModeGate::with_allowlist(retained_tools));
-        }
-
-        let mut stream = agent.submit(Submission::user_input(prompt)).await;
-        let mut final_output = String::new();
-        let mut streamed_buffer = String::new();
-        let mut per_call_usage = TokenUsage::default();
-        let mut turn_total_usage = TokenUsage::default();
-
-        while let Some(ev) = stream.next().await {
-            if inv.cancel.is_cancelled() {
-                return Err(HarnessError::Cancelled);
-            }
-            match &ev.msg {
-                EventMsg::AgentMessage(msg) => {
-                    final_output = msg.text.clone();
-                }
-                EventMsg::AgentMessageDelta(delta) => {
-                    streamed_buffer.push_str(&delta.delta);
-                }
-                EventMsg::AgentMessageReset(_) => {
-                    streamed_buffer.clear();
-                }
-                EventMsg::TokenCount(tc) => {
-                    let delta = TokenUsage {
-                        input_tokens: u64::from(tc.input_tokens),
-                        output_tokens: u64::from(tc.output_tokens),
-                        cache_read_tokens: u64::from(tc.cached_tokens),
-                        cache_write_tokens: u64::from(tc.cache_write_tokens),
-                        reasoning_tokens: 0,
-                        cost_usd: tc.cost_usd.unwrap_or(0.0),
-                        // 归属由 Agent 节点统一标注（引擎侧持有 harness/model 上下文）。
-                        provider: String::new(),
-                        model: String::new(),
-                    };
-                    if tc.turn_total {
-                        turn_total_usage.add_assign(&delta);
-                    } else {
-                        per_call_usage.add_assign(&delta);
-                    }
-                }
-                EventMsg::Error(err) => {
-                    let flow_ev = from_zhuye_event(inv.run_id, &inv.node_id, &ev);
-                    let _ = inv.event_tx.send(flow_ev).await;
-                    return Err(HarnessError::Execution(err.message.clone()));
-                }
-                _ => {}
-            }
-            let flow_ev = from_zhuye_event(inv.run_id, &inv.node_id, &ev);
-            let _ = inv.event_tx.send(flow_ev).await;
-        }
-
-        if final_output.is_empty() {
-            final_output = streamed_buffer;
-        }
-
-        let usage = if per_call_usage.input_tokens + per_call_usage.output_tokens > 0 {
-            per_call_usage
-        } else {
-            turn_total_usage
-        };
-
-        Ok(HarnessOutcome {
-            final_output: redact_string(&final_output),
-            usage,
-        })
+        execute_local_native(inv).await
     }
+}
+
+/// 在当前进程内直接运行 `ZhuYe` 原生 Agent（亦供容器内 `flow-sandbox-exec agent` 复用）。
+pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutcome, HarnessError> {
+    let started = std::time::Instant::now();
+    let model = inv
+        .model
+        .clone()
+        .or_else(|| inv.role.as_ref().and_then(|r| r.default_model.clone()))
+        .or_else(|| std::env::var("ZHUYE_MODEL").ok().filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| "mock".to_string());
+
+    let rollout_dir = inv.scratch_dir.join("rollout");
+    let traces_dir = inv.scratch_dir.join("traces");
+    let skills_dir = inv.scratch_dir.join("skills");
+    let has_skills = materialize_skills(&inv.skills, &skills_dir).await?;
+    let effective_readonly = inv.readonly || inv.role.as_ref().is_some_and(|r| r.readonly);
+    let prompt = compose_system_prompt(&inv);
+
+    let mut builder = Zhuye::builder(model.clone())
+        .workspace(&inv.workspace_dir)
+        .approvals(false)
+        .cancel_token(inv.cancel.clone())
+        .with_rollout_dir(rollout_dir)
+        .with_traces_dir(traces_dir);
+    if has_skills {
+        builder = builder.with_skills_dir(&skills_dir);
+    }
+    let agent = builder
+        .build()
+        .map_err(|e| HarnessError::Init(e.to_string()))?;
+
+    crate::native_endpoints::apply_custom_endpoints(agent.thread().registry(), &model, &inv.env)?;
+
+    let tools_reg = agent.thread().tools();
+    tools_reg.register_with_source(
+        zhuye_tools::ToolSource::Runtime,
+        Arc::new(SubmitGateResultTool::new(inv.gate_sink.clone())),
+    );
+    tools_reg.register_with_source(
+        zhuye_tools::ToolSource::Runtime,
+        Arc::new(WorkflowGetVarTool::new(inv.workflow_vars.clone())),
+    );
+    if let Some(dec_path) = inv
+        .env
+        .get("ZHUYE_FLOW_MANAGER_DECISION_FILE")
+        .filter(|s| !s.trim().is_empty())
+    {
+        tools_reg.register_with_source(
+            zhuye_tools::ToolSource::Runtime,
+            Arc::new(SubmitManagerDecisionTool::new(std::path::PathBuf::from(dec_path))),
+        );
+    }
+    if !inv.mcp_servers.is_empty() {
+        for tool in crate::mcp_bridge::build_tools_for_servers(&inv.mcp_servers, &inv.env).await {
+            tools_reg.register_with_source(zhuye_tools::ToolSource::Runtime, tool);
+        }
+    }
+
+    let retained_tools = apply_tool_policy(&agent, inv.role.as_ref(), effective_readonly);
+    if effective_readonly {
+        agent
+            .thread()
+            .register_hook(PlanModeGate::with_allowlist(retained_tools));
+    }
+
+    let mut stream = agent.submit(Submission::user_input(prompt)).await;
+    let mut final_output = String::new();
+    let mut streamed_buffer = String::new();
+    let mut per_call_usage = TokenUsage::default();
+    let mut turn_total_usage = TokenUsage::default();
+    let mut tool_call_count = 0u64;
+    let mut turn_count = 0u64;
+
+    while let Some(ev) = stream.next().await {
+        if inv.cancel.is_cancelled() {
+            return Err(HarnessError::Cancelled);
+        }
+        match &ev.msg {
+            EventMsg::AgentMessage(msg) => final_output = msg.text.clone(),
+            EventMsg::AgentMessageDelta(delta) => streamed_buffer.push_str(&delta.delta),
+            EventMsg::AgentMessageReset(_) => streamed_buffer.clear(),
+            EventMsg::ToolCallBegin(_) => tool_call_count += 1,
+            EventMsg::TurnStarted(_) => turn_count += 1,
+            EventMsg::TokenCount(tc) => {
+                // 注：上游 zhuye-protocol::TokenCountEvent 暂未暴露 reasoning_tokens 字段。
+                let delta = TokenUsage {
+                    input_tokens: u64::from(tc.input_tokens),
+                    output_tokens: u64::from(tc.output_tokens),
+                    cache_read_tokens: u64::from(tc.cached_tokens),
+                    cache_write_tokens: u64::from(tc.cache_write_tokens),
+                    reasoning_tokens: 0,
+                    cost_usd: tc.cost_usd.unwrap_or(0.0),
+                    provider: String::new(),
+                    model: String::new(),
+                };
+                if tc.turn_total {
+                    turn_total_usage.add_assign(&delta);
+                } else {
+                    per_call_usage.add_assign(&delta);
+                }
+            }
+            EventMsg::Error(err) => {
+                let _ = inv.event_tx.send(from_zhuye_event(inv.run_id, &inv.node_id, &ev)).await;
+                return Err(HarnessError::Execution(err.message.clone()));
+            }
+            _ => {}
+        }
+        let _ = inv.event_tx.send(from_zhuye_event(inv.run_id, &inv.node_id, &ev)).await;
+    }
+
+    if final_output.is_empty() {
+        final_output = streamed_buffer;
+    }
+    let usage = if per_call_usage.input_tokens + per_call_usage.output_tokens > 0 {
+        per_call_usage
+    } else {
+        turn_total_usage
+    };
+    Ok(HarnessOutcome {
+        final_output: redact_string(&final_output),
+        usage,
+        stderr_excerpt: None,
+        tool_call_count,
+        turn_count,
+        duration_ms: started.elapsed().as_millis() as u64,
+        session_id: None,
+        rollout_uri: None,
+    })
 }
 
 #[cfg(test)]

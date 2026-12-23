@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use chrono::Utc;
 use flow_domain::{PlatformRole, RbacAction, validate_and_normalize_inputs, validate_jump_target};
 use flow_protocol::{FlowEvent, FlowEventCategory, InputFieldSpec, WorkflowSnapshot};
 use flow_storage::EventBus;
@@ -157,20 +156,18 @@ pub async fn decide_approval(
     let _ = state
         .storage
         .event_bus()
-        .publish(&FlowEvent {
-            seq: 0,
-            run_id: updated.run_id,
-            node_id: Some(updated.node_id.clone()),
-            category: FlowEventCategory::Control,
-            event_type: "approval.decided".to_string(),
-            payload: serde_json::json!({
+        .publish(&FlowEvent::new(
+            updated.run_id,
+            Some(updated.node_id.clone()),
+            FlowEventCategory::Control,
+            "approval.decided",
+            serde_json::json!({
                 "approval_id": updated.id,
                 "decision": req.decision,
                 "decided_by": auth.user_id,
                 "reject_to": updated.reject_to,
             }),
-            timestamp: Utc::now(),
-        })
+        ))
         .await;
     let _ = state.storage.event_bus().notify_run_queued().await;
 

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+#[cfg(test)]
 use chrono::Utc;
 use flow_domain::render_str_strict;
 use flow_harness::{HarnessInvocation, MemoryGateSink};
@@ -37,6 +38,7 @@ async fn run_verification_gates(
             let rendered_cmd = render_str_strict(cmd, &ctx.workflow_vars)
                 .map_err(|e| NodeError::InvalidConfig(format!("验证门禁模板渲染失败: {e}")))?;
 
+            let gate_started = std::time::Instant::now();
             let out = run_sandboxed_shell_in(
                 &rendered_cmd,
                 &ctx.workspace_dir,
@@ -49,23 +51,32 @@ async fn run_verification_gates(
             .await?;
 
             let passed = out.exit_code == 0;
-            let _ = ctx
-                .event_tx
-                .send(FlowEvent {
-                    seq: 0,
-                    run_id: ctx.run_id,
-                    node_id: Some(node.id.clone()),
-                    category: FlowEventCategory::Control,
-                    event_type: "agent.verification_gate".to_string(),
-                    payload: serde_json::json!({
-                        "gate": gate.name,
-                        "command": rendered_cmd,
-                        "exit_code": out.exit_code,
-                        "passed": passed,
-                    }),
-                    timestamp: Utc::now(),
-                })
-                .await;
+            let (out_prev, out_trunc) = flow_domain::truncate_preview_utf8(
+                &out.stdout,
+                flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES,
+            );
+            let (err_prev, err_trunc) = flow_domain::truncate_preview_utf8(
+                &out.stderr,
+                flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES,
+            );
+            let mut ev = FlowEvent::new(
+                ctx.run_id,
+                Some(node.id.clone()),
+                FlowEventCategory::Control,
+                "agent.verification_gate",
+                serde_json::json!({
+                    "gate": gate.name,
+                    "command": rendered_cmd,
+                    "exit_code": out.exit_code,
+                    "passed": passed,
+                    "duration_ms": gate_started.elapsed().as_millis() as u64,
+                    "stdout": out_prev,
+                    "stderr": err_prev,
+                }),
+            );
+            ev.attempt = Some(ctx.attempt);
+            ev.truncated = out_trunc || err_trunc;
+            let _ = ctx.event_tx.send(ev).await;
 
             log_buf.push_str(&format!(
                 "[gate:{} cmd:`{}` exit={}]\n{}\n{}\n",
@@ -215,10 +226,48 @@ impl NodeExecutor for AgentNodeExecutor {
             tokio::fs::create_dir_all(&iter_scratch).await?;
             let route_file = iter_scratch.join("route.txt");
             let mut env = ctx.env.clone();
-            env.insert(
-                "ZHUYE_FLOW_ROUTE_FILE".to_string(),
-                route_file.to_string_lossy().into_owned(),
-            );
+            let route_env_val = if ctx.sandbox.uses_docker() {
+                flow_harness::sandbox_agent_exec::map_host_to_container_path(
+                    &route_file,
+                    &ctx.workspace_dir,
+                )
+            } else {
+                route_file.to_string_lossy().into_owned()
+            };
+            env.insert("ZHUYE_FLOW_ROUTE_FILE".to_string(), route_env_val);
+
+            if iter == 1 {
+                let receipt = flow_protocol::NodeContextReceipt {
+                    harness: Some(harness_id.clone()),
+                    model: resolved_model.clone(),
+                    role_ref: role_ref.clone(),
+                    rule_keys: rules.iter().map(|r| r.key.clone()).collect(),
+                    skill_keys: skills.iter().map(|s| s.key.clone()).collect(),
+                    mcp_keys: mcp_servers.iter().map(|m| m.key.clone()).collect(),
+                    sandbox_driver: Some(ctx.sandbox.driver.as_str().to_string()),
+                    sandbox_image: ctx.sandbox.image.clone(),
+                    sandbox_image_digest: None,
+                    network_mode: Some(if ctx.sandbox.allowed_domains.is_empty() {
+                        "none".to_string()
+                    } else {
+                        "allowlist".to_string()
+                    }),
+                    injected_env_keys: env.keys().cloned().collect(),
+                    injected_secret_names: Vec::new(),
+                    repo_instructions_file: None,
+                    repo_instructions_sha256: None,
+                    spec_hash: None,
+                };
+                let mut r_ev = FlowEvent::new(
+                    ctx.run_id,
+                    Some(node.id.clone()),
+                    FlowEventCategory::Lifecycle,
+                    "agent.context_receipt",
+                    serde_json::to_value(&receipt).unwrap_or(serde_json::Value::Null),
+                );
+                r_ev.attempt = Some(ctx.attempt);
+                let _ = ctx.event_tx.send(r_ev).await;
+            }
 
             let inv = HarnessInvocation {
                 run_id: ctx.run_id,
@@ -396,6 +445,7 @@ mod tests {
             policy: Default::default(),
             ui: None,
             interaction: Default::default(),
+            sandbox: None,
         };
 
         let ctx = NodeRunContext {

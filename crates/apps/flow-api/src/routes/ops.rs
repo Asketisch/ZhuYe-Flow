@@ -133,6 +133,7 @@ pub async fn trigger_webhook(
             base_branch: None,
             work_branch: None,
             issue_id: None,
+            sandbox_overrides: None,
         },
     )
     .await?;
@@ -288,6 +289,7 @@ pub async fn trigger_schedule_now(
             base_branch: None,
             work_branch: None,
             issue_id: None,
+            sandbox_overrides: None,
         },
     )
     .await?;

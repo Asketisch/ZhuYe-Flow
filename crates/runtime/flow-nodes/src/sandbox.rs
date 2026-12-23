@@ -75,18 +75,22 @@ impl ActiveSandbox {
     ) -> Result<(Command, Option<PathBuf>), NodeError> {
         if self.uses_docker() {
             let cname = self.container_name.as_deref().unwrap_or_default();
-            let mut cmd = build_docker_exec_command(
-                cname,
-                extra_env,
+            let env_path = write_sync_docker_env_file(
+                scratch_dir,
                 &[("ZHUYE_FLOW_ROUTE_FILE", route_file_env)],
-                "sh",
-                &["-c", command],
-            );
+                extra_env,
+            )
+            .map_err(NodeError::Io)?;
+            let mut cmd = Command::new("docker");
+            cmd.args(["exec", "-i", "-w", "/workspace", "--env-file"])
+                .arg(&env_path)
+                .arg(cname)
+                .args(["sh", "-c", command]);
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
-            return Ok((cmd, None));
+            return Ok((cmd, Some(env_path)));
         }
 
         if self.driver == SandboxDriver::Passthrough {
@@ -154,6 +158,34 @@ impl ActiveSandbox {
     }
 }
 
+/// 同步写入权限为 `0600` 的 Docker `--env-file` 临时文件（防止密钥进入宿主机 argv）。
+pub fn write_sync_docker_env_file(
+    scratch_dir: &Path,
+    system_env: &[(&str, &str)],
+    extra_env: &BTreeMap<String, String>,
+) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(scratch_dir)?;
+    let path = scratch_dir.join(format!(".cmd_env_{}", Uuid::new_v4().simple()));
+    let mut content = String::new();
+    for (k, v) in system_env {
+        if !v.contains('\n') && !v.contains('\r') {
+            content.push_str(&format!("{k}={v}\n"));
+        }
+    }
+    for (k, v) in extra_env {
+        if !v.contains('\n') && !v.contains('\r') {
+            content.push_str(&format!("{k}={v}\n"));
+        }
+    }
+    std::fs::write(&path, content.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(path)
+}
+
 /// 构造 `docker exec` 命令，隔离注入环境变量并在容器 `/workspace` 下执行命令。
 pub fn build_docker_exec_command(
     container_name: &str,
@@ -164,11 +196,10 @@ pub fn build_docker_exec_command(
 ) -> Command {
     let mut cmd = Command::new("docker");
     cmd.args(["exec", "-i", "-w", "/workspace"]);
-    for (k, v) in system_env {
-        cmd.arg("-e").arg(format!("{k}={v}"));
-    }
-    for (k, v) in extra_env {
-        cmd.arg("-e").arg(format!("{k}={v}"));
+    if let Ok(env_path) =
+        write_sync_docker_env_file(&std::env::temp_dir().join("zhuye-flow-env"), system_env, extra_env)
+    {
+        cmd.arg("--env-file").arg(env_path);
     }
     cmd.arg(container_name).arg(prog).args(args);
     cmd

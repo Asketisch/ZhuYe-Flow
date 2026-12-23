@@ -270,6 +270,7 @@ pub async fn assistant_chat(
                 work_branch: None,
                 skip_preflight: true,
                 issue_id: None,
+                sandbox_overrides: None,
             },
         )
         .await

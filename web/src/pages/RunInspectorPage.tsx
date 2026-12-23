@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchSseStream, flowApi, getStoredToken } from "../api/client";
 import { flowExtApi } from "../api/clientExt";
 import { FlowCanvas } from "../components/FlowCanvas";
 import { JumpBackModal } from "../components/JumpBackModal";
 import { NodeInteractionPanel } from "../components/NodeInteractionPanel";
+import { RunMacroProgressView } from "../components/run/RunMacroProgressView";
 import { RunManagerPanel } from "../components/RunManagerPanel";
 import { DiffViewer } from "../components/ui/DiffViewer";
 import { RichMarkdown } from "../components/ui/RichMarkdown";
@@ -20,13 +21,19 @@ import type {
   RunRecord,
   SandboxRecord,
 } from "../types/flow";
-import type { RunEvaluationItem, RunManagerOverview, RunPreviewItem } from "../types/flowExt";
+import type {
+  RunEvaluationItem,
+  RunManagerOverview,
+  RunPreviewItem,
+  RunProgressOverview,
+} from "../types/flowExt";
 
 interface Props {
   dict: I18nDict;
   runs: RunRecord[];
   selectedRunId: string | null;
   onSelectRun: (runId: string) => void;
+  onOpenSandbox?: (sandboxId: string) => void;
   onRefresh: () => void;
 }
 
@@ -43,7 +50,14 @@ function formatDurationMs(start?: string | null, end?: string | null): string {
   return `${Math.floor(sec / 60)}m ${sec % 60}s`;
 }
 
-export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRefresh }: Props) {
+export function RunInspectorPage({
+  dict,
+  runs,
+  selectedRunId,
+  onSelectRun,
+  onOpenSandbox,
+  onRefresh,
+}: Props) {
   const ui = useUiFeedback();
   const [run, setRun] = useState<RunRecord | null>(null);
   const [nodeRuns, setNodeRuns] = useState<NodeRunRecord[]>([]);
@@ -51,6 +65,8 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [sandbox, setSandbox] = useState<SandboxRecord | null>(null);
   const [events, setEvents] = useState<RunEventRecord[]>([]);
+  const [progressOverview, setProgressOverview] = useState<RunProgressOverview | null>(null);
+  const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
 
   const [runFilter, setRunFilter] = useState("");
   const [runStatusFilter, setRunStatusFilter] = useState("all");
@@ -58,7 +74,9 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [rawEventView, setRawEventView] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<"events" | "manager" | "workspace" | "artifacts" | "preview" | "eval">("events");
+  const [activeTab, setActiveTab] = useState<
+    "progress" | "events" | "manager" | "workspace" | "artifacts" | "preview" | "eval"
+  >("progress");
   const [previewInfo, setPreviewInfo] = useState<RunPreviewItem | null>(null);
   const [runEval, setRunEval] = useState<RunEvaluationItem | null>(null);
   const [managerOverview, setManagerOverview] = useState<RunManagerOverview | null>(null);
@@ -71,6 +89,11 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
   const [selectedArtifact, setSelectedArtifact] = useState<ArtifactRecord | null>(null);
   const [artifactText, setArtifactText] = useState<string | null>(null);
   const [showStaleArtifacts, setShowStaleArtifacts] = useState(true);
+
+  const runStatusRef = useRef<string | null>(null);
+  useEffect(() => {
+    runStatusRef.current = run?.id === selectedRunId ? run.status : null;
+  }, [run, selectedRunId]);
 
   useEffect(() => {
     if (!selectedRunId && runs.length > 0) {
@@ -88,6 +111,7 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
       setSandbox(d.sandbox ?? null);
       const ev = await flowApi.listEvents(id, 0);
       setEvents(ev.items);
+      void flowExtApi.getRunProgress(id).then(setProgressOverview).catch(() => setProgressOverview(null));
       if (d.run.workflow_snapshot?.workflow?.metadata?.preview?.enabled) {
         void flowExtApi.getRunPreview(id).then(setPreviewInfo).catch(() => setPreviewInfo(null));
       } else {
@@ -103,27 +127,39 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
   useEffect(() => {
     if (!selectedRunId) {
       setRun(null);
+      setProgressOverview(null);
       return;
     }
     setSelectedArtifact(null);
     setArtifactText(null);
     setFilterNode(null);
+    setDrawerNodeId(null);
     void loadDetail(selectedRunId);
 
     const ctrl = new AbortController();
+    let debounceTimer: number | null = null;
+    const scheduleRefresh = () => {
+      if (debounceTimer !== null) return;
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void flowApi.getRunDetail(selectedRunId).then((d) => {
+          setRun(d.run);
+          setNodeRuns(d.node_runs);
+          setArtifacts(d.artifacts);
+          setApprovals(d.approvals);
+          setSandbox(d.sandbox ?? null);
+        }).catch(() => {});
+        void flowExtApi.getRunProgress(selectedRunId).then(setProgressOverview).catch(() => {});
+      }, 250);
+    };
+
     void fetchSseStream(`/runs/${selectedRunId}/events`, {
       signal: ctrl.signal,
       onEvent: (_name, data) => {
         if (data && typeof data === "object" && "seq" in data) {
           const parsed = data as RunEventRecord;
           setEvents((prev) => (prev.some((p) => p.seq === parsed.seq) ? prev : [...prev, parsed]));
-          void flowApi.getRunDetail(selectedRunId).then((d) => {
-            setRun(d.run);
-            setNodeRuns(d.node_runs);
-            setArtifacts(d.artifacts);
-            setApprovals(d.approvals);
-            setSandbox(d.sandbox ?? null);
-          }).catch(() => {});
+          scheduleRefresh();
           if (parsed.event_type.startsWith("manager.")) {
             void flowExtApi.getRunManager(selectedRunId).then(setManagerOverview).catch(() => {});
           }
@@ -132,7 +168,7 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
     });
 
     const timer = window.setInterval(() => {
-      if (run && run.id === selectedRunId && TERMINAL_STATUSES.has(run.status)) {
+      if (runStatusRef.current && TERMINAL_STATUSES.has(runStatusRef.current)) {
         return;
       }
       void loadDetail(selectedRunId);
@@ -141,6 +177,7 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
     return () => {
       ctrl.abort();
       window.clearInterval(timer);
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
     };
   }, [selectedRunId]);
 
@@ -353,6 +390,7 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
           onChange={(e) => setRunStatusFilter(e.target.value)}
         >
           <option value="all">全部状态</option>
+          <option value="queued">queued</option>
           <option value="running">running</option>
           <option value="paused">paused</option>
           <option value="waiting_input">waiting_input</option>
@@ -401,9 +439,13 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
                 </span>
                 {run.work_branch && <span className="zf-badge">git: {run.work_branch}</span>}
                 {sandbox && (
-                  <span className="zf-badge">
-                    沙盒: {sandbox.driver} ({sandbox.mode}) · {sandbox.status}
-                  </span>
+                  <button
+                    className="zf-btn"
+                    style={{ padding: "0.14rem 0.5rem", fontSize: "0.73rem" }}
+                    onClick={() => onOpenSandbox?.(sandbox.id)}
+                  >
+                    沙盒: {sandbox.driver} ({sandbox.mode}) · {sandbox.status} ↗
+                  </button>
                 )}
               </div>
 
@@ -613,8 +655,12 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
 
             {/* 底部视图切换 */}
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+              <button className={`zf-btn ${activeTab === "progress" ? "zf-btn-primary" : ""}`} onClick={() => setActiveTab("progress")}>
+                {dict.progressTab}
+                {progressOverview ? ` (${progressOverview.completed_nodes}/${progressOverview.total_nodes})` : ""}
+              </button>
               <button className={`zf-btn ${activeTab === "events" ? "zf-btn-primary" : ""}`} onClick={() => setActiveTab("events")}>
-                实时事件与轨迹 ({filteredEvents.length})
+                {dict.rawEventsTab} ({filteredEvents.length})
               </button>
               <button className={`zf-btn ${activeTab === "manager" ? "zf-btn-primary" : ""}`} onClick={() => setActiveTab("manager")}>
                 {dict.managerAgent}
@@ -635,6 +681,20 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
                 运行评估 (Eval) {runEval ? `· ${runEval.overall_score}分` : ""}
               </button>
             </div>
+
+            {activeTab === "progress" && (
+              <RunMacroProgressView
+                dict={dict}
+                progress={progressOverview}
+                selectedNodeId={drawerNodeId}
+                onSelectNode={(nid) => setDrawerNodeId(nid)}
+                onOpenSandbox={onOpenSandbox}
+                onInspectArtifact={(a) => {
+                  setActiveTab("artifacts");
+                  void inspectArtifact(a);
+                }}
+              />
+            )}
 
             {activeTab === "events" && (
               <div className="zf-card" style={{ display: "grid", gap: "0.55rem" }}>
@@ -668,11 +728,22 @@ export function RunInspectorPage({ dict, runs, selectedRunId, onSelectRun, onRef
                         gap: 2,
                       }}
                     >
-                      <div>
-                        <span style={{ color: "var(--accent-amber)" }}>#{ev.seq}</span>{" "}
-                        <span className="zf-badge" style={{ fontSize: "0.68rem", padding: "0 0.35rem" }}>{ev.category}</span>{" "}
-                        <strong>{ev.event_type}</strong>
-                        {ev.node_id && <span style={{ color: "var(--text-muted)" }}> [{ev.node_id}]</span>}
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                        <div>
+                          <span style={{ color: "var(--accent-amber)" }}>#{ev.seq}</span>{" "}
+                          <span className="zf-badge" style={{ fontSize: "0.68rem", padding: "0 0.35rem" }}>{ev.category}</span>{" "}
+                          {ev.stream && <span className="zf-badge" style={{ fontSize: "0.66rem", padding: "0 0.3rem" }}>{ev.stream}</span>}{" "}
+                          {ev.truncated && (
+                            <span className="zf-badge" style={{ fontSize: "0.66rem", color: "var(--status-warning)", borderColor: "var(--status-warning)" }}>
+                              {dict.nodeTruncatedBadge}
+                            </span>
+                          )}{" "}
+                          <strong>{ev.event_type}</strong>
+                          {ev.node_id && <span style={{ color: "var(--text-muted)" }}> [{ev.node_id}{ev.attempt != null ? `#${ev.attempt}` : ""}]</span>}
+                        </div>
+                        <span style={{ color: "var(--text-muted)", fontSize: "0.69rem" }}>
+                          {new Date(ev.created_at).toLocaleTimeString([], { hour12: false })}
+                        </span>
                       </div>
                       <div style={{ color: "var(--text-muted)", wordBreak: "break-word" }}>
                         {rawEventView ? JSON.stringify(ev.payload) : JSON.stringify(ev.payload).slice(0, 260)}

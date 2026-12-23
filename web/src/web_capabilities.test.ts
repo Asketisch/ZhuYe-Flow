@@ -25,9 +25,11 @@ describe("ZhuYe-Flow Web UI Primitives & Hash Routing", () => {
 
   it("parses and formats URL hash routes accurately", () => {
     expect(parseHashRoute("#/runs/run_123")).toEqual({ tab: "runs", resourceId: "run_123" });
+    expect(parseHashRoute("#/sandboxes/sbx_456")).toEqual({ tab: "sandboxes", resourceId: "sbx_456" });
     expect(parseHashRoute("#/projects")).toEqual({ tab: "projects", resourceId: null });
     expect(parseHashRoute("#/unknown-tab")).toBeNull();
     expect(formatHashRoute("studio", "wf-1")).toBe("#/studio/wf-1");
+    expect(formatHashRoute("sandboxes", "sbx-1")).toBe("#/sandboxes/sbx-1");
     expect(formatHashRoute("workbench")).toBe("#/workbench");
   });
 

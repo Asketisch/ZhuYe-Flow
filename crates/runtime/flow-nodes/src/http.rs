@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use async_trait::async_trait;
+#[cfg(test)]
 use chrono::Utc;
 use flow_protocol::{FlowEvent, FlowEventCategory, GateDecision, GateResult, NodeSpec};
 use reqwest::Method;
@@ -55,39 +56,79 @@ impl NodeExecutor for HttpExecutor {
             .map_err(|e| NodeError::InvalidConfig(format!("非法 HTTP 方法 {method_raw}: {e}")))?;
 
         let timeout = resolve_timeout(node, 60);
-        let mut req = self.client.request(method, url).timeout(timeout);
-
-        if let Some(headers) = ctx
-            .rendered_config
-            .get("headers")
-            .and_then(|v| v.as_object())
-        {
-            for (k, v) in headers {
-                if let Some(s) = v.as_str() {
-                    req = req.header(k, s);
+        let (status_code, raw_body) = if ctx.sandbox.uses_docker() {
+            let cname = ctx.sandbox.container_name.as_deref().unwrap_or_default();
+            let mut hdr_map = BTreeMap::new();
+            if let Some(headers) = ctx
+                .rendered_config
+                .get("headers")
+                .and_then(|v| v.as_object())
+            {
+                for (k, v) in headers {
+                    if let Some(s) = v.as_str() {
+                        hdr_map.insert(k.clone(), s.to_string());
+                    }
                 }
             }
-        }
-
-        if let Some(json_body) = ctx.rendered_config.get("json") {
-            req = req.json(json_body);
-        } else if let Some(text_body) = ctx.rendered_config.get("body").and_then(|v| v.as_str()) {
-            req = req.body(text_body.to_string());
-        }
-
-        let send_fut = req.send();
-        let resp = tokio::select! {
-            _ = ctx.cancel.cancelled() => return Err(NodeError::Cancelled),
-            res = send_fut => res.map_err(|e| NodeError::Execution(format!("HTTP 请求失败: {e}")))?,
-        };
-
-        let status = resp.status();
-        let status_code = status.as_u16();
-        let raw_body = resp
-            .text()
+            let sbx_req = flow_harness::sandbox_agent_exec::SandboxHttpRequest {
+                url: url.to_string(),
+                method: method_raw.clone(),
+                headers: hdr_map,
+                json_body: ctx.rendered_config.get("json").cloned(),
+                text_body: ctx
+                    .rendered_config
+                    .get("body")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string),
+                timeout_secs: timeout.as_secs().max(1),
+            };
+            let resp = flow_harness::sandbox_agent_exec::run_http_in_docker(
+                cname,
+                &sbx_req,
+                timeout,
+                &ctx.cancel,
+            )
             .await
-            .map_err(|e| NodeError::Execution(format!("读取 HTTP 响应失败: {e}")))?;
-        let clean_body = redact_string(&raw_body);
+            .map_err(NodeError::Execution)?;
+            if let Some(err) = resp.error {
+                return Err(NodeError::Execution(format!("沙箱 HTTP 请求失败: {err}")));
+            }
+            (resp.status_code, resp.body)
+        } else {
+            let mut req = self.client.request(method, url).timeout(timeout);
+            if let Some(headers) = ctx
+                .rendered_config
+                .get("headers")
+                .and_then(|v| v.as_object())
+            {
+                for (k, v) in headers {
+                    if let Some(s) = v.as_str() {
+                        req = req.header(k, s);
+                    }
+                }
+            }
+            if let Some(json_body) = ctx.rendered_config.get("json") {
+                req = req.json(json_body);
+            } else if let Some(text_body) = ctx.rendered_config.get("body").and_then(|v| v.as_str())
+            {
+                req = req.body(text_body.to_string());
+            }
+            let send_fut = req.send();
+            let resp = tokio::select! {
+                _ = ctx.cancel.cancelled() => return Err(NodeError::Cancelled),
+                res = send_fut => res.map_err(|e| NodeError::Execution(format!("HTTP 请求失败: {e}")))?,
+            };
+            let code = resp.status().as_u16();
+            let text = resp
+                .text()
+                .await
+                .map_err(|e| NodeError::Execution(format!("读取 HTTP 响应失败: {e}")))?;
+            (code, text)
+        };
+        let (clean_body, body_truncated) = flow_domain::truncate_preview_utf8(
+            &raw_body,
+            flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES,
+        );
 
         let expected_ok = if let Some(arr) = ctx
             .rendered_config
@@ -104,25 +145,26 @@ impl NodeExecutor for HttpExecutor {
         {
             code == u64::from(status_code)
         } else {
-            status.is_success()
+            (200..300).contains(&status_code)
         };
 
-        let _ = ctx
-            .event_tx
-            .send(FlowEvent {
-                seq: 0,
-                run_id: ctx.run_id,
-                node_id: Some(node.id.clone()),
-                category: FlowEventCategory::Tool,
-                event_type: "http.response".to_string(),
-                payload: serde_json::json!({
-                    "url": redact_string(url),
-                    "status": status_code,
-                    "ok": expected_ok,
-                }),
-                timestamp: Utc::now(),
-            })
-            .await;
+        let mut ev = FlowEvent::new(
+            ctx.run_id,
+            Some(node.id.clone()),
+            FlowEventCategory::Tool,
+            "http.response",
+            serde_json::json!({
+                "url": redact_string(url),
+                "method": method_raw,
+                "status": status_code,
+                "ok": expected_ok,
+                "in_sandbox": ctx.sandbox.uses_docker(),
+                "body_preview": clean_body,
+            }),
+        );
+        ev.attempt = Some(ctx.attempt);
+        ev.truncated = body_truncated;
+        let _ = ctx.event_tx.send(ev).await;
 
         if !expected_ok {
             return Err(NodeError::Execution(format!(
@@ -191,6 +233,7 @@ mod tests {
             policy: Default::default(),
             ui: None,
             interaction: Default::default(),
+            sandbox: None,
         };
         let ctx = NodeRunContext {
             run_id: uuid::Uuid::new_v4(),

@@ -3,6 +3,7 @@
 
 pub mod mcp_stdio;
 pub mod runner_daemon;
+pub mod sandbox_exec;
 pub mod seed;
 
 use std::net::SocketAddr;
@@ -135,6 +136,11 @@ enum Commands {
         name: String,
         #[arg(long)]
         once: bool,
+    },
+    /// 容器内无 DB 沙箱执行入口（`agent` / `http`，经 stdin/stdout JSONL 通信）
+    SandboxExec {
+        /// 执行模式：`agent` 或 `http`
+        mode: String,
     },
 }
 
@@ -460,6 +466,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         } => {
             let resolved_url = std::env::var("ZHUYE_FLOW_URL").unwrap_or(url);
             runner_daemon::run_runner_daemon(resolved_url, bind_code, token, name, once).await?;
+        }
+        Commands::SandboxExec { mode } => {
+            sandbox_exec::run_sandbox_exec(&mode).await?;
         }
     }
     Ok(())

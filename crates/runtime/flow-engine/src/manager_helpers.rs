@@ -260,6 +260,7 @@ pub async fn trigger_downstream_workflow(
             base_branch: parent_run.base_branch.clone(),
             work_branch: None,
             issue_id: parent_run.issue_id,
+            sandbox_overrides: None,
         },
     )
     .await

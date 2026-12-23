@@ -44,7 +44,7 @@ export function WorkflowInspectorDrawer({
   onPatchEdge,
   onDeleteEdge,
 }: Props) {
-  const [subTab, setSubTab] = useState<"basic" | "exec" | "interaction" | "gates" | "advanced">("basic");
+  const [subTab, setSubTab] = useState<"basic" | "exec" | "interaction" | "sandbox" | "gates" | "advanced">("basic");
   const [promptModalOpen, setPromptModalOpen] = useState(false);
   const [draftId, setDraftId] = useState("");
   const [editingIdFor, setEditingIdFor] = useState<string | null>(null);
@@ -136,6 +136,9 @@ export function WorkflowInspectorDrawer({
   const artifacts = selectedNode.artifact_outputs ?? [];
   const selfLoop = selectedNode.self_loop;
   const executorKind = selectedNode.executor || "shell";
+  const nodeSbx = selectedNode.sandbox ?? {};
+  const patchSbx = (patch: NonNullable<NodeSpec["sandbox"]>) =>
+    onPatchNode({ sandbox: { ...nodeSbx, ...patch } });
 
   return (
     <div className="zf-card" style={{ display: "grid", gap: "0.75rem" }}>
@@ -163,6 +166,7 @@ export function WorkflowInspectorDrawer({
             ["basic", "基础属性 & 节点类型"],
             ["exec", "重试 / 超时 / 返工策略"],
             ["interaction", "暂停与等待输入"],
+            ["sandbox", "沙箱覆盖"],
             ["gates", `产物契约 (${artifacts.length}) & 门禁 (${verifyGates.length})`],
             ["advanced", "变量注入 & JSON Config"],
           ] as const
@@ -177,6 +181,87 @@ export function WorkflowInspectorDrawer({
           </button>
         ))}
       </div>
+
+      {subTab === "sandbox" && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "0.6rem", fontSize: "0.78rem" }}>
+          <label style={{ display: "grid", gap: 4 }}>
+            <span>覆盖驱动 (driver)</span>
+            <select
+              className="zf-select"
+              value={nodeSbx.driver ?? ""}
+              onChange={(e) => patchSbx({ driver: e.target.value || null })}
+            >
+              <option value="">继承工作流</option>
+              <option value="docker">docker</option>
+              <option value="os_sandbox">os_sandbox</option>
+              <option value="cow">cow</option>
+              <option value="passthrough">passthrough</option>
+            </select>
+          </label>
+          <label style={{ display: "grid", gap: 4 }}>
+            <span>覆盖镜像 (image)</span>
+            <input
+              className="zf-input"
+              placeholder="留空继承工作流"
+              value={nodeSbx.image ?? ""}
+              onChange={(e) => patchSbx({ image: e.target.value || null })}
+            />
+          </label>
+          <label style={{ display: "grid", gap: 4 }}>
+            <span>网络模式 (network_mode)</span>
+            <select
+              className="zf-select"
+              value={nodeSbx.network_mode ?? ""}
+              onChange={(e) => patchSbx({ network_mode: (e.target.value || null) as NonNullable<NodeSpec["sandbox"]>["network_mode"] })}
+            >
+              <option value="">继承工作流</option>
+              <option value="none">none</option>
+              <option value="allowlist">allowlist</option>
+              <option value="bridge">bridge</option>
+              <option value="host">host</option>
+            </select>
+          </label>
+          <label style={{ display: "grid", gap: 4 }}>
+            <span>工作目录 (working_dir)</span>
+            <input
+              className="zf-input"
+              placeholder="/workspace"
+              value={nodeSbx.working_dir ?? ""}
+              onChange={(e) => patchSbx({ working_dir: e.target.value || null })}
+            />
+          </label>
+          <label style={{ display: "grid", gap: 4 }}>
+            <span>CPU 配额</span>
+            <input
+              className="zf-input"
+              placeholder="e.g. 2.0"
+              value={nodeSbx.cpu_limit ?? ""}
+              onChange={(e) => patchSbx({ cpu_limit: e.target.value || null })}
+            />
+          </label>
+          <label style={{ display: "grid", gap: 4 }}>
+            <span>内存 MB</span>
+            <input
+              className="zf-input"
+              type="number"
+              placeholder="1024"
+              value={nodeSbx.memory_mb ?? ""}
+              onChange={(e) => patchSbx({ memory_mb: e.target.value ? Number.parseInt(e.target.value, 10) : null })}
+            />
+          </label>
+          <label style={{ display: "grid", gap: 4, gridColumn: "1 / -1" }}>
+            <span>允许域名覆盖（逗号分隔，留空继承）</span>
+            <input
+              className="zf-input"
+              value={(nodeSbx.allowed_domains ?? []).join(", ")}
+              onChange={(e) => {
+                const list = e.target.value.split(",").map((s) => s.trim()).filter(Boolean);
+                patchSbx({ allowed_domains: list.length ? list : null });
+              }}
+            />
+          </label>
+        </div>
+      )}
 
       {subTab === "basic" && (
         <div style={{ display: "grid", gap: "0.65rem" }}>

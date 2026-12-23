@@ -103,6 +103,9 @@ fn apply_single_override(node: &mut NodeSpec, patch: &NodeOverridePatch) {
     if let Some(inter) = &patch.interaction {
         node.interaction = inter.clone();
     }
+    if let Some(sbx_patch) = &patch.sandbox {
+        node.sandbox = Some(sbx_patch.clone());
+    }
     deep_merge_json_map(&mut node.config, &patch.config);
     deep_merge_json_map(&mut node.inject_variables, &patch.inject_variables);
     apply_policy_patch(&mut node.policy, &patch.policy);
@@ -236,6 +239,9 @@ pub fn merge_workflow_inheritance(parent: &WorkflowIr, delta: &WorkflowDeltaSpec
     if let Some(sandbox) = &delta.sandbox {
         out.sandbox = sandbox.clone();
     }
+    if let Some(patch) = &delta.sandbox_patch {
+        out.sandbox = crate::sandbox_policy::apply_sandbox_patch(&out.sandbox, patch);
+    }
 
     out.nodes = apply_node_list_delta(
         &parent.nodes,
@@ -340,6 +346,7 @@ mod tests {
             policy: NodeExecutionPolicy::default(),
             ui: None,
             interaction: Default::default(),
+            sandbox: None,
         }
     }
 

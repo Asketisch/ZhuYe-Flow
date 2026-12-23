@@ -8,6 +8,7 @@ pub mod external;
 pub mod mcp_bridge;
 pub mod mock;
 pub mod native_endpoints;
+pub mod sandbox_agent_exec;
 pub mod zhuye_native;
 pub mod zhuye_tools;
 
@@ -141,12 +142,30 @@ pub struct HarnessInvocation {
 }
 
 /// `AgentHarness` 单次执行的标准化返回。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HarnessOutcome {
     /// 经过密钥脱敏处理的最终文本输出。
     pub final_output: String,
     /// Token 与成本累计统计。
     pub usage: TokenUsage,
+    /// 可选：标准错误摘要（即使退出码为 0 也保留脱敏片段）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr_excerpt: Option<String>,
+    /// 工具调用计数。
+    #[serde(default)]
+    pub tool_call_count: u64,
+    /// 对话回合计数。
+    #[serde(default)]
+    pub turn_count: u64,
+    /// 实际执行耗时（毫秒）。
+    #[serde(default)]
+    pub duration_ms: u64,
+    /// 可选会话标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// 可选归档的 Rollout/Trace URI。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollout_uri: Option<String>,
 }
 
 /// Agent 执行适配器抽象接口。

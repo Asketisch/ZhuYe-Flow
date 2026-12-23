@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use chrono::Utc;
 use flow_protocol::{
     FlowEvent, FlowEventCategory, McpServerSpec, McpTransport, RuleSpec, SkillSpec, TokenUsage,
 };
@@ -398,58 +397,90 @@ pub fn normalize_external_line(
             .get("type")
             .and_then(|v| v.as_str())
             .unwrap_or("message");
-        let category = match typ {
-            "tool_use" | "tool_call" | "tool_result" => FlowEventCategory::Tool,
-            "usage" => FlowEventCategory::Usage,
-            "assistant" | "text" | "result" | "message" => FlowEventCategory::Model,
-            _ => FlowEventCategory::Log,
+        let (category, stream) = match typ {
+            "tool_use" | "tool_call" | "tool_result" | "item.started" | "item.completed" => {
+                (FlowEventCategory::Tool, None)
+            }
+            "usage" => (FlowEventCategory::Usage, None),
+            "thinking" | "reasoning" => (FlowEventCategory::Model, Some("thinking".to_string())),
+            "assistant" | "text" | "result" | "message" | "content_block_delta" => {
+                (FlowEventCategory::Model, Some("assistant".to_string()))
+            }
+            "error" => (FlowEventCategory::Log, Some("stderr".to_string())),
+            _ => (FlowEventCategory::Log, Some("stdout".to_string())),
         };
         let text = val
             .get("result")
             .or_else(|| val.get("text"))
             .or_else(|| val.get("message"))
             .and_then(|v| v.as_str())
-            .map(ToString::to_string);
+            .map(ToString::to_string)
+            .or_else(|| {
+                val.pointer("/delta/text")
+                    .or_else(|| val.pointer("/item/text"))
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+            })
+            .or_else(|| {
+                val.pointer("/message/content")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .filter(|s| !s.is_empty())
+            });
         let usage = val.get("usage").map(|u| TokenUsage {
             input_tokens: u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
             output_tokens: u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
             cache_read_tokens: u
                 .get("cache_read_input_tokens")
+                .or_else(|| u.get("cached_tokens"))
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0),
-            cache_write_tokens: 0,
-            reasoning_tokens: 0,
+            cache_write_tokens: u
+                .get("cache_creation_input_tokens")
+                .or_else(|| u.get("cache_write_tokens"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+            reasoning_tokens: u
+                .get("reasoning_tokens")
+                .or_else(|| u.pointer("/output_tokens_details/reasoning_tokens"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
             cost_usd: val
                 .get("total_cost_usd")
+                .or_else(|| u.get("cost_usd"))
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.0),
-            // 外部 CLI 上报的用量归属在其事件流中不可得，由 Agent 节点统一标注。
             provider: String::new(),
             model: String::new(),
         });
-        let ev = FlowEvent {
-            seq: 0,
+        let mut ev = FlowEvent::new(
             run_id,
-            node_id: Some(node_id.to_string()),
+            Some(node_id.to_string()),
             category,
-            event_type: format!("external.{}.{typ}", provider.id()),
-            payload: val,
-            timestamp: Utc::now(),
-        };
+            format!("external.{}.{typ}", provider.id()),
+            val.clone(),
+        );
+        ev.stream = stream;
+        ev.span_id = val
+            .get("call_id")
+            .or_else(|| val.get("id"))
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string);
         return (ev, text, usage);
     }
 
-    (
-        FlowEvent {
-            seq: 0,
-            run_id,
-            node_id: Some(node_id.to_string()),
-            category: FlowEventCategory::Log,
-            event_type: format!("external.{}.stdout", provider.id()),
-            payload: json!({ "line": line }),
-            timestamp: Utc::now(),
-        },
-        Some(line.to_string()),
-        None,
-    )
+    let mut ev = FlowEvent::new(
+        run_id,
+        Some(node_id.to_string()),
+        FlowEventCategory::Log,
+        format!("external.{}.stdout", provider.id()),
+        json!({ "line": line }),
+    );
+    ev.stream = Some("stdout".to_string());
+    (ev, Some(line.to_string()), None)
 }

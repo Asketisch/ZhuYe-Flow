@@ -175,6 +175,7 @@ mod tests {
             policy: NodeExecutionPolicy::default(),
             ui: None,
             interaction: Default::default(),
+            sandbox: None,
         }
     }
 

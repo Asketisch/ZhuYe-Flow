@@ -30,13 +30,54 @@ pub fn run_preflight_with_sandboxes(
 ) -> PreflightReport {
     let mut issues = Vec::new();
 
-    if ir.sandbox.resolved_driver().is_none() {
+    if let Err(err) = crate::sandbox_policy::validate_sandbox_spec(&ir.sandbox, false) {
         issues.push(PreflightIssue {
             severity: "error".to_string(),
-            key: ir.sandbox.driver.clone(),
+            key: if ir.sandbox.driver.is_empty() {
+                "sandbox".to_string()
+            } else {
+                ir.sandbox.driver.clone()
+            },
             node_id: None,
-            message: format!("不支持的沙箱驱动 '{}'", ir.sandbox.driver),
+            message: err,
         });
+    }
+    for cred_name in ir.sandbox.env.secret_refs.values() {
+        if !available_credentials.contains(cred_name) {
+            issues.push(PreflightIssue {
+                severity: "warning".to_string(),
+                key: cred_name.clone(),
+                node_id: None,
+                message: format!("沙箱环境变量引用的凭据 '{cred_name}' 未在当前可用凭据中命中"),
+            });
+        }
+    }
+    for node in ir.nodes.iter().filter(|n| n.enabled) {
+        if let Some(patch) = &node.sandbox {
+            if let Err(err) =
+                crate::sandbox_policy::validate_sandbox_override(&ir.sandbox, patch, false)
+            {
+                issues.push(PreflightIssue {
+                    severity: "error".to_string(),
+                    key: "node.sandbox".to_string(),
+                    node_id: Some(node.id.clone()),
+                    message: err,
+                });
+            }
+            for cred_name in patch.env.secret_refs.values() {
+                if !available_credentials.contains(cred_name) {
+                    issues.push(PreflightIssue {
+                        severity: "warning".to_string(),
+                        key: cred_name.clone(),
+                        node_id: Some(node.id.clone()),
+                        message: format!(
+                            "节点 '{}' 沙箱覆写引用的凭据 '{cred_name}' 未在可用凭据中命中",
+                            node.id
+                        ),
+                    });
+                }
+            }
+        }
     }
 
     if let Some(sbx_ref) = ir
@@ -379,6 +420,7 @@ mod tests {
             policy: Default::default(),
             ui: None,
             interaction: Default::default(),
+            sandbox: None,
         });
 
         let roles = BTreeSet::from(["coder".to_string()]);

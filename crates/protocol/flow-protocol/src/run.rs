@@ -238,6 +238,24 @@ pub struct NodeRunRecord {
     pub started_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_activity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub phase_timings: Vec<crate::observability::NodePhaseTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_receipt: Option<crate::observability::NodeContextReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollout_uri: Option<String>,
 }
 
 /// 启动前预检问题项。

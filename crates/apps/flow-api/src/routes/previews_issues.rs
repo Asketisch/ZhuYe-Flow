@@ -54,9 +54,10 @@ pub struct MrsQuery {
 
 pub async fn get_run_preview(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(run_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    crate::routes::runs::load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject).await?;
     let prev = state
         .storage
         .previews_mrs()
@@ -82,9 +83,10 @@ pub async fn get_run_preview(
 
 pub async fn stop_run_preview(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(run_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    crate::routes::runs::load_authorized_run(&state, &auth, run_id, RbacAction::TriggerAndOperateRun).await?;
     let ok = state
         .storage
         .previews_mrs()
@@ -98,15 +100,19 @@ pub async fn stop_run_preview(
 
 pub async fn serve_preview_index(
     state: State<AppState>,
+    auth: AuthUser,
     Path(run_id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
+    crate::routes::runs::load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject).await?;
     serve_preview_file_inner(&state, run_id, "").await
 }
 
 pub async fn serve_preview_path(
     state: State<AppState>,
+    auth: AuthUser,
     Path((run_id, rel_path)): Path<(Uuid, String)>,
 ) -> Result<Response, ApiError> {
+    crate::routes::runs::load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject).await?;
     serve_preview_file_inner(&state, run_id, &rel_path).await
 }
 

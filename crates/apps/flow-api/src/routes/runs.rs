@@ -11,7 +11,6 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use chrono::Utc;
 use flow_domain::{PlatformRole, RbacAction};
 use flow_protocol::{FlowEvent, FlowEventCategory, PauseMode, SandboxStatus};
 use serde::Deserialize;
@@ -31,6 +30,8 @@ pub struct TriggerRunReq {
     pub base_branch: Option<String>,
     pub work_branch: Option<String>,
     pub issue_id: Option<Uuid>,
+    #[serde(default)]
+    pub sandbox_overrides: Option<flow_protocol::SandboxOverridePatch>,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +65,17 @@ pub(crate) async fn start_workflow_run_internal(
     if let Some(pid) = wf.project_id {
         require_project_permission(state, auth, pid, RbacAction::TriggerAndOperateRun).await?;
     }
+    if let Some(ref patch) = req.sandbox_overrides {
+        let base_spec: flow_protocol::SandboxSpec = serde_json::from_value(
+            wf.resolved_ir
+                .get("sandbox")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({})),
+        )
+        .unwrap_or_default();
+        flow_domain::validate_sandbox_override(&base_spec, patch, false)
+            .map_err(ApiError::BadRequest)?;
+    }
 
     // 冻结/预检/分支校验/落库/广播/审计的唯一实现在 flow_storage::run_launch。
     let run = flow_storage::run_launch::launch_run(
@@ -84,6 +96,9 @@ pub(crate) async fn start_workflow_run_internal(
             base_branch: req.base_branch,
             work_branch: req.work_branch,
             issue_id: req.issue_id,
+            sandbox_overrides: req
+                .sandbox_overrides
+                .and_then(|p| serde_json::to_value(p).ok()),
         },
     )
     .await?;
@@ -276,15 +291,13 @@ pub async fn cancel_run(
         let _ = state
             .storage
             .event_bus()
-            .publish(&FlowEvent {
-                seq: 0,
+            .publish(&FlowEvent::new(
                 run_id,
-                node_id: None,
-                category: FlowEventCategory::Lifecycle,
-                event_type: "run.cancelled".to_string(),
-                payload: serde_json::json!({ "by": auth.user_id }),
-                timestamp: Utc::now(),
-            })
+                None,
+                FlowEventCategory::Lifecycle,
+                "run.cancelled",
+                serde_json::json!({ "by": auth.user_id }),
+            ))
             .await;
     }
     Ok(Json(serde_json::json!({ "ok": true, "action": "cancel" })))
@@ -310,8 +323,32 @@ pub async fn rerun_run(
             serde_json::json!({}),
         )
         .await?;
+    if prev.repository_id.is_some() || prev.base_branch.is_some() || prev.work_branch.is_some() {
+        let _ = state
+            .storage
+            .runs()
+            .set_git_context(
+                next.id,
+                prev.repository_id,
+                prev.base_branch.as_deref(),
+                prev.work_branch.as_deref(),
+                None,
+            )
+            .await;
+    }
+    if let Some(iid) = prev.issue_id {
+        let _ = state.storage.runs().set_issue_id(next.id, iid).await;
+    }
+    if let Some(sid) = prev.sandbox_id
+        && let Ok(Some(sbx)) = state.storage.sandboxes().get_by_id(sid).await
+        && sbx.mode == "persistent"
+        && sbx.status != "destroyed"
+    {
+        let _ = state.storage.runs().set_sandbox_id(next.id, sid).await;
+    }
+    let final_next = state.storage.runs().get_by_id(next.id).await?.unwrap_or(next);
     let _ = state.storage.event_bus().notify_run_queued().await;
-    Ok(Json(serde_json::json!(next)))
+    Ok(Json(serde_json::json!(final_next)))
 }
 
 pub async fn stream_or_list_run_events(

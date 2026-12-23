@@ -395,14 +395,12 @@ pub async fn emit_flow_event(
 ) {
     let _ = storage
         .event_bus()
-        .publish(&FlowEvent {
-            seq: 0,
+        .publish(&FlowEvent::new(
             run_id,
-            node_id: node_id.map(ToString::to_string),
+            node_id.map(ToString::to_string),
             category,
-            event_type: event_type.to_string(),
+            event_type,
             payload,
-            timestamp: Utc::now(),
-        })
+        ))
         .await;
 }

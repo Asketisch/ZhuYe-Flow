@@ -14,7 +14,6 @@ use std::path::Component;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use flow_protocol::{
     FlowEvent, FlowEventCategory, GateDecision, GateFinding, GateResult, InputFieldSpec,
     InputFieldType, TokenUsage,
@@ -155,19 +154,18 @@ impl AgentHarness for MockHarness {
             };
             let _ = inv
                 .event_tx
-                .send(FlowEvent {
-                    seq: 0,
-                    run_id: inv.run_id,
-                    node_id: Some(inv.node_id.clone()),
-                    category: FlowEventCategory::Model,
-                    event_type: "mock.manager_decided".to_string(),
-                    payload: serde_json::json!({ "decision_json": mgr_json }),
-                    timestamp: Utc::now(),
-                })
+                .send(FlowEvent::new(
+                    inv.run_id,
+                    Some(inv.node_id.clone()),
+                    FlowEventCategory::Model,
+                    "mock.manager_decided",
+                    serde_json::json!({ "decision_json": mgr_json }),
+                ))
                 .await;
             return Ok(HarnessOutcome {
                 final_output: mgr_json,
                 usage,
+                ..Default::default()
             });
         }
 
@@ -289,31 +287,27 @@ impl AgentHarness for MockHarness {
 
         let _ = inv
             .event_tx
-            .send(FlowEvent {
-                seq: 0,
-                run_id: inv.run_id,
-                node_id: Some(inv.node_id.clone()),
-                category: FlowEventCategory::Model,
-                event_type: "mock.completed".to_string(),
-                payload: serde_json::json!({
+            .send(FlowEvent::new(
+                inv.run_id,
+                Some(inv.node_id.clone()),
+                FlowEventCategory::Model,
+                "mock.completed",
+                serde_json::json!({
                     "prompt_len": inv.prompt.len(),
                     "decision": decision,
                 }),
-                timestamp: Utc::now(),
-            })
+            ))
             .await;
 
         let _ = inv
             .event_tx
-            .send(FlowEvent {
-                seq: 0,
-                run_id: inv.run_id,
-                node_id: Some(inv.node_id),
-                category: FlowEventCategory::Usage,
-                event_type: "mock.usage".to_string(),
-                payload: serde_json::to_value(&usage).unwrap_or(serde_json::Value::Null),
-                timestamp: Utc::now(),
-            })
+            .send(FlowEvent::new(
+                inv.run_id,
+                Some(inv.node_id),
+                FlowEventCategory::Usage,
+                "mock.usage",
+                serde_json::to_value(&usage).unwrap_or(serde_json::Value::Null),
+            ))
             .await;
 
         inv.gate_sink
@@ -332,6 +326,7 @@ impl AgentHarness for MockHarness {
         Ok(HarnessOutcome {
             final_output,
             usage,
+            ..Default::default()
         })
     }
 }

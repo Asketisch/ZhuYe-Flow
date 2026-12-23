@@ -112,13 +112,22 @@ pub async fn finalize_run_sandbox(
 
 /// 由 Worker 后台调度的沙盒运维与孤儿清理循环（建置/启停/重置/销毁常驻沙盒 + 回收终态遗留即用沙盒）。
 pub async fn reconcile_pending_sandboxes(engine: &WorkflowEngine) -> Result<(), EngineError> {
-    let tasks = engine
+    let mut tasks = engine
         .storage()
         .sandboxes()
         .list_pending_worker_tasks()
         .await?;
+    let ext_tasks = engine
+        .storage()
+        .sandboxes()
+        .list_pending_extended_tasks()
+        .await?;
+    for row in ext_tasks {
+        if !tasks.iter().any(|t| t.id == row.id) {
+            tasks.push(row);
+        }
+    }
     let cancel = CancellationToken::new();
-    let empty_env = BTreeMap::new();
 
     for row in tasks {
         if row.mode == "ephemeral" || row.status == "destroy_requested" {
@@ -129,6 +138,11 @@ pub async fn reconcile_pending_sandboxes(engine: &WorkflowEngine) -> Result<(), 
                 remove_workspace_dir(PathBuf::from(ws).as_path()).await;
             }
             engine.storage().sandboxes().mark_destroyed(row.id).await?;
+            let _ = engine
+                .storage()
+                .sandbox_events()
+                .append(row.id, row.bound_run_id, "sandbox.destroyed", "info", "沙箱已销毁", json!({}))
+                .await;
             continue;
         }
 
@@ -145,6 +159,8 @@ pub async fn reconcile_pending_sandboxes(engine: &WorkflowEngine) -> Result<(), 
         let ws = persistent_workspace_path(engine, &claimed);
         let spec: SandboxSpec =
             serde_json::from_value(claimed.spec_json.clone()).unwrap_or_default();
+        let init_env: BTreeMap<String, String> = spec.env.plain.clone();
+        let wid = engine.config().worker_id.clone();
 
         match prev_status.as_str() {
             "stop_requested" => {
@@ -157,30 +173,72 @@ pub async fn reconcile_pending_sandboxes(engine: &WorkflowEngine) -> Result<(), 
                     .update_runtime_state(
                         claimed.id,
                         SandboxStatus::Stopped,
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        Some(&engine.config().worker_id),
-                        None,
+                        None, None, None, None, None,
+                        Some(&wid), None,
                     )
                     .await?;
+                let _ = engine
+                    .storage()
+                    .sandbox_events()
+                    .append(claimed.id, None, "sandbox.stopped", "info", "容器已停止", json!({}))
+                    .await;
             }
-            "provisioning" | "reset_requested" => {
-                if prev_status == "reset_requested" {
+            "pause_requested" | "unpause_requested" | "restart_requested" => {
+                let (op, target_status) = match prev_status.as_str() {
+                    "pause_requested" => ("pause", SandboxStatus::Paused),
+                    "unpause_requested" => ("unpause", SandboxStatus::Ready),
+                    _ => ("restart", SandboxStatus::Ready),
+                };
+                let cname = claimed.container_name.as_deref().unwrap_or_default();
+                match crate::sandbox_docker_spec::docker_lifecycle_op(cname, op).await {
+                    Ok(()) => {
+                        engine
+                            .storage()
+                            .sandboxes()
+                            .update_runtime_state(
+                                claimed.id, target_status,
+                                None, None, None, None, None, Some(&wid), None,
+                            )
+                            .await?;
+                        let _ = engine
+                            .storage()
+                            .sandbox_events()
+                            .append(claimed.id, None, &format!("sandbox.{op}"), "info", &format!("容器执行 {op} 成功"), json!({}))
+                            .await;
+                    }
+                    Err(err) => {
+                        engine
+                            .storage()
+                            .sandboxes()
+                            .update_runtime_state(
+                                claimed.id, SandboxStatus::Error,
+                                None, None, None, None, None, Some(&wid), Some(&err.to_string()),
+                            )
+                            .await?;
+                        let _ = engine
+                            .storage()
+                            .sandbox_events()
+                            .append(claimed.id, None, &format!("sandbox.{op}_failed"), "error", &err.to_string(), json!({}))
+                            .await;
+                    }
+                }
+            }
+            "provisioning" | "reset_requested" | "recreate_requested" => {
+                if prev_status == "reset_requested" || prev_status == "recreate_requested" {
                     if let Some(cname) = claimed.container_name.as_deref() {
                         remove_docker_container(cname).await;
                     }
-                    remove_workspace_dir(&ws).await;
+                    if prev_status == "reset_requested" {
+                        remove_workspace_dir(&ws).await;
+                    }
                 }
                 match setup_physical_sandbox(
                     engine,
                     &claimed,
                     &spec,
                     ws.clone(),
-                    true,
-                    &empty_env,
+                    prev_status != "recreate_requested",
+                    &init_env,
                     &cancel,
                 )
                 .await
@@ -198,10 +256,31 @@ pub async fn reconcile_pending_sandboxes(engine: &WorkflowEngine) -> Result<(), 
                                 active.container_name.as_deref(),
                                 cid.as_deref(),
                                 None,
-                                Some(&engine.config().worker_id),
+                                Some(&wid),
                                 None,
                             )
                             .await?;
+                        if let Some(cname) = active.container_name.as_deref() {
+                            let hash = flow_domain::compute_sandbox_spec_hash(&spec);
+                            if let Ok(snap) =
+                                crate::sandbox_console::fetch_docker_inspect(cname, Some(&hash)).await
+                            {
+                                let _ = engine
+                                    .storage()
+                                    .sandboxes()
+                                    .update_runtime_snapshot(claimed.id, &snap, Some(&hash))
+                                    .await;
+                            }
+                        }
+                        let _ = engine
+                            .storage()
+                            .sandbox_events()
+                            .append(
+                                claimed.id, None, "sandbox.ready", "info",
+                                &format!("沙箱就绪（触发动作: {prev_status}）"),
+                                json!({ "driver": active.driver.as_str(), "image": active.image }),
+                            )
+                            .await;
                     }
                     Err(err) => {
                         engine
@@ -212,13 +291,20 @@ pub async fn reconcile_pending_sandboxes(engine: &WorkflowEngine) -> Result<(), 
                                 SandboxStatus::Error,
                                 None,
                                 Some(&ws.to_string_lossy()),
-                                None,
-                                None,
-                                None,
-                                Some(&engine.config().worker_id),
+                                None, None, None,
+                                Some(&wid),
                                 Some(&err.to_string()),
                             )
                             .await?;
+                        let _ = engine
+                            .storage()
+                            .sandbox_events()
+                            .append(
+                                claimed.id, None, "sandbox.error", "error",
+                                &err.to_string(),
+                                json!({ "action": prev_status }),
+                            )
+                            .await;
                     }
                 }
             }

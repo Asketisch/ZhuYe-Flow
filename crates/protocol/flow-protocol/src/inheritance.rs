@@ -48,6 +48,9 @@ pub struct NodeOverridePatch {
     /// 覆写节点交互断点与结构化等待输入配置。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interaction: Option<NodeInteractionSpec>,
+    /// 覆写节点级沙箱配置补丁。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<crate::sandbox_ext::SandboxOverridePatch>,
 }
 
 /// 基于锚点的插入/替换节点条目。
@@ -80,6 +83,9 @@ pub struct WorkflowDeltaSpec {
     pub defaults: BTreeMap<String, serde_json::Value>,
     #[serde(default)]
     pub sandbox: Option<SandboxSpec>,
+    /// 字段级沙箱覆写补丁（优先于父配置逐字段合并）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_patch: Option<crate::sandbox_ext::SandboxOverridePatch>,
     /// 按节点标识（或 `id#n`）覆写属性与配置。
     #[serde(default)]
     pub node_overrides: BTreeMap<String, NodeOverridePatch>,

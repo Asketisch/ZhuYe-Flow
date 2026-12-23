@@ -46,6 +46,8 @@ services:
       ZHUYE_FLOW_SANDBOX_IMAGE: ${ZHUYE_FLOW_SANDBOX_IMAGE:-zhuye-flow-sandbox:latest}
       ZHUYE_FLOW_DEFAULT_SANDBOX_DRIVER: ${ZHUYE_FLOW_DEFAULT_SANDBOX_DRIVER:-docker}
       ZHUYE_FLOW_DOCKER_VOLUME: ${ZHUYE_FLOW_DOCKER_VOLUME:-zhuye-flow_worker_workspaces}
+      ZHUYE_FLOW_SANDBOX_EXEC_BIN: ${ZHUYE_FLOW_SANDBOX_EXEC_BIN:-/usr/local/bin/flow-sandbox-exec}
+      ZHUYE_FLOW_EGRESS_PROXY_ENABLED: ${ZHUYE_FLOW_EGRESS_PROXY_ENABLED:-true}
     volumes:
       - artifact_data:/data/artifacts
       - worker_workspaces:/data/workspaces

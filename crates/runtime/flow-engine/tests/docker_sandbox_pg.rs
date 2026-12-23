@@ -38,6 +38,7 @@ fn shell_node(id: &str, command: &str, artifacts: Vec<ArtifactContract>) -> Node
         policy: NodeExecutionPolicy::default(),
         ui: None,
         interaction: Default::default(),
+        sandbox: None,
     }
 }
 
@@ -92,6 +93,11 @@ async fn docker_container_persistent_and_ephemeral_lifecycle() {
         },
     );
 
+    let test_image = match std::env::var("ZHUYE_FLOW_SANDBOX_IMAGE") {
+        Ok(img) if !img.trim().is_empty() => img,
+        _ => flow_engine::sandbox_driver::resolve_docker_image(None).await,
+    };
+
     // 1. Docker 常驻沙盒：容器与工作区文件跨 Run 保留
     let pkey = format!("dk-persist-{suffix}");
     let persist_ir = WorkflowIr {
@@ -107,7 +113,7 @@ async fn docker_container_persistent_and_ephemeral_lifecycle() {
             mode: SandboxMode::Persistent,
             driver: "docker".to_string(),
             sandbox_ref: Some(pkey.clone()),
-            image: Some("zhuye-flow-sandbox:latest".to_string()),
+            image: Some(test_image.clone()),
             ..Default::default()
         },
         nodes: vec![shell_node(
@@ -198,7 +204,7 @@ async fn docker_container_persistent_and_ephemeral_lifecycle() {
         sandbox: SandboxSpec {
             mode: SandboxMode::Ephemeral,
             driver: "docker".to_string(),
-            image: Some("zhuye-flow-sandbox:latest".to_string()),
+            image: Some(test_image),
             ..Default::default()
         },
         nodes: vec![shell_node(

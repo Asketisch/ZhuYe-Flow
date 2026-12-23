@@ -592,4 +592,113 @@ export const flowExtApi = {
     const token = getStoredToken();
     return `/api/v1/runs/${runId}/manager/report-cache${token ? `?token=${encodeURIComponent(token)}` : ""}`;
   },
+
+  // 大节点进度总览、单节点多轮下钻与运行中引导
+  getRunProgress: (runId: string) =>
+    apiFetch<import("../types/flowExt").RunProgressOverview>(`/runs/${runId}/progress`),
+  getNodeDetail: (runId: string, nodeId: string, attempt?: number, limit = 400) => {
+    const qs = new URLSearchParams();
+    if (attempt !== undefined) qs.set("attempt", String(attempt));
+    if (limit) qs.set("limit", String(limit));
+    return apiFetch<import("../types/flowExt").NodeDetailResponse>(
+      `/runs/${runId}/nodes/${encodeURIComponent(nodeId)}/detail?${qs.toString()}`,
+    );
+  },
+  steerRunNode: (runId: string, nodeId: string, content: string, node_attempt?: number) =>
+    apiFetch<import("../types/flowExt").NodeSteerRecord>(
+      `/runs/${runId}/nodes/${encodeURIComponent(nodeId)}/steer`,
+      {
+        method: "POST",
+        body: JSON.stringify({ content, node_attempt }),
+      },
+    ),
+
+  // Docker 沙箱模板、运行时探针、配置更新、扩展生命周期、控制台与 GC
+  listSandboxProfiles: (projectId?: string) =>
+    apiFetch<{ items: import("../types/flowExt").SandboxProfileItem[] }>(
+      `/sandbox-profiles${projectId ? `?project_id=${projectId}` : ""}`,
+    ),
+  createSandboxProfile: (payload: {
+    project_id?: string | null;
+    key: string;
+    name: string;
+    description?: string;
+    spec: import("../types/flow").SandboxSpec;
+    is_default?: boolean;
+  }) =>
+    apiFetch<import("../types/flowExt").SandboxProfileItem>("/sandbox-profiles", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateSandboxProfile: (
+    id: string,
+    payload: {
+      project_id?: string | null;
+      key: string;
+      name: string;
+      description?: string;
+      spec: import("../types/flow").SandboxSpec;
+      is_default?: boolean;
+    },
+  ) =>
+    apiFetch<import("../types/flowExt").SandboxProfileItem>(`/sandbox-profiles/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteSandboxProfile: (id: string) =>
+    apiFetch<{ deleted: boolean }>(`/sandbox-profiles/${id}`, { method: "DELETE" }),
+  getSandboxRuntimeInfo: () =>
+    apiFetch<import("../types/flowExt").DockerRuntimeInfo>("/sandboxes/runtime-info"),
+  gcSandboxes: (dry_run = true, failed_ttl_hours = 24) =>
+    apiFetch<import("../types/flowExt").SandboxGcReport>("/sandboxes/gc", {
+      method: "POST",
+      body: JSON.stringify({ dry_run, failed_ttl_hours }),
+    }),
+  patchSandboxConfig: (
+    id: string,
+    payload: { name?: string; spec: import("../types/flow").SandboxSpec; profile_id?: string | null },
+  ) =>
+    apiFetch<{
+      sandbox: import("../types/flow").SandboxRecord;
+      spec_hash: string;
+      drifted: boolean;
+      meta?: import("../types/flowExt").SandboxRuntimeMeta | null;
+    }>(`/sandboxes/${id}/config`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  pauseSandbox: (id: string) =>
+    apiFetch<import("../types/flow").SandboxRecord>(`/sandboxes/${id}/pause`, { method: "POST" }),
+  unpauseSandbox: (id: string) =>
+    apiFetch<import("../types/flow").SandboxRecord>(`/sandboxes/${id}/unpause`, { method: "POST" }),
+  restartSandbox: (id: string) =>
+    apiFetch<import("../types/flow").SandboxRecord>(`/sandboxes/${id}/restart`, { method: "POST" }),
+  recreateSandbox: (id: string) =>
+    apiFetch<import("../types/flow").SandboxRecord>(`/sandboxes/${id}/recreate`, { method: "POST" }),
+  cloneSandbox: (id: string) =>
+    apiFetch<import("../types/flow").SandboxRecord>(`/sandboxes/${id}/clone`, { method: "POST" }),
+  getSandboxInspect: (id: string) =>
+    apiFetch<{
+      sandbox: import("../types/flow").SandboxRecord;
+      meta?: import("../types/flowExt").SandboxRuntimeMeta | null;
+      expected_spec_hash: string;
+    }>(`/sandboxes/${id}/inspect`),
+  getSandboxTop: (id: string) =>
+    apiFetch<{ items: import("../types/flowExt").SandboxProcessEntry[] }>(`/sandboxes/${id}/top`),
+  getSandboxLogs: (id: string, tail = 200, timestamps = true) =>
+    apiFetch<{ items: import("../types/flowExt").SandboxLogChunk[] }>(
+      `/sandboxes/${id}/logs?tail=${tail}&timestamps=${timestamps}`,
+    ),
+  listSandboxEvents: (id: string, limit = 100) =>
+    apiFetch<{ items: import("../types/flowExt").SandboxEventItem[] }>(
+      `/sandboxes/${id}/events?limit=${limit}`,
+    ),
+  sandboxConsoleSsePath: (id: string, kind: "logs" | "stats") => `/sandboxes/${id}/console/${kind}`,
+  sandboxTerminalWsUrl: (id: string, shell = "/bin/sh", cols = 120, rows = 32) => {
+    const token = getStoredToken();
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const qs = new URLSearchParams({ shell, cols: String(cols), rows: String(rows) });
+    if (token) qs.set("token", token);
+    return `${proto}//${window.location.host}/api/v1/sandboxes/${id}/terminal/ws?${qs.toString()}`;
+  },
 };

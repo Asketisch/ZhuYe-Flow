@@ -242,6 +242,7 @@ async fn failure_triggers_manager_retry_with_guidance_and_completes_pg() {
         policy: NodeExecutionPolicy::default(),
         ui: None,
         interaction: Default::default(),
+        sandbox: None,
     };
 
     let ir = WorkflowIr {

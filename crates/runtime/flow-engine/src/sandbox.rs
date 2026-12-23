@@ -120,13 +120,18 @@ pub async fn prepare_run_sandbox(
     decrypted_env: &BTreeMap<String, String>,
     cancel: &CancellationToken,
 ) -> Result<PreparedRunSandbox, EngineError> {
-    let spec = &snapshot.workflow.sandbox;
+    let mut spec = snapshot.workflow.sandbox.clone();
+    if let Some(ref ov_val) = run.sandbox_overrides
+        && let Ok(patch) = serde_json::from_value::<flow_protocol::SandboxOverridePatch>(ov_val.clone())
+    {
+        spec = flow_domain::apply_sandbox_patch(&spec, &patch);
+    }
     match spec.mode {
         SandboxMode::Persistent => {
-            prepare_persistent_sandbox(engine, run, spec, decrypted_env, cancel).await
+            prepare_persistent_sandbox(engine, run, &spec, decrypted_env, cancel).await
         }
         SandboxMode::Ephemeral => {
-            prepare_ephemeral_sandbox(engine, run, spec, decrypted_env, cancel).await
+            prepare_ephemeral_sandbox(engine, run, &spec, decrypted_env, cancel).await
         }
     }
 }

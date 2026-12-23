@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, HashMap};
 
 use axum::Json;
 use axum::extract::{Path, State};
-use chrono::Utc;
 use flow_domain::{
     RbacAction, compute_jump_impact, compute_predecessors, validate_and_normalize_inputs,
     validate_jump_target,
@@ -228,20 +227,18 @@ pub async fn submit_node_input(
     let _ = state
         .storage
         .event_bus()
-        .publish(&FlowEvent {
-            seq: 0,
+        .publish(&FlowEvent::new(
             run_id,
-            node_id: Some(node_id.clone()),
-            category: FlowEventCategory::Control,
-            event_type: "node.input_submitted".to_string(),
-            payload: json!({
+            Some(node_id.clone()),
+            FlowEventCategory::Control,
+            "node.input_submitted",
+            json!({
                 "interaction_id": updated.id,
                 "action": decision,
                 "jump_to": updated.reject_to,
                 "by": auth.user_id,
             }),
-            timestamp: Utc::now(),
-        })
+        ))
         .await;
     let _ = state.storage.event_bus().notify_run_queued().await;
 
@@ -343,21 +340,19 @@ pub async fn jump_to_node(
     let _ = state
         .storage
         .event_bus()
-        .publish(&FlowEvent {
-            seq: 0,
+        .publish(&FlowEvent::new(
             run_id,
-            node_id: req.from_node_id.clone(),
-            category: FlowEventCategory::Control,
-            event_type: "node.jumped_back".to_string(),
-            payload: json!({
+            req.from_node_id.clone(),
+            FlowEventCategory::Control,
+            "node.jumped_back",
+            json!({
                 "source_node": req.from_node_id,
                 "target_node": req.target_node_id,
                 "reset_nodes": reset_ids,
                 "reason": reason,
                 "trigger": "human",
             }),
-            timestamp: Utc::now(),
-        })
+        ))
         .await;
     let _ = state.storage.event_bus().notify_run_queued().await;
 
@@ -411,15 +406,13 @@ pub async fn set_run_breakpoints(
     let _ = state
         .storage
         .event_bus()
-        .publish(&FlowEvent {
-            seq: 0,
+        .publish(&FlowEvent::new(
             run_id,
-            node_id: None,
-            category: FlowEventCategory::Control,
-            event_type: "run.breakpoints_updated".to_string(),
-            payload: json!(req),
-            timestamp: Utc::now(),
-        })
+            None,
+            FlowEventCategory::Control,
+            "run.breakpoints_updated",
+            json!(req),
+        ))
         .await;
 
     Ok(Json(json!({

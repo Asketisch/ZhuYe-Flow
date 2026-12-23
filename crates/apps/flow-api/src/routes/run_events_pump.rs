@@ -37,14 +37,27 @@ impl<'a> RunEventPump<'a> {
         self.cursor = after_seq;
     }
 
-    /// 回放存量事件（连接建立时调用一次），返回按序事件批次。
+    /// 回放存量事件（连接建立时调用一次），循环排空避免长轨迹截停在单批上限。
     pub async fn replay_initial(&mut self) -> Vec<RunEventRow> {
-        self.take_batch(INITIAL_BATCH).await
+        self.drain(INITIAL_BATCH, 10).await
     }
 
-    /// NOTIFY 唤醒后拉取一轮增量事件。
+    /// NOTIFY 唤醒后循环拉取全部增量事件。
     pub async fn pump_increment(&mut self) -> Vec<RunEventRow> {
-        self.take_batch(NOTIFY_BATCH).await
+        self.drain(NOTIFY_BATCH, 10).await
+    }
+
+    async fn drain(&mut self, batch_size: i64, max_rounds: usize) -> Vec<RunEventRow> {
+        let mut out = Vec::new();
+        for _ in 0..max_rounds {
+            let batch = self.take_batch(batch_size).await;
+            let len = batch.len() as i64;
+            out.extend(batch);
+            if len < batch_size {
+                break;
+            }
+        }
+        out
     }
 
     /// 拉取游标之后的一批事件并推进游标。

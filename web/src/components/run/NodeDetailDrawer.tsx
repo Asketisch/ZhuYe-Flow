@@ -1,0 +1,289 @@
+import { useEffect, useState } from "react";
+import { flowExtApi } from "../../api/clientExt";
+import type { I18nDict } from "../../i18n/translations";
+import type { ArtifactRecord } from "../../types/flow";
+import type { MacroNodeProgress, NodeDetailResponse } from "../../types/flowExt";
+import { useUiFeedback } from "../ui/ToastProvider";
+import { AgentTraceTimeline } from "./AgentTraceTimeline";
+
+interface Props {
+  dict: I18nDict;
+  runId: string;
+  node: MacroNodeProgress;
+  onClose: () => void;
+  onOpenSandbox?: (sandboxId: string) => void;
+  onInspectArtifact?: (artifact: ArtifactRecord) => void;
+}
+
+export function NodeDetailDrawer({
+  dict,
+  runId,
+  node,
+  onClose,
+  onOpenSandbox,
+  onInspectArtifact,
+}: Props) {
+  const ui = useUiFeedback();
+  const [detail, setDetail] = useState<NodeDetailResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [selectedAttempt, setSelectedAttempt] = useState<number | undefined>(undefined);
+  const [subTab, setSubTab] = useState<"trace" | "receipt" | "gate" | "artifacts">("trace");
+  const [steerText, setSteerText] = useState("");
+  const [sendingSteer, setSendingSteer] = useState(false);
+
+  async function load(att?: number) {
+    setLoading(true);
+    try {
+      const res = await flowExtApi.getNodeDetail(runId, node.node_id, att, 400);
+      setDetail(res);
+    } catch (e) {
+      ui.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    setSelectedAttempt(undefined);
+    void load(undefined);
+  }, [runId, node.node_id, node.latest_attempt]);
+
+  const attempts = detail?.attempts ?? [];
+  const activeAttemptRecord =
+    (selectedAttempt !== undefined
+      ? attempts.find((a) => a.attempt === selectedAttempt)
+      : attempts[attempts.length - 1]) ?? null;
+
+  async function sendSteer() {
+    if (!steerText.trim()) return;
+    setSendingSteer(true);
+    try {
+      await flowExtApi.steerRunNode(runId, node.node_id, steerText.trim(), selectedAttempt);
+      setSteerText("");
+      ui.success("已提交运行中引导指令");
+      await load(selectedAttempt);
+    } catch (e) {
+      ui.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSendingSteer(false);
+    }
+  }
+
+  const phases = activeAttemptRecord?.phase_timings ?? node.phase_timings ?? [];
+  const totalPhaseMs = Math.max(1, phases.reduce((acc, p) => acc + Math.max(1, p.phase_elapsed_ms), 0));
+
+  return (
+    <div
+      className="zf-card"
+      style={{
+        display: "grid",
+        gap: "0.75rem",
+        borderColor: "var(--accent-amber)",
+        background: "var(--bg-surface)",
+      }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ display: "grid", gap: 4 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <strong style={{ fontSize: "0.98rem" }}>{node.title}</strong>
+            <span className="zf-badge" style={{ fontFamily: "var(--font-mono)" }}>#{node.node_id}</span>
+            <span className="zf-badge">{node.kind}</span>
+            <span className="zf-badge">{node.status}</span>
+            {node.failure_reason && (
+              <span className="zf-badge" style={{ color: "var(--status-danger)", borderColor: "var(--status-danger)" }}>
+                {node.failure_reason}
+              </span>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: "0.7rem", fontSize: "0.76rem", color: "var(--text-muted)", flexWrap: "wrap" }}>
+            {node.current_activity && <span>当前活动: {node.current_activity}</span>}
+            {node.container_name && (
+              <button
+                className="zf-btn"
+                style={{ padding: "0.08rem 0.4rem", fontSize: "0.72rem" }}
+                onClick={() => node.sandbox_id && onOpenSandbox?.(node.sandbox_id)}
+              >
+                容器: {node.container_name}
+              </button>
+            )}
+          </div>
+        </div>
+        <button className="zf-btn" onClick={onClose}>{dict.close}</button>
+      </div>
+
+      {/* 尝试轮次切换 */}
+      {attempts.length > 0 && (
+        <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", alignItems: "center" }}>
+          <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>轮次:</span>
+          <button
+            className={`zf-btn ${selectedAttempt === undefined ? "zf-btn-primary" : ""}`}
+            style={{ padding: "0.18rem 0.5rem", fontSize: "0.72rem" }}
+            onClick={() => {
+              setSelectedAttempt(undefined);
+              void load(undefined);
+            }}
+          >
+            全部 ({attempts.length})
+          </button>
+          {attempts.map((a) => (
+            <button
+              key={a.id}
+              className={`zf-btn ${selectedAttempt === a.attempt ? "zf-btn-primary" : ""}`}
+              style={{ padding: "0.18rem 0.5rem", fontSize: "0.72rem" }}
+              onClick={() => {
+                setSelectedAttempt(a.attempt);
+                void load(a.attempt);
+              }}
+            >
+              Attempt #{a.attempt} ({a.status})
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* 阶段耗时瀑布条 */}
+      {phases.length > 0 && (
+        <div style={{ display: "grid", gap: 4 }}>
+          <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>阶段耗时瀑布</div>
+          <div style={{ display: "flex", height: 10, borderRadius: 6, overflow: "hidden", background: "var(--bg-canvas)" }}>
+            {phases.map((p, idx) => {
+              const palette = ["#3b82f6", "#d99142", "#46a758", "#a78bfa", "#38bdf8", "#f59e0b"];
+              const pct = Math.max(4, (Math.max(1, p.phase_elapsed_ms) / totalPhaseMs) * 100);
+              return (
+                <div
+                  key={`${p.phase}-${idx}`}
+                  title={`${p.phase}: +${p.phase_elapsed_ms}ms (累计 ${p.total_elapsed_ms}ms)`}
+                  style={{ width: `${pct}%`, background: palette[idx % palette.length] }}
+                />
+              );
+            })}
+          </div>
+          <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap", fontSize: "0.7rem", color: "var(--text-muted)" }}>
+            {phases.map((p, idx) => (
+              <span key={`${p.phase}-l-${idx}`}>
+                <strong>{p.phase}</strong> +{p.phase_elapsed_ms}ms
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 子视图切换 */}
+      <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+        <button className={`zf-btn ${subTab === "trace" ? "zf-btn-primary" : ""}`} onClick={() => setSubTab("trace")}>
+          {dict.nodeTraceTab} ({detail?.trace.length ?? 0})
+        </button>
+        <button className={`zf-btn ${subTab === "gate" ? "zf-btn-primary" : ""}`} onClick={() => setSubTab("gate")}>
+          {dict.nodeGateOutputsTab}
+        </button>
+        <button className={`zf-btn ${subTab === "receipt" ? "zf-btn-primary" : ""}`} onClick={() => setSubTab("receipt")}>
+          {dict.nodeReceiptTab}
+        </button>
+        <button className={`zf-btn ${subTab === "artifacts" ? "zf-btn-primary" : ""}`} onClick={() => setSubTab("artifacts")}>
+          {dict.nodeArtifactsTab} ({detail?.artifacts.length ?? 0})
+        </button>
+      </div>
+
+      {loading && !detail ? (
+        <div style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>{dict.loading}</div>
+      ) : subTab === "trace" ? (
+        <AgentTraceTimeline dict={dict} items={detail?.trace ?? []} />
+      ) : subTab === "gate" ? (
+        <div style={{ display: "grid", gap: "0.65rem" }}>
+          {activeAttemptRecord?.gate_result && (
+            <div style={{ display: "grid", gap: 6 }}>
+              <div style={{ fontWeight: 600, fontSize: "0.82rem" }}>
+                Gate Decision: {activeAttemptRecord.gate_result.decision ?? "-"} — {activeAttemptRecord.gate_result.reason}
+              </div>
+              {Array.isArray(activeAttemptRecord.gate_result.findings) &&
+                activeAttemptRecord.gate_result.findings.length > 0 && (
+                  <div style={{ display: "grid", gap: 4 }}>
+                    {activeAttemptRecord.gate_result.findings.map((f, i) => (
+                      <div key={i} style={{ padding: "0.35rem 0.5rem", borderRadius: 6, background: "rgba(229,72,77,0.1)", color: "var(--status-danger)", fontSize: "0.78rem" }}>
+                        <strong>[{f.severity}:{f.code}]</strong> {f.message}
+                        {f.file ? ` (${f.file}${f.line ? `:${f.line}` : ""})` : ""}
+                      </div>
+                    ))}
+                  </div>
+                )}
+            </div>
+          )}
+          <div>
+            <div style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginBottom: 4 }}>节点 Outputs</div>
+            <pre style={{ margin: 0, fontSize: "0.74rem", fontFamily: "var(--font-mono)", background: "var(--bg-canvas)", padding: "0.55rem", borderRadius: "var(--radius-sm)", overflowX: "auto", maxHeight: 280 }}>
+              {JSON.stringify(activeAttemptRecord?.outputs ?? {}, null, 2)}
+            </pre>
+          </div>
+          {activeAttemptRecord?.error && (
+            <div style={{ fontSize: "0.78rem", color: "var(--status-danger)", background: "rgba(229,72,77,0.08)", padding: "0.45rem 0.6rem", borderRadius: "var(--radius-sm)" }}>
+              {activeAttemptRecord.error}
+            </div>
+          )}
+        </div>
+      ) : subTab === "receipt" ? (
+        detail?.context_receipt ? (
+          <pre style={{ margin: 0, fontSize: "0.74rem", fontFamily: "var(--font-mono)", background: "var(--bg-canvas)", padding: "0.55rem", borderRadius: "var(--radius-sm)", overflowX: "auto", maxHeight: 340 }}>
+            {JSON.stringify(detail.context_receipt, null, 2)}
+          </pre>
+        ) : (
+          <div style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>该节点尚无上下文注入回执记录。</div>
+        )
+      ) : (
+        <div style={{ display: "grid", gap: "0.4rem" }}>
+          {(detail?.artifacts ?? []).length === 0 ? (
+            <div style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>暂无产物。</div>
+          ) : (
+            (detail?.artifacts ?? []).map((a) => (
+              <div
+                key={a.id}
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  padding: "0.45rem 0.6rem",
+                  border: "1px solid var(--border-subtle)",
+                  borderRadius: "var(--radius-sm)",
+                  fontSize: "0.78rem",
+                }}
+              >
+                <div>
+                  <strong>{a.name}</strong> <span style={{ color: "var(--text-muted)" }}>{a.relative_path}</span>{" "}
+                  {a.is_stale && <span className="zf-badge" style={{ color: "var(--status-warning)" }}>{dict.staleArtifact}</span>}
+                </div>
+                <button className="zf-btn" style={{ padding: "0.18rem 0.5rem", fontSize: "0.72rem" }} onClick={() => onInspectArtifact?.(a)}>
+                  预览
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* 运行中补充引导（Steering） */}
+      <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: "0.6rem", display: "grid", gap: "0.4rem" }}>
+        <div style={{ display: "flex", gap: "0.45rem" }}>
+          <input
+            className="zf-input"
+            placeholder={dict.nodeSteerPlaceholder}
+            value={steerText}
+            onChange={(e) => setSteerText(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && void sendSteer()}
+          />
+          <button className="zf-btn zf-btn-primary" disabled={sendingSteer || !steerText.trim()} onClick={() => void sendSteer()}>
+            {dict.nodeSteerSend}
+          </button>
+        </div>
+        {(detail?.steers ?? []).length > 0 && (
+          <div style={{ display: "grid", gap: 3, fontSize: "0.74rem", color: "var(--text-muted)" }}>
+            {(detail?.steers ?? []).map((s) => (
+              <div key={s.id}>
+                <span className="zf-badge" style={{ marginRight: 6 }}>{s.status}</span>
+                {s.content}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

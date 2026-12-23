@@ -465,3 +465,244 @@ export interface RunManagerOverview {
   interventions: ManagerInterventionItem[];
   reports: NodeReportEntryItem[];
 }
+
+// ── Docker 沙箱模板、控制台观测、大节点进度与运行中引导 ──────────────────────
+export interface SandboxProfileItem {
+  id: string;
+  project_id?: string | null;
+  key: string;
+  name: string;
+  description: string;
+  spec_json: import("./flow").SandboxSpec;
+  is_default: boolean;
+  is_builtin: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SandboxRuntimeSnapshot {
+  state?: string;
+  running?: boolean;
+  paused?: boolean;
+  oom_killed?: boolean;
+  exit_code?: number;
+  restart_count?: number;
+  health_status?: string;
+  image?: string;
+  image_id?: string;
+  spec_hash?: string;
+  drifted?: boolean;
+  started_at?: string | null;
+  user?: string | null;
+  network_mode?: string | null;
+  read_only_rootfs?: boolean;
+  mounts?: Array<{ source?: string; target?: string; read_only?: boolean }>;
+  ports?: string[];
+  env_keys?: string[];
+}
+
+export interface SandboxStatsSample {
+  cpu_percent: number;
+  memory_used_bytes: number;
+  memory_limit_bytes: number;
+  net_rx_bytes: number;
+  net_tx_bytes: number;
+  block_read_bytes: number;
+  block_write_bytes: number;
+  pids: number;
+  workspace_disk_bytes: number;
+  sampled_at: string;
+}
+
+export interface SandboxProcessEntry {
+  pid: string;
+  user: string;
+  cpu: string;
+  mem: string;
+  command: string;
+}
+
+export interface SandboxLogChunk {
+  stream: string;
+  line: string;
+  timestamp?: string | null;
+}
+
+export interface SandboxEventItem {
+  id: number;
+  sandbox_id: string;
+  run_id?: string | null;
+  event_type: string;
+  severity: string;
+  message: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface SandboxRuntimeMeta {
+  sandbox_id: string;
+  spec_hash?: string | null;
+  health_status: string;
+  runtime_snapshot?: SandboxRuntimeSnapshot | null;
+  last_stats?: SandboxStatsSample | null;
+  updated_at?: string;
+}
+
+export interface SandboxGcReport {
+  dry_run: boolean;
+  total_items: number;
+  items: Array<{
+    sandbox_id?: string | null;
+    target: string;
+    action: string;
+    status?: string;
+    bound_run_id?: string | null;
+  }>;
+}
+
+export interface DockerRuntimeInfo {
+  available: boolean;
+  version?: string | null;
+  storage_driver?: string | null;
+  default_image: string;
+  default_image_present: boolean;
+  local_images: string[];
+  managed_container_count: number;
+  disk_free_bytes?: number | null;
+  error?: string | null;
+  checked_at?: string | null;
+}
+
+export interface NodePhaseTiming {
+  phase: string;
+  recorded_at: string;
+  phase_elapsed_ms: number;
+  total_elapsed_ms: number;
+}
+
+export interface NodeContextReceipt {
+  role_key?: string | null;
+  rules?: string[];
+  skills?: string[];
+  mcp_servers?: string[];
+  env_keys?: string[];
+  sandbox_driver?: string | null;
+  sandbox_image?: string | null;
+  network_mode?: string | null;
+  allowed_domains?: string[];
+  repo_instruction_files?: string[];
+  [key: string]: unknown;
+}
+
+export interface GateSummary {
+  total: number;
+  passed: number;
+  failed: number;
+  decision?: string | null;
+}
+
+export interface ChildRunSummary {
+  run_id: string;
+  workflow_id: string;
+  status: string;
+  total_nodes: number;
+  completed_nodes: number;
+  usage: import("./flow").TokenUsage;
+}
+
+export interface MacroNodeProgress {
+  node_id: string;
+  title: string;
+  kind: string;
+  subtitle: string;
+  is_finally: boolean;
+  enabled: boolean;
+  status: string;
+  attempt_count: number;
+  latest_attempt: number;
+  rework_count: number;
+  duration_ms?: number | null;
+  phase_timings: NodePhaseTiming[];
+  usage: import("./flow").TokenUsage;
+  current_activity?: string | null;
+  latest_error?: string | null;
+  failure_reason?: string | null;
+  gate_summary?: GateSummary | null;
+  artifact_count: number;
+  event_count: number;
+  tool_call_count: number;
+  steers_count: number;
+  child_run?: ChildRunSummary | null;
+  sandbox_id?: string | null;
+  container_name?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+}
+
+export interface RunSandboxSummary {
+  id: string;
+  name: string;
+  mode: string;
+  driver: string;
+  status: string;
+  image?: string | null;
+  container_name?: string | null;
+  health_status?: string | null;
+}
+
+export interface RunProgressOverview {
+  run_id: string;
+  status: string;
+  total_nodes: number;
+  completed_nodes: number;
+  running_nodes: number;
+  waiting_nodes: number;
+  failed_nodes: number;
+  skipped_nodes: number;
+  progress_pct: number;
+  elapsed_ms?: number | null;
+  usage_totals: import("./flow").TokenUsage;
+  usage_by_model: Record<string, import("./flow").TokenUsage>;
+  active_node_ids: string[];
+  sandbox_summary?: RunSandboxSummary | null;
+  nodes: MacroNodeProgress[];
+  finally_nodes: MacroNodeProgress[];
+}
+
+export interface AgentTraceItem {
+  seq: number;
+  kind: string;
+  title: string;
+  detail: string;
+  attempt?: number | null;
+  span_id?: string | null;
+  parent_span_id?: string | null;
+  stream?: string | null;
+  truncated: boolean;
+  full_output_uri?: string | null;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface NodeSteerRecord {
+  id: string;
+  run_id: string;
+  node_id: string;
+  node_attempt?: number | null;
+  content: string;
+  status: string;
+  created_by?: string | null;
+  delivered_at?: string | null;
+  created_at: string;
+}
+
+export interface NodeDetailResponse {
+  run_id: string;
+  node_id: string;
+  attempts: import("./flow").NodeRunRecord[];
+  artifacts: import("./flow").ArtifactRecord[];
+  context_receipt?: NodeContextReceipt | null;
+  steers: NodeSteerRecord[];
+  trace: AgentTraceItem[];
+}
+

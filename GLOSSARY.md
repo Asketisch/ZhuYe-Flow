@@ -17,3 +17,8 @@
 | **费率卡**（Model Pricing） | 按 `(provider, model)` 的每百万 Token 公价；成本核算口径为「上报金额优先，费率卡公价回退，未命中仅计数」 | `model_pricing` 表 + `flow-domain::pricing` |
 | **用量切片**（Usage Slice） | 按 `(provider, model)` 归组后的 Token 用量；JSON 键名解析唯一入口 | `flow-domain::pricing::UsageSlice::from_json` |
 | **命名冲突基线**（Staleness Baseline） | 工作流并发编辑乐观锁：保存请求携带基线 `updated_at`，落后即 409 | `SaveWorkflowReq.expected_updated_at` |
+| **沙箱环境模板**（Sandbox Profile） | 可复用的 Docker 沙箱规格蓝图，支持「工作流级 → Run 启动覆盖 → 节点级」三层合并与配置哈希漂移检测 | `sandbox_profiles` 表 + `flow-domain::sandbox_policy` |
+| **容器内轻执行器**（Sandbox Exec） | 注入容器镜像的无库执行入口，经 stdin 收单次调用 JSON（零 `-e` 明文密钥）、stdout 流式回传 JSONL | `zhuye-flow sandbox-exec` / `flow-sandbox-exec` |
+| **受控出口代理**（Egress Proxy） | 为 `allowlist` 网络模式创建的 `--internal` 隔离网络与 HTTP CONNECT 白名单代理，阻断私网/元数据 IP | `flow-engine::sandbox_egress` |
+| **大节点进度总览**（Macro Node Progress） | 不依赖 `manager_spec` 的 Run 默认执行进度视图，聚合多轮尝试、阶段耗时、上下文回执、门禁明细与运行中引导 | `flow-protocol::observability` + `routes/run_progress.rs` |
+| **运行中引导**（Node Steering） | 在 Agent 节点执行期间异步追加的补充提示词队列 | `node_steers` 表 + `flow-engine::phase_watchdog` |

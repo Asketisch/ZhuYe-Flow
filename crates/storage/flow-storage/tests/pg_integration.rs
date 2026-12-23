@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 
-use chrono::Utc;
 use flow_protocol::{
     FlowEvent, FlowEventCategory, NodeExecutionPolicy, NodeKind, NodeSpec, RunStatus, WorkflowIr,
     WorkflowMetadata,
@@ -67,6 +66,7 @@ async fn pg_migrations_lease_and_event_bus_end_to_end() {
             policy: NodeExecutionPolicy::default(),
             ui: None,
             interaction: Default::default(),
+            sandbox: None,
         }],
         edges: vec![],
         finally_nodes: vec![],
@@ -140,15 +140,13 @@ async fn pg_migrations_lease_and_event_bus_end_to_end() {
         .spawn_run_listener(run.id)
         .await
         .expect("启动 NOTIFY 监听");
-    bus.publish(&FlowEvent {
-        seq: 0,
-        run_id: run.id,
-        node_id: Some("step_1".to_string()),
-        category: FlowEventCategory::Lifecycle,
-        event_type: "node.started".to_string(),
-        payload: serde_json::json!({"ok": true}),
-        timestamp: Utc::now(),
-    })
+    bus.publish(&FlowEvent::new(
+        run.id,
+        Some("step_1".to_string()),
+        FlowEventCategory::Lifecycle,
+        "node.started",
+        serde_json::json!({"ok": true}),
+    ))
     .await
     .expect("发布事件");
     let seq = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())

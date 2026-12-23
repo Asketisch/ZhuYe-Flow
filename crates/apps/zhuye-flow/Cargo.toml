@@ -15,6 +15,7 @@ flow-nodes         = { workspace = true }
 flow-engine        = { workspace = true }
 flow-api           = { workspace = true }
 flow-worker        = { workspace = true }
+async-trait        = { workspace = true }
 clap               = { workspace = true }
 chrono             = { workspace = true }
 reqwest            = { workspace = true }

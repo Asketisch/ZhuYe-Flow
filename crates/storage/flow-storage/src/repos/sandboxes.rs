@@ -37,10 +37,10 @@ pub struct SandboxRow {
     pub updated_at: DateTime<Utc>,
 }
 
-const SBX_COLS: &str = "id, project_id, key, name, mode, driver, status, image, workspace_path, container_name, container_id, source_sandbox_id, bound_run_id, active_run_id, worker_id, spec_json, last_error, last_used_at, destroyed_at, created_by, created_at, updated_at";
+pub(crate) const SBX_COLS: &str = "id, project_id, key, name, mode, driver, status, image, workspace_path, container_name, container_id, source_sandbox_id, bound_run_id, active_run_id, worker_id, spec_json, last_error, last_used_at, destroyed_at, created_by, created_at, updated_at";
 
 impl SandboxRow {
-    fn from_row(r: &Row) -> Self {
+    pub(crate) fn from_row(r: &Row) -> Self {
         Self {
             id: r.get("id"),
             project_id: r.get("project_id"),
@@ -94,6 +94,10 @@ pub struct SandboxesRepo {
 impl SandboxesRepo {
     pub fn new(pool: Pool) -> Self {
         Self { pool }
+    }
+
+    pub(crate) fn pool(&self) -> &Pool {
+        &self.pool
     }
 
     pub async fn create_sandbox(&self, p: NewSandboxParams) -> Result<SandboxRow, StorageError> {
@@ -256,7 +260,7 @@ impl SandboxesRepo {
         let sql = format!(
             r#"
             SELECT {SBX_COLS} FROM sandboxes
-            WHERE ($1::uuid IS NULL OR project_id = $1 OR project_id IS NULL)
+            WHERE ($1::uuid IS NULL OR project_id = $1)
               AND ($2::text IS NULL OR mode = $2)
               AND ($3::boolean OR status <> 'destroyed')
             ORDER BY CASE WHEN mode = 'persistent' THEN 0 ELSE 1 END, created_at DESC

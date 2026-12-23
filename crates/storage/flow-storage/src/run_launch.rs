@@ -256,6 +256,7 @@ pub struct LaunchRequest {
     pub base_branch: Option<String>,
     pub work_branch: Option<String>,
     pub issue_id: Option<Uuid>,
+    pub sandbox_overrides: Option<serde_json::Value>,
 }
 
 /// 统一启动入口：冻结 → 预检 → 分支校验 → 落库 → 关联 → 广播 → 审计。
@@ -328,6 +329,9 @@ pub async fn launch_run(
     }
     if let Some(iid) = req.issue_id {
         storage.runs().set_issue_id(run.id, iid).await?;
+    }
+    if let Some(ref patch) = req.sandbox_overrides {
+        storage.runs().set_sandbox_overrides(run.id, patch).await?;
     }
 
     let final_run = storage.runs().get_by_id(run.id).await?.unwrap_or(run);

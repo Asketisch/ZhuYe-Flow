@@ -89,6 +89,9 @@ export function App() {
   const [selectedWfId, setSelectedWfId] = useState<string | null>(
     initialRoute?.tab === "studio" ? initialRoute.resourceId ?? null : null,
   );
+  const [selectedSandboxId, setSelectedSandboxId] = useState<string | null>(
+    initialRoute?.tab === "sandboxes" ? initialRoute.resourceId ?? null : null,
+  );
   const [importedToml, setImportedToml] = useState<{ nonce: number; toml: string } | null>(null);
 
   const dict = getDict(locale);
@@ -100,6 +103,9 @@ export function App() {
     }
     if (nextTab === "studio" && resourceId !== undefined) {
       setSelectedWfId(resourceId);
+    }
+    if (nextTab === "sandboxes" && resourceId !== undefined) {
+      setSelectedSandboxId(resourceId);
     }
     if (typeof window !== "undefined") {
       const target = formatHashRoute(nextTab, resourceId);
@@ -116,6 +122,12 @@ export function App() {
         setTabState(parsed.tab);
         if (parsed.tab === "runs" && parsed.resourceId) {
           setSelectedRunId(parsed.resourceId);
+        }
+        if (parsed.tab === "studio" && parsed.resourceId) {
+          setSelectedWfId(parsed.resourceId);
+        }
+        if (parsed.tab === "sandboxes" && parsed.resourceId) {
+          setSelectedSandboxId(parsed.resourceId);
         }
       }
     };
@@ -589,6 +601,7 @@ export function App() {
               dict={dict}
               activeProjectId={activeProjectId}
               sandboxes={sandboxes}
+              initialSandboxId={selectedSandboxId}
               onRefresh={() => void refreshAll()}
               onOpenRun={(rid) => navigate("runs", rid)}
             />
@@ -604,6 +617,7 @@ export function App() {
                   window.location.hash = formatHashRoute("runs", rid);
                 }
               }}
+              onOpenSandbox={(sid) => navigate("sandboxes", sid)}
               onRefresh={() => void refreshAll()}
             />
           )}

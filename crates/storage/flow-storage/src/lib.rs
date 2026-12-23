@@ -22,8 +22,8 @@ use uuid::Uuid;
 
 pub use blob_store::LocalFsBlobStore;
 pub use event_bus::{
-    PgEventBus, RUN_QUEUED_CHANNEL, SANDBOX_OPS_CHANNEL, WORKSPACE_OPS_CHANNEL,
-    WORKSPACE_OPS_DONE_CHANNEL,
+    CONSOLE_IO_CHANNEL, NODE_STEER_CHANNEL, PgEventBus, RUN_QUEUED_CHANNEL, SANDBOX_OPS_CHANNEL,
+    WORKSPACE_OPS_CHANNEL, WORKSPACE_OPS_DONE_CHANNEL,
 };
 pub use repos::{
     AgentRoleRow, AnalyticsRepo, ApiTokenRow, ApplyJumpParams, ApprovalRow, ApprovalsRepo,
@@ -34,11 +34,13 @@ pub use repos::{
     IssueAttachmentRow, IssueCommentRow, IssueRow, IssuesRepo, KnowledgeConnectorRow,
     KnowledgeRepo, KnowledgeUsageRow, ManagerInterventionRow, ManagerInterventionsRepo,
     McpServerRow, MrDeliveryRow, NewInterventionParams, NewSandboxParams, NodeRunRow,
-    NotificationBotRow, NotificationDeliveryRow, NotificationsRepo, OpsRepo, PreviewsMrsRepo,
-    PricingRepo, ProjectJoinRequestRow, ProjectMemberRow, ProjectRow, ProjectsRepo,
-    RepositoriesRepo, RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow, RunControlFlags,
-    RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow, RunnerRow,
-    RunnerTaskRow, RunnersRepo, RunsRepo, SandboxRow, SandboxesRepo, ScheduleExecRow,
+    NodeSteersRepo, NotificationBotRow, NotificationDeliveryRow, NotificationsRepo, OpsRepo,
+    PreviewsMrsRepo, PricingRepo, ProjectJoinRequestRow, ProjectMemberRow, ProjectRow,
+    ProjectsRepo, RepositoriesRepo, RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow,
+    RunControlFlags, RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow,
+    RunnerRow, RunnerTaskRow, RunnersRepo, RunsRepo, SandboxConsoleFrameRow, SandboxConsoleRepo,
+    SandboxConsoleSessionRow, SandboxEventRow, SandboxEventsRepo, SandboxProfileRow,
+    SandboxProfilesRepo, SandboxRow, SandboxRuntimeMeta, SandboxesRepo, ScheduleExecRow,
     ScheduleExtRow, SchedulesExtRepo, SharedScheduleTaskRow, SharedScheduleVersionRow,
     SharedSchedulesRepo, SkillRow, TeamRoomRow, TokensCredsRepo, UserGitCredRow, UserRow,
     UsersRepo, WebhookRow, WorkflowRevisionRow, WorkflowRow, WorkflowsRepo, WorkspaceOpRow,
@@ -97,6 +99,14 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "013_workflow_manager_agent",
         include_str!("../../../../migrations/013_workflow_manager_agent.sql"),
+    ),
+    (
+        "014_sandbox_profiles_and_runtime",
+        include_str!("../../../../migrations/014_sandbox_profiles_and_runtime.sql"),
+    ),
+    (
+        "015_observability_and_steering",
+        include_str!("../../../../migrations/015_observability_and_steering.sql"),
     ),
 ];
 
@@ -372,5 +382,21 @@ impl PgStorage {
 
     pub fn manager_interventions(&self) -> ManagerInterventionsRepo {
         ManagerInterventionsRepo::new(self.pool.clone())
+    }
+
+    pub fn sandbox_profiles(&self) -> SandboxProfilesRepo {
+        SandboxProfilesRepo::new(self.pool.clone())
+    }
+
+    pub fn sandbox_events(&self) -> SandboxEventsRepo {
+        SandboxEventsRepo::new(self.pool.clone())
+    }
+
+    pub fn sandbox_console(&self) -> SandboxConsoleRepo {
+        SandboxConsoleRepo::new(self.pool.clone())
+    }
+
+    pub fn node_steers(&self) -> NodeSteersRepo {
+        NodeSteersRepo::new(self.pool.clone())
     }
 }

@@ -30,6 +30,7 @@ fn test_ir(manager: Option<WorkflowManagerSpec>) -> WorkflowIr {
         policy: NodeExecutionPolicy::default(),
         ui: None,
         interaction: Default::default(),
+        sandbox: None,
     };
     WorkflowIr {
         schema_version: "v1".to_string(),

@@ -12,6 +12,7 @@ pub mod issues;
 pub mod knowledge;
 pub mod manager_interventions;
 pub mod node_runs;
+pub mod node_steers;
 pub mod notifications;
 pub mod ops;
 pub mod previews_mrs;
@@ -24,7 +25,11 @@ pub mod run_jumps;
 pub mod runners;
 pub mod runs;
 pub mod runs_ops;
+pub mod sandbox_console;
+pub mod sandbox_events;
+pub mod sandbox_profiles;
 pub mod sandboxes;
+pub mod sandboxes_ext;
 pub mod schedules_ext;
 pub mod shared_schedules;
 pub mod tokens_creds;
@@ -53,6 +58,7 @@ pub use manager_interventions::{
     CompleteDecisionParams, ManagerInterventionRow, ManagerInterventionsRepo, NewInterventionParams,
 };
 pub use node_runs::{NodeRunRow, RunEventRow};
+pub use node_steers::NodeSteersRepo;
 pub use notifications::{
     NotificationBotRow, NotificationDeliveryRow, NotificationsRepo, RoomMessageRow, TeamRoomRow,
 };
@@ -66,7 +72,13 @@ pub use run_interactions::RunControlFlags;
 pub use run_jumps::ApplyJumpParams;
 pub use runners::{RunnerBindCodeRow, RunnerRow, RunnerTaskRow, RunnersRepo};
 pub use runs::{RunRow, RunsRepo};
+pub use sandbox_console::{
+    SandboxConsoleFrameRow, SandboxConsoleRepo, SandboxConsoleSessionRow,
+};
+pub use sandbox_events::{SandboxEventRow, SandboxEventsRepo};
+pub use sandbox_profiles::{SandboxProfileRow, SandboxProfilesRepo};
 pub use sandboxes::{NewSandboxParams, SandboxRow, SandboxesRepo};
+pub use sandboxes_ext::SandboxRuntimeMeta;
 pub use schedules_ext::{ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo};
 pub use shared_schedules::{SharedScheduleTaskRow, SharedScheduleVersionRow, SharedSchedulesRepo};
 pub use tokens_creds::{HostTrustRow, TokensCredsRepo, UserGitCredRow};

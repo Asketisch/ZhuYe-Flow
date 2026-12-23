@@ -289,15 +289,13 @@ pub async fn trigger_jump_back(
     });
     for ev_type in ["node.rework_triggered", "node.jumped_back"] {
         let _ = bus
-            .publish(&FlowEvent {
-                seq: 0,
+            .publish(&FlowEvent::new(
                 run_id,
-                node_id: Some(source_node_id.to_string()),
-                category: FlowEventCategory::Control,
-                event_type: ev_type.to_string(),
-                payload: payload.clone(),
-                timestamp: Utc::now(),
-            })
+                Some(source_node_id.to_string()),
+                FlowEventCategory::Control,
+                ev_type,
+                payload.clone(),
+            ))
             .await;
     }
 

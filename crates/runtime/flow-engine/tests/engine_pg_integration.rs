@@ -39,6 +39,7 @@ fn task_node(id: &str, executor: &str, config: BTreeMap<String, serde_json::Valu
         policy: NodeExecutionPolicy::default(),
         ui: None,
         interaction: Default::default(),
+        sandbox: None,
     }
 }
 
@@ -113,6 +114,7 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
         },
         ui: None,
         interaction: Default::default(),
+        sandbox: None,
     };
     n_fast.config.insert("k".to_string(), json!("v"));
 
@@ -143,6 +145,7 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
         policy: NodeExecutionPolicy::default(),
         ui: None,
         interaction: Default::default(),
+        sandbox: None,
     };
 
     let n_approve = NodeSpec {
@@ -163,6 +166,7 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
         policy: NodeExecutionPolicy::default(),
         ui: None,
         interaction: Default::default(),
+        sandbox: None,
     };
 
     let mut n_finally = task_node(

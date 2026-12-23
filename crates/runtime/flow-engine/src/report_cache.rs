@@ -230,7 +230,7 @@ pub async fn build_node_report(
     if log_parts.is_empty()
         && let Ok(events) = storage
             .runs()
-            .list_events_filtered(run_id, Some(&params.node.id), None, 0, 120)
+            .list_events_tail(run_id, Some(&params.node.id), None, 120)
             .await
     {
         let lines: Vec<String> = events

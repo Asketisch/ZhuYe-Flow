@@ -91,6 +91,7 @@ pub fn make_task(
         policy: NodeExecutionPolicy::default(),
         ui: None,
         interaction: NodeInteractionSpec::default(),
+        sandbox: None,
     }
 }
 

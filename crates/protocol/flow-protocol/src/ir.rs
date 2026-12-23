@@ -269,6 +269,9 @@ pub struct NodeSpec {
     /// 节点级断点暂停与结构化等待输入交互配置。
     #[serde(default, skip_serializing_if = "NodeInteractionSpec::is_empty")]
     pub interaction: NodeInteractionSpec,
+    /// 可选：节点级沙箱配置覆写补丁（继承并按字段覆写工作流级沙箱配置）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<crate::sandbox_ext::SandboxOverridePatch>,
 }
 
 /// 统一工作流中间表示（IR）。

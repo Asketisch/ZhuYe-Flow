@@ -210,8 +210,7 @@ async fn invoke_mcp_tool(
                     .get("work_branch")
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string),
-                issue_id: opt_uuid_arg(&args, "issue_id")?,
-            };
+                issue_id: opt_uuid_arg(&args, "issue_id")?, sandbox_overrides: None };
             let run = start_workflow_run_internal(&state, &auth, wf_id, req)
                 .await
                 .map_err(|e| e.to_string())?;

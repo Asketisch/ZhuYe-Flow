@@ -38,6 +38,7 @@ fn shell_node(id: &str, command: &str, artifacts: Vec<ArtifactContract>) -> Node
         policy: NodeExecutionPolicy::default(),
         ui: None,
         interaction: Default::default(),
+        sandbox: None,
     }
 }
 

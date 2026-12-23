@@ -15,8 +15,10 @@ pub mod inheritance;
 pub mod interaction;
 pub mod ir;
 pub mod manager;
+pub mod observability;
 pub mod run;
 pub mod sandbox;
+pub mod sandbox_ext;
 pub mod workspace;
 
 pub use assistant::{
@@ -54,12 +56,23 @@ pub use manager::{
     ManagerDecision, ManagerDecisionAction, ManagerInterventionSummary, ManagerTrigger,
     NodeReportEntry, NodeReportStatus,
 };
+pub use observability::{
+    AgentTraceItem, AgentTraceKind, ChildRunSummary, DispatchReason, FailureReason, GateSummary,
+    MacroNodeProgress, NodeContextReceipt, NodePhaseTiming, NodeSteerRecord, RunProgressOverview,
+    RunSandboxSummary,
+};
 pub use run::{
     ApprovalDecision, ApprovalStatus, CredentialScope, NodeRunRecord, NodeRunStatus,
     PreflightIssue, PreflightReport, RouteDecision, RunGitContext, RunStatus, TokenUsage,
     WorkflowSnapshot,
 };
 pub use sandbox::{SandboxDriver, SandboxMode, SandboxSpec, SandboxStatus};
+pub use sandbox_ext::{
+    DockerRuntimeInfo, SandboxDriftPolicy, SandboxEnvSpec, SandboxGcItem, SandboxGcReport,
+    SandboxLlmRelayMode, SandboxLogChunk, SandboxMountSpec, SandboxNetworkMode,
+    SandboxOverridePatch, SandboxPortSpec, SandboxProcessEntry, SandboxPullPolicy,
+    SandboxRuntimeSnapshot, SandboxSecuritySpec, SandboxStatsSample,
+};
 pub use workspace::{
     AnalyticsSnapshot, AnalyticsTrendPoint, WorkflowMetricItem, WorkspaceDiffSummary,
     WorkspaceExecResult, WorkspaceFileContent, WorkspaceGitChange, WorkspaceSearchHit,

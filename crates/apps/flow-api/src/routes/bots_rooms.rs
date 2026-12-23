@@ -146,9 +146,22 @@ pub async fn create_bot(
 
 pub async fn delete_bot(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    let bot = state
+        .storage
+        .notifications()
+        .get_bot(id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("通知机器人不存在".to_string()))?;
+    if let Some(pid) = bot.project_id {
+        require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
+    } else if bot.owner_user_id != Some(auth.user_id)
+        && auth.platform_role != PlatformRole::PlatformAdmin
+    {
+        return Err(ApiError::Forbidden("仅拥有者或管理员可删除该机器人".to_string()));
+    }
     let ok = state.storage.notifications().delete_bot(id).await?;
     if !ok {
         return Err(ApiError::NotFound("通知机器人不存在".to_string()));
@@ -184,7 +197,7 @@ pub async fn toggle_bot(
 
 pub async fn test_bot(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let bot = state
@@ -193,6 +206,13 @@ pub async fn test_bot(
         .get_bot(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("通知机器人不存在".to_string()))?;
+    if let Some(pid) = bot.project_id {
+        require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
+    } else if bot.owner_user_id != Some(auth.user_id)
+        && auth.platform_role != PlatformRole::PlatformAdmin
+    {
+        return Err(ApiError::Forbidden("仅拥有者或管理员可测试该机器人".to_string()));
+    }
     let url = state.vault.decrypt_hex(
         bot.id,
         CredentialScope::ProjectShared,

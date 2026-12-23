@@ -268,6 +268,7 @@ pub async fn dispatch_issue(
         base_branch: req.base_branch.or(issue.base_branch.clone()),
         work_branch: req.work_branch,
         issue_id: Some(issue.id),
+        sandbox_overrides: None,
     };
     let run = start_workflow_run_internal(&state, &auth, workflow_id, trigger_req).await?;
     let updated_issue = state

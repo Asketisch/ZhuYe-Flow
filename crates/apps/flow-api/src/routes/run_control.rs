@@ -305,19 +305,17 @@ pub async fn decide_run_approval(
     let _ = state
         .storage
         .event_bus()
-        .publish(&FlowEvent {
-            seq: 0,
+        .publish(&FlowEvent::new(
             run_id,
-            node_id: Some(updated.node_id.clone()),
-            category: FlowEventCategory::Control,
-            event_type: "approval.decided".to_string(),
-            payload: serde_json::json!({
+            Some(updated.node_id.clone()),
+            FlowEventCategory::Control,
+            "approval.decided",
+            serde_json::json!({
                 "approval_id": updated.id,
                 "decision": decision,
                 "decided_by": auth.user_id,
             }),
-            timestamp: chrono::Utc::now(),
-        })
+        ))
         .await;
     let _ = state.storage.event_bus().notify_run_queued().await;
     Ok(Json(serde_json::json!(updated)))
@@ -371,11 +369,15 @@ pub async fn download_run_logs_txt(
     let _ = writeln!(out, "# Created: {}\n", run.created_at.to_rfc3339());
     for ev in events {
         let node = ev.node_id.as_deref().unwrap_or("-");
+        let stream_tag = ev.stream.as_deref().unwrap_or("-");
+        let trunc_tag = if ev.truncated { " [TRUNCATED]" } else { "" };
         let body = ev
             .payload
             .get("line")
             .or_else(|| ev.payload.get("text"))
+            .or_else(|| ev.payload.get("delta"))
             .or_else(|| ev.payload.get("stdout"))
+            .or_else(|| ev.payload.get("stderr"))
             .or_else(|| ev.payload.get("reason"))
             .and_then(|v| v.as_str())
             .map_or_else(
@@ -384,10 +386,11 @@ pub async fn download_run_logs_txt(
             );
         let _ = writeln!(
             out,
-            "[{}] [{}] [{}] {}: {}",
+            "[{}] [{}] [{}] [{}]{trunc_tag} {}: {}",
             ev.created_at.to_rfc3339(),
             ev.category,
             node,
+            stream_tag,
             ev.event_type,
             body
         );

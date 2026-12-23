@@ -15,9 +15,11 @@ pub mod input_validation;
 pub mod manager_policy;
 pub mod notify;
 pub mod preflight;
+pub mod preview_truncate;
 pub mod pricing;
 pub mod rbac;
 pub mod run_eval;
+pub mod sandbox_policy;
 pub mod sanitize;
 pub mod template;
 pub mod toml_codec;
@@ -49,12 +51,21 @@ pub use notify::{
 pub use preflight::{
     ExtendedPreflightInput, run_preflight, run_preflight_extended, run_preflight_with_sandboxes,
 };
+pub use preview_truncate::{
+    DEFAULT_COMMAND_PREVIEW_BYTES, DEFAULT_TOOL_PREVIEW_BYTES, truncate_head_tail_utf8,
+    truncate_preview_utf8,
+};
 pub use pricing::{
     CostLine, CostReport, ModelPricing, PricingTable, UsageSlice, build_cost_report,
     project_cost_line,
 };
 pub use rbac::{PlatformRole, ProjectRole, RbacAction, check_project_permission};
 pub use run_eval::{ComputedRunEval, RunEvalInput, compute_run_evaluation};
+pub use sandbox_policy::{
+    apply_sandbox_patch, compute_sandbox_spec_hash, domain_matches_allowlist, is_blocked_ip,
+    resolve_effective_sandbox, validate_allowed_domain, validate_sandbox_override,
+    validate_sandbox_spec,
+};
 pub use sanitize::{redact_json_value, redact_secrets};
 pub use template::{
     RenderedNodeScope, TemplateError, eval_skip_condition_strict, render_str_strict,

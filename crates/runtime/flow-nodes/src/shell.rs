@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
+#[cfg(test)]
 use chrono::Utc;
 use flow_protocol::{
     FlowEvent, FlowEventCategory, GateDecision, GateResult, NodeSpec, SandboxSpec,
@@ -244,6 +245,33 @@ impl NodeExecutor for ShellExecutor {
                     all_routes.push(r);
                 }
             }
+            last_exit = outcome.exit_code;
+            let (out_preview, out_trunc) = flow_domain::truncate_preview_utf8(
+                &outcome.stdout,
+                flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES,
+            );
+            let (err_preview, err_trunc) = flow_domain::truncate_preview_utf8(
+                &outcome.stderr,
+                flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES,
+            );
+            let mut ev = FlowEvent::new(
+                ctx.run_id,
+                Some(node.id.clone()),
+                FlowEventCategory::Log,
+                "shell.command_finished",
+                serde_json::json!({
+                    "command": redact_string(cmd_str),
+                    "exit_code": last_exit,
+                    "sandbox_mode": ctx.sandbox.mode.as_str(),
+                    "sandbox_driver": ctx.sandbox.driver.as_str(),
+                    "stdout": out_preview,
+                    "stderr": err_preview,
+                }),
+            );
+            ev.attempt = Some(ctx.attempt);
+            ev.truncated = out_trunc || err_trunc;
+            let _ = ctx.event_tx.send(ev).await;
+
             if let Some(g) = outcome.gate_result {
                 for r in &g.route {
                     if !all_routes.contains(r) {
@@ -255,33 +283,11 @@ impl NodeExecutor for ShellExecutor {
                     GateDecision::Human | GateDecision::Rework | GateDecision::Fail
                 );
                 explicit_gate = Some(g);
-                last_exit = outcome.exit_code;
                 if stop_early {
                     break;
                 }
                 continue;
             }
-            last_exit = outcome.exit_code;
-
-            let _ = ctx
-                .event_tx
-                .send(FlowEvent {
-                    seq: 0,
-                    run_id: ctx.run_id,
-                    node_id: Some(node.id.clone()),
-                    category: FlowEventCategory::Log,
-                    event_type: "shell.command_finished".to_string(),
-                    payload: serde_json::json!({
-                        "command": redact_string(cmd_str),
-                        "exit_code": last_exit,
-                        "sandbox_mode": ctx.sandbox.mode.as_str(),
-                        "sandbox_driver": ctx.sandbox.driver.as_str(),
-                        "stdout": outcome.stdout,
-                        "stderr": outcome.stderr,
-                    }),
-                    timestamp: Utc::now(),
-                })
-                .await;
 
             if last_exit != 0 && !allow_nonzero {
                 return Err(NodeError::Execution(format!(
@@ -402,6 +408,7 @@ mod tests {
             policy: Default::default(),
             ui: None,
             interaction: Default::default(),
+            sandbox: None,
         };
         let ctx = test_ctx(
             dir.path(),
@@ -440,6 +447,7 @@ mod tests {
             policy: Default::default(),
             ui: None,
             interaction: Default::default(),
+            sandbox: None,
         };
         let ctx = test_ctx(
             dir.path(),

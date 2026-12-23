@@ -100,6 +100,7 @@ async fn task_pause_before_after_and_structured_input_guide_self_pg() {
             before_input: None,
             after_input: None,
         },
+        sandbox: None,
     };
     impl_node.policy.max_runs = Some(5);
 

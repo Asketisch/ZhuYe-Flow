@@ -207,6 +207,34 @@ pub async fn run_worker_with_shutdown(
         }
     });
 
+    let mut console_rx =
+        PgEventBus::spawn_channel_listener(&cfg.database_url, flow_storage::CONSOLE_IO_CHANNEL)
+            .await
+            .ok();
+    let cons_engine = engine.clone();
+    let cons_cancel = shutdown.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(2));
+        loop {
+            tokio::select! {
+                _ = cons_cancel.cancelled() => break,
+                _ = tick.tick() => {}
+                _ = async {
+                    if let Some(rx) = &mut console_rx {
+                        let _ = rx.recv().await;
+                    } else {
+                        futures_wait_pending().await;
+                    }
+                } => {}
+            }
+            if let Err(err) =
+                flow_engine::sandbox_console::process_pending_console_sessions(&cons_engine).await
+            {
+                tracing::warn!(error = %err, "后台沙箱控制台会话调度报错");
+            }
+        }
+    });
+
     let sbx_engine = engine.clone();
     let sbx_cancel = shutdown.clone();
     tokio::spawn(async move {
@@ -227,6 +255,32 @@ pub async fn run_worker_with_shutdown(
                 flow_engine::sandbox_reconcile::reconcile_pending_sandboxes(&sbx_engine).await
             {
                 tracing::warn!(error = %err, "后台沙盒运维与清理巡检报错");
+            }
+            if let Ok(idle) = sbx_engine
+                .storage()
+                .sandboxes()
+                .list_idle_for_autostop()
+                .await
+            {
+                for row in idle {
+                    let _ = sbx_engine
+                        .storage()
+                        .sandboxes()
+                        .request_status(row.id, flow_protocol::SandboxStatus::StopRequested)
+                        .await;
+                    let _ = sbx_engine
+                        .storage()
+                        .sandbox_events()
+                        .append(
+                            row.id,
+                            None,
+                            "sandbox.idle_autostop",
+                            "info",
+                            "达到空闲 TTL 自动请求停止",
+                            serde_json::json!({}),
+                        )
+                        .await;
+                }
             }
         }
     });

@@ -91,6 +91,7 @@ async fn git_executor_handles_clone_commit_push_and_log_offline() {
         policy: NodeExecutionPolicy::default(),
         ui: None,
         interaction: Default::default(),
+        sandbox: None,
     };
     let bare_url = format!("file://{}", bare.display());
     let out = GitExecutor

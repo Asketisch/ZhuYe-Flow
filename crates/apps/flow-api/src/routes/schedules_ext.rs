@@ -204,6 +204,7 @@ pub async fn run_schedule_ext_now(
                 work_branch: None,
                 skip_preflight: true,
                 issue_id: None,
+                sandbox_overrides: None,
             },
         )
         .await?;

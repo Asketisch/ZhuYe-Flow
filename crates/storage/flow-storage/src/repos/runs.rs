@@ -36,6 +36,7 @@ pub struct RunRow {
     pub pause_mode: String,
     pub runtime_breakpoints: serde_json::Value,
     pub pending_jump: Option<serde_json::Value>,
+    pub sandbox_overrides: Option<serde_json::Value>,
     pub taken_over_by: Option<Uuid>,
     pub usage_totals: serde_json::Value,
     pub error: Option<String>,
@@ -72,6 +73,7 @@ impl RunRow {
             pause_mode: r.get("pause_mode"),
             runtime_breakpoints: r.get("runtime_breakpoints"),
             pending_jump: r.get("pending_jump"),
+            sandbox_overrides: r.get("sandbox_overrides"),
             taken_over_by: r.get("taken_over_by"),
             usage_totals: r.get("usage_totals"),
             error: r.get("error"),
@@ -83,7 +85,7 @@ impl RunRow {
     }
 }
 
-pub(crate) const RUN_COLS: &str = "id, project_id, workflow_id, workflow_revision, parent_run_id, triggered_by, sandbox_id, repository_id, base_branch, work_branch, git_commit_sha, issue_id, status, workflow_snapshot, inputs, variables, owner_worker_id, lease_until, execution_generation, pause_requested, cancel_requested, pause_mode, runtime_breakpoints, pending_jump, taken_over_by, usage_totals, error, started_at, finished_at, created_at, updated_at";
+pub(crate) const RUN_COLS: &str = "id, project_id, workflow_id, workflow_revision, parent_run_id, triggered_by, sandbox_id, repository_id, base_branch, work_branch, git_commit_sha, issue_id, status, workflow_snapshot, inputs, variables, owner_worker_id, lease_until, execution_generation, pause_requested, cancel_requested, pause_mode, runtime_breakpoints, pending_jump, sandbox_overrides, taken_over_by, usage_totals, error, started_at, finished_at, created_at, updated_at";
 
 /// Run 调度与节点执行状态仓储。
 #[derive(Clone)]

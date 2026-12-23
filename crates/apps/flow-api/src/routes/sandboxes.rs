@@ -139,6 +139,7 @@ pub async fn create_persistent_sandbox(
         init_commands: req.init_commands,
         cpu_limit: req.cpu_limit,
         memory_mb: req.memory_mb,
+        ..Default::default()
     };
 
     let row = state

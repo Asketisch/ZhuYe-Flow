@@ -297,18 +297,88 @@ export interface NodeSpec {
   policy?: NodeExecutionPolicy;
   ui?: { x: number; y: number } | null;
   interaction?: NodeInteractionSpec | null;
+  sandbox?: SandboxOverridePatch | null;
+}
+
+export type SandboxNetworkMode = "none" | "allowlist" | "bridge" | "host";
+export type SandboxPullPolicy = "if_not_present" | "always" | "never";
+export type SandboxDriftPolicy = "warn" | "recreate" | "strict_fail";
+
+export interface SandboxMountSpec {
+  source: string;
+  target: string;
+  read_only?: boolean;
+  kind?: "volume" | "cache" | "bind" | "tmpfs" | string;
+}
+
+export interface SandboxPortSpec {
+  host_port: number;
+  container_port: number;
+  protocol?: string;
+}
+
+export interface SandboxEnvSpec {
+  plain?: Record<string, string>;
+  secret_refs?: Record<string, string>;
+}
+
+export interface SandboxSecuritySpec {
+  user?: string | null;
+  read_only_rootfs?: boolean;
+  cap_add?: string[];
+  cap_drop?: string[];
+  no_new_privileges?: boolean;
+  seccomp_profile?: string | null;
+}
+
+export interface SandboxOverridePatch {
+  driver?: string | null;
+  profile_ref?: string | null;
+  image?: string | null;
+  working_dir?: string | null;
+  network_mode?: SandboxNetworkMode | null;
+  allowed_domains?: string[] | null;
+  isolated_workspace?: boolean | null;
+  cpu_limit?: string | null;
+  memory_mb?: number | null;
+  pids_limit?: number | null;
+  disk_limit_mb?: number | null;
+  exec_timeout_secs?: number | null;
+  env_plain?: Record<string, string>;
+  env_secret_refs?: Record<string, string>;
+  extra_mounts?: SandboxMountSpec[];
 }
 
 export interface SandboxSpec {
   mode?: "ephemeral" | "persistent";
   driver: string;
   sandbox_ref?: string | null;
+  profile_ref?: string | null;
   image?: string | null;
+  working_dir?: string | null;
   allowed_domains?: string[];
   isolated_workspace?: boolean;
   init_commands?: string[];
   cpu_limit?: string | null;
   memory_mb?: number | null;
+  pids_limit?: number | null;
+  disk_limit_mb?: number | null;
+  shm_size_mb?: number | null;
+  gpu_count?: number | null;
+  exec_timeout_secs?: number | null;
+  idle_ttl_secs?: number | null;
+  network_mode?: SandboxNetworkMode | null;
+  pull_policy?: SandboxPullPolicy;
+  drift_policy?: SandboxDriftPolicy;
+  llm_relay_mode?: "worker_relay" | "proxy_direct" | string;
+  env?: SandboxEnvSpec;
+  mounts?: SandboxMountSpec[];
+  ports?: SandboxPortSpec[];
+  dns?: string[];
+  extra_hosts?: string[];
+  security?: SandboxSecuritySpec;
+  entrypoint?: string[];
+  labels?: Record<string, string>;
 }
 
 export interface SandboxRecord {
@@ -486,6 +556,15 @@ export interface NodeRunRecord {
   route_decision?: string | null;
   interaction_phase?: "before" | "after" | string | null;
   git_head_sha?: string | null;
+  sandbox_id?: string | null;
+  container_name?: string | null;
+  duration_ms?: number | null;
+  failure_reason?: string | null;
+  current_activity?: string | null;
+  session_id?: string | null;
+  phase_timings?: import("./flowExt").NodePhaseTiming[];
+  context_receipt?: import("./flowExt").NodeContextReceipt | null;
+  rollout_uri?: string | null;
   error?: string | null;
   started_at?: string | null;
   finished_at?: string | null;
@@ -529,6 +608,12 @@ export interface RunEventRecord {
   node_id?: string | null;
   category: string;
   event_type: string;
+  attempt?: number | null;
+  span_id?: string | null;
+  parent_span_id?: string | null;
+  stream?: string | null;
+  truncated?: boolean;
+  full_output_uri?: string | null;
   payload: unknown;
   created_at: string;
 }

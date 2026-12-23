@@ -255,70 +255,75 @@ pub async fn ensure_docker_container(
     spec: &SandboxSpec,
 ) -> Result<String, EngineError> {
     tokio::fs::create_dir_all(workspace_dir).await?;
+    let expected_hash = flow_domain::compute_sandbox_spec_hash(spec);
 
-    let inspect = Command::new("docker")
-        .args([
-            "inspect",
-            "-f",
-            "{{.Id}}|{{.State.Running}}",
+    if let Some((cid, running, drifted)) =
+        crate::sandbox_docker_spec::check_container_drift(container_name, &expected_hash).await
+    {
+        let recreate =
+            crate::sandbox_docker_spec::should_recreate_on_drift(spec.drift_policy, drifted)?;
+        if !recreate {
+            if !running {
+                let start_out = Command::new("docker")
+                    .args(["start", container_name])
+                    .stdin(Stdio::null())
+                    .output()
+                    .await?;
+                if !start_out.status.success() {
+                    return Err(EngineError::Execution(format!(
+                        "启动沙盒容器 `{container_name}` 失败: {}",
+                        String::from_utf8_lossy(&start_out.stderr).trim()
+                    )));
+                }
+            }
+            return Ok(cid);
+        }
+        remove_docker_container(container_name).await;
+    }
+
+    crate::sandbox_docker_spec::ensure_docker_image(image, spec.pull_policy).await?;
+    let mount_spec = resolve_docker_mount_spec(workspace_base, workspace_dir).await?;
+    let mut effective_spec = spec.clone();
+    #[cfg(unix)]
+    if effective_spec.security.user.as_deref() == Some("1000:1000")
+        && mount_spec.starts_with("type=bind,")
+        && std::env::var("ZHUYE_FLOW_DOCKER_USER").is_err()
+        && let Ok(meta) = std::fs::metadata(workspace_dir)
+    {
+        use std::os::unix::fs::MetadataExt;
+        let uid = meta.uid();
+        let gid = meta.gid();
+        if uid != 0 && uid != 1000 {
+            effective_spec.security.user = Some(format!("{uid}:{gid}"));
+        }
+    }
+    let egress_pair = if effective_spec.effective_network_mode() == flow_protocol::SandboxNetworkMode::Allowlist {
+        crate::sandbox_egress::ensure_egress_network_and_proxy(
             container_name,
-        ])
+            &effective_spec.allowed_domains,
+            None,
+        )
+        .await
+    } else {
+        None
+    };
+    let egress_ref = egress_pair
+        .as_ref()
+        .map(|(net, url)| (net.as_str(), url.as_str()));
+    let run_args = crate::sandbox_docker_spec::build_docker_run_args(
+        container_name,
+        image,
+        &mount_spec,
+        &effective_spec,
+        None,
+        egress_ref,
+    )?;
+
+    let out = Command::new("docker")
+        .args(&run_args)
         .stdin(Stdio::null())
         .output()
         .await?;
-
-    if inspect.status.success() {
-        let raw = String::from_utf8_lossy(&inspect.stdout);
-        let mut parts = raw.trim().split('|');
-        let cid = parts.next().unwrap_or_default().to_string();
-        let running = parts.next().unwrap_or_default() == "true";
-        if !running {
-            let start_out = Command::new("docker")
-                .args(["start", container_name])
-                .stdin(Stdio::null())
-                .output()
-                .await?;
-            if !start_out.status.success() {
-                return Err(EngineError::Execution(format!(
-                    "启动沙盒容器 `{container_name}` 失败: {}",
-                    String::from_utf8_lossy(&start_out.stderr).trim()
-                )));
-            }
-        }
-        return Ok(cid);
-    }
-
-    let mount_spec = resolve_docker_mount_spec(workspace_base, workspace_dir).await?;
-    let mut cmd = Command::new("docker");
-    cmd.args([
-        "run",
-        "-d",
-        "--name",
-        container_name,
-        "--init",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges",
-        "--pids-limit",
-        "256",
-        "--mount",
-        &mount_spec,
-        "-w",
-        "/workspace",
-    ]);
-
-    if spec.allowed_domains.is_empty() {
-        cmd.args(["--network", "none"]);
-    }
-    if let Some(cpus) = spec.cpu_limit.as_deref().filter(|s| !s.trim().is_empty()) {
-        cmd.args(["--cpus", cpus.trim()]);
-    }
-    let mem_str = format!("{}m", spec.memory_mb.unwrap_or(1024).max(64));
-    cmd.args(["--memory", &mem_str]);
-    cmd.arg(image).args(["sleep", "infinity"]);
-
-    let out = cmd.stdin(Stdio::null()).output().await?;
     if !out.status.success() {
         return Err(EngineError::Execution(format!(
             "创建沙盒容器 `{container_name}` (image={image}) 失败: {}",
@@ -330,6 +335,7 @@ pub async fn ensure_docker_container(
 
 /// 停止 Docker 沙盒容器（保留工作区卷与容器层，用于常驻沙盒停止或即用沙盒挂起）。
 pub async fn stop_docker_container(container_name: &str) {
+    crate::sandbox_egress::stop_egress_proxy(container_name);
     let _ = Command::new("docker")
         .args(["stop", "-t", "2", container_name])
         .stdin(Stdio::null())
@@ -339,7 +345,7 @@ pub async fn stop_docker_container(container_name: &str) {
         .await;
 }
 
-/// 强制删除 Docker 沙盒容器。
+/// 强制删除 Docker 沙盒容器并清理其专属出口隔离网络。
 pub async fn remove_docker_container(container_name: &str) {
     let _ = Command::new("docker")
         .args(["rm", "-f", container_name])
@@ -348,6 +354,7 @@ pub async fn remove_docker_container(container_name: &str) {
         .stderr(Stdio::null())
         .status()
         .await;
+    crate::sandbox_egress::cleanup_egress_for_container(container_name).await;
 }
 
 /// 以平台优先 CoW 策略（macOS `cp -Rc` / Linux `cp --reflink=auto` / 递归复制）克隆源工作区。

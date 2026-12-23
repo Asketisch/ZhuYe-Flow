@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use chrono::{Duration, Utc};
-use flow_domain::RbacAction;
+use flow_domain::{PlatformRole, RbacAction};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -179,10 +179,13 @@ pub async fn list_runners(
 
 pub async fn update_runner(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateRunnerReq>,
 ) -> Result<Json<Value>, ApiError> {
+    if auth.platform_role != PlatformRole::PlatformAdmin {
+        return Err(ApiError::Forbidden("仅平台管理员可修改 Runner 配置".to_string()));
+    }
     let row = state
         .storage
         .runners()
@@ -200,9 +203,12 @@ pub async fn update_runner(
 
 pub async fn delete_runner(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    if auth.platform_role != PlatformRole::PlatformAdmin {
+        return Err(ApiError::Forbidden("仅平台管理员可删除 Runner".to_string()));
+    }
     let ok = state.storage.runners().delete_runner(id).await?;
     if !ok {
         return Err(ApiError::NotFound("Runner 不存在".to_string()));
@@ -261,10 +267,13 @@ pub async fn complete_runner_task(
 
 pub async fn enqueue_runner_task(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(runner_id): Path<Uuid>,
     Json(req): Json<EnqueueRunnerTaskReq>,
 ) -> Result<Json<Value>, ApiError> {
+    if auth.platform_role != PlatformRole::PlatformAdmin {
+        return Err(ApiError::Forbidden("仅平台管理员可手动下发 Runner 任务".to_string()));
+    }
     let task = state
         .storage
         .runners()
@@ -284,9 +293,12 @@ pub async fn enqueue_runner_task(
 
 pub async fn list_runner_tasks(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(runner_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    if auth.platform_role != PlatformRole::PlatformAdmin {
+        return Err(ApiError::Forbidden("仅平台管理员可查看 Runner 任务队列".to_string()));
+    }
     let items = state.storage.runners().list_tasks(runner_id).await?;
     Ok(Json(json!({ "items": items })))
 }

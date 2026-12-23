@@ -37,6 +37,7 @@ impl From<RunEndpointReq> for TriggerRunReq {
             base_branch: req.base_branch,
             work_branch: req.work_branch,
             issue_id: req.issue_id,
+            sandbox_overrides: None,
         }
     }
 }

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use flow_domain::{PlatformRole, RbacAction};
-use flow_protocol::{CredentialScope, KnowledgeSearchHit, McpServerSpec, McpTransport, SkillSpec};
+use flow_protocol::{CredentialScope, McpServerSpec, McpTransport, SkillSpec};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -145,9 +145,34 @@ pub async fn create_knowledge_connector(
     Ok(Json(json!(row.summary())))
 }
 
+async fn authorize_connector_manage(
+    state: &AppState,
+    auth: &AuthUser,
+    conn: &flow_storage::KnowledgeConnectorRow,
+) -> Result<(), ApiError> {
+    match conn.scope.as_str() {
+        "project" => {
+            let pid = conn
+                .project_id
+                .ok_or_else(|| ApiError::Forbidden("连接器缺少项目归属".to_string()))?;
+            require_project_permission(state, auth, pid, RbacAction::EditWorkflowAndCatalog).await
+        }
+        "personal" => {
+            if conn.owner_user_id == Some(auth.user_id)
+                || auth.platform_role == PlatformRole::PlatformAdmin
+            {
+                Ok(())
+            } else {
+                Err(ApiError::Forbidden("仅拥有者或管理员可管理个人连接器".to_string()))
+            }
+        }
+        _ => crate::authz::require_platform_admin(auth),
+    }
+}
+
 pub async fn check_knowledge_connector(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let conn = state
@@ -156,14 +181,15 @@ pub async fn check_knowledge_connector(
         .get_connector(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("知识库连接器不存在".to_string()))?;
+    authorize_connector_manage(&state, &auth, &conn).await?;
 
     let status = if conn.base_url.is_empty() || conn.provider == "local" {
         "healthy"
     } else if conn.base_url.starts_with("http://") || conn.base_url.starts_with("https://") {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(3))
-            .build()
-            .unwrap_or_default();
+        crate::outbound_http::validate_outbound_url_async(&conn.base_url)
+            .await
+            .map_err(ApiError::BadRequest)?;
+        let client = crate::outbound_http::safe_http_client(3);
         if client.get(&conn.base_url).send().await.is_ok() {
             "healthy"
         } else {
@@ -183,7 +209,7 @@ pub async fn check_knowledge_connector(
 
 pub async fn toggle_knowledge_connector(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let conn = state
@@ -192,6 +218,7 @@ pub async fn toggle_knowledge_connector(
         .get_connector(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("连接器不存在".to_string()))?;
+    authorize_connector_manage(&state, &auth, &conn).await?;
     state
         .storage
         .knowledge()
@@ -202,9 +229,16 @@ pub async fn toggle_knowledge_connector(
 
 pub async fn delete_knowledge_connector(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    let conn = state
+        .storage
+        .knowledge()
+        .get_connector(id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("连接器不存在".to_string()))?;
+    authorize_connector_manage(&state, &auth, &conn).await?;
     let ok = state.storage.knowledge().delete_connector(id).await?;
     if !ok {
         return Err(ApiError::NotFound("连接器不存在".to_string()));
@@ -220,60 +254,13 @@ pub async fn search_knowledge(
     if req.query.trim().is_empty() {
         return Err(ApiError::BadRequest("检索关键词不能为空".to_string()));
     }
-    let connectors = state
-        .storage
-        .knowledge()
-        .list_connectors(req.project_id, Some(auth.user_id))
-        .await?;
-    let mut hits = Vec::new();
-    let q_lower = req.query.trim().to_ascii_lowercase();
-
-    for c in connectors {
-        if !c.enabled || req.connector_id.is_some_and(|cid| cid != c.id) {
-            continue;
-        }
-        let hay = format!("{} {} {} {}", c.name, c.description, c.kb_id, c.config_json)
-            .to_ascii_lowercase();
-        let score = if hay.contains(&q_lower) { 0.92 } else { 0.45 };
-        hits.push(KnowledgeSearchHit {
-            connector_id: c.id,
-            connector_name: c.name.clone(),
-            provider: c.provider.clone(),
-            title: format!("{} · {}", c.name, req.query.trim()),
-            source_path: format!("{}/{}", c.provider, c.kb_id),
-            snippet: if c.description.is_empty() {
-                format!(
-                    "知识库 {} ({}) 匹配查询「{}」",
-                    c.name,
-                    c.provider,
-                    req.query.trim()
-                )
-            } else {
-                format!("{} — 关联匹配「{}」", c.description, req.query.trim())
-            },
-            score,
-            updated_at: Some(c.updated_at),
-        });
-        let _ = state
-            .storage
-            .knowledge()
-            .record_usage(
-                c.id,
-                req.project_id,
-                Some(auth.user_id),
-                None,
-                "knowledge_search",
-                req.query.trim(),
-                1,
-                12,
-                "ok",
-            )
-            .await;
-        if hits.len() >= req.limit.max(1) {
-            break;
-        }
+    if let Some(pid) = req.project_id {
+        require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
     }
-    Ok(Json(json!({ "items": hits })))
+    Err(ApiError::NotImplemented(
+        "外部知识库真实检索 provider 尚未接入，为避免返回伪造评分命中，当前已拒绝模拟检索"
+            .to_string(),
+    ))
 }
 
 #[derive(Deserialize, Default)]

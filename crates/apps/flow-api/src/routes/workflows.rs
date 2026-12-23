@@ -216,6 +216,8 @@ pub async fn get_workflow(
         .ok_or_else(|| ApiError::NotFound("工作流不存在".to_string()))?;
     if let Some(pid) = wf.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
+    } else if wf.published_revision.is_none() {
+        crate::authz::require_platform_admin(&auth)?;
     }
     let revisions = state.storage.workflows().list_revisions(wf.id).await?;
     Ok(Json(serde_json::json!({

@@ -340,6 +340,89 @@ impl UsersRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(())
     }
+
+    /// 吊销指定用户的全部有效刷新会话（禁用账号或重置密码时联动调用）。
+    pub async fn revoke_all_user_sessions(&self, user_id: Uuid) -> Result<u64, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let n = client
+            .execute(
+                "UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
+                &[&user_id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(n)
+    }
+
+    /// 吊销指定用户的全部有效 API Token（禁用账号时联动调用）。
+    pub async fn revoke_all_user_api_tokens(&self, user_id: Uuid) -> Result<u64, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let n = client
+            .execute(
+                "UPDATE api_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
+                &[&user_id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(n)
+    }
+
+    /// 在 PostgreSQL 事务级咨询锁保护下创建用户，若当前用户数为 0 且允许提升，则原子赋予首个管理员角色。
+    pub async fn create_user_serialized(
+        &self,
+        email: &str,
+        display_name: &str,
+        password_hash: &str,
+        promote_first_admin: bool,
+    ) -> Result<UserRow, StorageError> {
+        let mut client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        // 固定咨询锁键，防止并发注册产生多个首个 platform_admin。
+        tx.execute("SELECT pg_advisory_xact_lock(720419001)", &[])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let count: i64 = tx
+            .query_one("SELECT COUNT(*) FROM users", &[])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?
+            .get(0);
+        let role = if promote_first_admin && count == 0 {
+            "platform_admin"
+        } else {
+            "user"
+        };
+        let id = Uuid::new_v4();
+        let row = tx
+            .query_one(
+                r#"
+                INSERT INTO users (id, email, display_name, password_hash, platform_role)
+                VALUES ($1, $2, $3, $4, $5)
+                RETURNING id, email, display_name, password_hash, platform_role, is_active, created_at, updated_at
+                "#,
+                &[&id, &email, &display_name, &password_hash, &role],
+            )
+            .await
+            .map_err(map_pg_err)?;
+        tx.commit()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(UserRow::from_row(&row))
+    }
 }
 
 pub(crate) fn map_pg_err(err: tokio_postgres::Error) -> StorageError {

@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: zhuye_flow
       POSTGRES_USER: zhuye_flow
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-zhuye_flow_dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -22,10 +22,12 @@ services:
     ports:
       - "${ZHUYE_FLOW_PORT:-8090}:8090"
     environment:
-      DATABASE_URL: postgres://zhuye_flow:${POSTGRES_PASSWORD:-zhuye_flow_dev}@postgres:5432/zhuye_flow
-      ZHUYE_FLOW_MASTER_KEY: ${ZHUYE_FLOW_MASTER_KEY:-dev-master-key}
-      ZHUYE_FLOW_JWT_SECRET: ${ZHUYE_FLOW_JWT_SECRET:-dev-jwt-secret}
-      ZHUYE_FLOW_ALLOW_SIGNUP: ${ZHUYE_FLOW_ALLOW_SIGNUP:-true}
+      DATABASE_URL: postgres://zhuye_flow:${POSTGRES_PASSWORD:-}@postgres:5432/zhuye_flow
+      ZHUYE_FLOW_MASTER_KEY: ${ZHUYE_FLOW_MASTER_KEY:-}
+      ZHUYE_FLOW_JWT_SECRET: ${ZHUYE_FLOW_JWT_SECRET:-}
+      ZHUYE_FLOW_ALLOW_SIGNUP: ${ZHUYE_FLOW_ALLOW_SIGNUP:-false}
+      ZHUYE_FLOW_COOKIE_SECURE: ${ZHUYE_FLOW_COOKIE_SECURE:-false}
+      ZHUYE_FLOW_CORS_ORIGINS: ${ZHUYE_FLOW_CORS_ORIGINS:-}
       ZHUYE_FLOW_ARTIFACT_DIR: /data/artifacts
     volumes:
       - artifact_data:/data/artifacts
@@ -39,8 +41,8 @@ services:
     restart: unless-stopped
     command: ["zhuye-flow", "worker", "--concurrency", "${WORKER_CONCURRENCY:-4}"]
     environment:
-      DATABASE_URL: postgres://zhuye_flow:${POSTGRES_PASSWORD:-zhuye_flow_dev}@postgres:5432/zhuye_flow
-      ZHUYE_FLOW_MASTER_KEY: ${ZHUYE_FLOW_MASTER_KEY:-dev-master-key}
+      DATABASE_URL: postgres://zhuye_flow:${POSTGRES_PASSWORD:-}@postgres:5432/zhuye_flow
+      ZHUYE_FLOW_MASTER_KEY: ${ZHUYE_FLOW_MASTER_KEY:-}
       ZHUYE_FLOW_ARTIFACT_DIR: /data/artifacts
       ZHUYE_FLOW_WORKSPACE_ROOT: /data/workspaces
       ZHUYE_FLOW_SANDBOX_IMAGE: ${ZHUYE_FLOW_SANDBOX_IMAGE:-zhuye-flow-sandbox:latest}

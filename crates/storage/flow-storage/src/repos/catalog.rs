@@ -308,4 +308,74 @@ impl CatalogRepo {
             })
             .collect())
     }
+
+    /// 按主键精确读取 Agent 角色（供删改与修订鉴权前核对归属）。
+    pub async fn get_role_by_id(&self, id: Uuid) -> Result<Option<AgentRoleRow>, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = client
+            .query_opt(
+                "SELECT id, project_id, key, name, description, default_harness, default_model, default_effort, spec_json, revision, is_builtin, created_at, updated_at FROM agent_roles WHERE id = $1",
+                &[&id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(row.as_ref().map(AgentRoleRow::from_row))
+    }
+
+    /// 按主键精确读取技能资产（供删改鉴权前核对归属）。
+    pub async fn get_skill_by_id(&self, id: Uuid) -> Result<Option<SkillRow>, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = client
+            .query_opt(
+                "SELECT id, project_id, key, name, content, files_json, is_builtin, created_at, updated_at FROM skills WHERE id = $1",
+                &[&id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(row.map(|r| SkillRow {
+            id: r.get("id"),
+            project_id: r.get("project_id"),
+            key: r.get("key"),
+            name: r.get("name"),
+            content: r.get("content"),
+            files_json: r.get("files_json"),
+            is_builtin: r.get("is_builtin"),
+            created_at: r.get("created_at"),
+            updated_at: r.get("updated_at"),
+        }))
+    }
+
+    /// 按主键精确读取 MCP Server 资产（供删改与探针鉴权前核对归属）。
+    pub async fn get_mcp_by_id(&self, id: Uuid) -> Result<Option<McpServerRow>, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = client
+            .query_opt(
+                "SELECT id, project_id, key, name, spec_json, is_builtin, created_at, updated_at FROM mcp_servers WHERE id = $1",
+                &[&id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(row.map(|r| McpServerRow {
+            id: r.get("id"),
+            project_id: r.get("project_id"),
+            key: r.get("key"),
+            name: r.get("name"),
+            spec_json: r.get("spec_json"),
+            is_builtin: r.get("is_builtin"),
+            created_at: r.get("created_at"),
+            updated_at: r.get("updated_at"),
+        }))
+    }
 }

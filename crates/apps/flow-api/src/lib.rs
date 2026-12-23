@@ -2,7 +2,10 @@
 //! `flow-api` —— 控制面 HTTP + SSE 服务（严格隔离，不依赖任何执行面 crate）。
 
 pub mod auth;
+pub mod auth_policy;
+pub mod authz;
 pub mod error;
+pub mod outbound_http;
 pub mod router_ext;
 pub mod routes;
 
@@ -333,10 +336,50 @@ pub fn build_router(state: AppState) -> Router {
             "/workflow-metrics",
             get(routes::analytics::get_workflow_metrics),
         )
-        .route("/mcp", post(routes::mcp_gateway::handle_mcp_rpc))
+        .route(
+            "/mcp",
+            post(|| async { axum::response::Redirect::permanent("/mcp") }),
+        )
         .route("/audit-logs", get(routes::ops::list_audit_logs))
         .route("/system/openapi.json", get(routes::ops::openapi_spec));
     let api = router_ext::mount_extended_routes(api);
+
+    let allowed_origins = auth_policy::parse_allowed_cors_origins();
+    let cors = if allowed_origins.is_empty() {
+        CorsLayer::new()
+            .allow_methods([
+                axum::http::Method::GET,
+                axum::http::Method::POST,
+                axum::http::Method::PUT,
+                axum::http::Method::DELETE,
+                axum::http::Method::OPTIONS,
+            ])
+            .allow_headers([
+                axum::http::header::AUTHORIZATION,
+                axum::http::header::CONTENT_TYPE,
+                axum::http::header::ACCEPT,
+            ])
+    } else {
+        let origins: Vec<axum::http::HeaderValue> = allowed_origins
+            .iter()
+            .filter_map(|o| o.parse().ok())
+            .collect();
+        CorsLayer::new()
+            .allow_origin(origins)
+            .allow_credentials(true)
+            .allow_methods([
+                axum::http::Method::GET,
+                axum::http::Method::POST,
+                axum::http::Method::PUT,
+                axum::http::Method::DELETE,
+                axum::http::Method::OPTIONS,
+            ])
+            .allow_headers([
+                axum::http::header::AUTHORIZATION,
+                axum::http::header::CONTENT_TYPE,
+                axum::http::header::ACCEPT,
+            ])
+    };
 
     let mut router = Router::new()
         .route("/healthz", get(healthz))
@@ -346,7 +389,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .nest("/api/v1", api)
         .with_state(state.clone())
-        .layer(CorsLayer::permissive());
+        .layer(cors);
 
     if let Some(dir) = &state.config.static_dir {
         let index = dir.join("index.html");

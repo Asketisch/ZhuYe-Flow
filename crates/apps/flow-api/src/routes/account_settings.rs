@@ -237,7 +237,14 @@ pub async fn disable_platform_account(
     if !ok {
         return Err(ApiError::NotFound("用户不存在".to_string()));
     }
-    Ok(Json(json!({ "user_id": uid, "is_active": false })))
+    let revoked_sessions = state.storage.users().revoke_all_user_sessions(uid).await?;
+    let revoked_tokens = state.storage.users().revoke_all_user_api_tokens(uid).await?;
+    Ok(Json(json!({
+        "user_id": uid,
+        "is_active": false,
+        "revoked_sessions": revoked_sessions,
+        "revoked_tokens": revoked_tokens,
+    })))
 }
 
 pub async fn enable_platform_account(
@@ -268,9 +275,7 @@ pub async fn reset_account_password(
     if auth.platform_role != PlatformRole::PlatformAdmin && uid != auth.user_id {
         return Err(ApiError::Forbidden("无权重置其他账号密码".to_string()));
     }
-    if req.password.len() < 8 {
-        return Err(ApiError::BadRequest("新密码长度至少 8 位".to_string()));
-    }
+    flow_domain::validate_password_strength(&req.password).map_err(ApiError::BadRequest)?;
     let hash = hash_password(&req.password)?;
     let ok = state
         .storage
@@ -280,13 +285,15 @@ pub async fn reset_account_password(
     if !ok {
         return Err(ApiError::NotFound("用户不存在".to_string()));
     }
+    let _ = state.storage.users().revoke_all_user_sessions(uid).await?;
     Ok(Json(json!({ "reset": true, "user_id": uid })))
 }
 
 pub async fn list_host_trust(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
 ) -> Result<Json<Value>, ApiError> {
+    crate::authz::require_platform_admin(&auth)?;
     let items = state.storage.tokens_creds().list_host_trust().await?;
     Ok(Json(json!({ "items": items })))
 }

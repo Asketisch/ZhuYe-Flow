@@ -66,9 +66,10 @@ fn default_canary_20() -> i32 {
 
 pub async fn get_run_eval(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(run_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    crate::routes::runs::load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject).await?;
     if let Some(existing) = state
         .storage
         .eval_evolution()
@@ -77,20 +78,21 @@ pub async fn get_run_eval(
     {
         return Ok(Json(json!(existing)));
     }
-    evaluate_run_now(State(state), _auth, Path(run_id)).await
+    evaluate_run_now(State(state), auth, Path(run_id)).await
 }
 
 pub async fn evaluate_run_now(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(run_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    let run = state
-        .storage
-        .runs()
-        .get_by_id(run_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("Run 不存在".to_string()))?;
+    let run = crate::routes::runs::load_authorized_run(
+        &state,
+        &auth,
+        run_id,
+        RbacAction::ReadProject,
+    )
+    .await?;
     let node_runs = state.storage.runs().list_node_runs(run_id).await?;
     let artifacts = state
         .storage
@@ -189,9 +191,13 @@ pub async fn apply_run_eval_recommendation(
         .get_by_id(run_id)
         .await?
         .ok_or_else(|| ApiError::NotFound("Run 不存在".to_string()))?;
-    if let Some(pid) = run.project_id {
-        require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
-    }
+    crate::authz::require_project_or_admin(
+        &state,
+        &auth,
+        run.project_id,
+        RbacAction::EditWorkflowAndCatalog,
+    )
+    .await?;
     if let Some(pid) = run.project_id {
         let _ = state
             .storage
@@ -348,31 +354,10 @@ pub async fn replay_proposal(
         RbacAction::EditWorkflowAndCatalog,
     )
     .await?;
-    let base_sr = p
-        .baseline_metrics_json
-        .get("success_rate")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.8);
-    let replay_metrics = json!({
-        "replayed_cases": 5,
-        "passed_cases": 5,
-        "projected_success_rate": (base_sr + 0.12).min(1.0),
-        "token_delta_pct": -11.5,
-    });
-    let row = state
-        .storage
-        .eval_evolution()
-        .update_proposal_status(
-            proposal_id,
-            "pending_review",
-            None,
-            Some(replay_metrics),
-            Some(json!([])),
-            None,
-        )
-        .await?
-        .ok_or_else(|| ApiError::NotFound("提案不存在".to_string()))?;
-    Ok(Json(json!(row)))
+    let _ = p;
+    Err(ApiError::NotImplemented(
+        "RSI 提案真实回放引擎尚未接入，为避免写入伪造指标，当前已拒绝执行模拟回放".to_string(),
+    ))
 }
 
 pub async fn canary_proposal(

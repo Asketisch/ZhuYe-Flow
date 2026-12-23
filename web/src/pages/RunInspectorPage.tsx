@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fetchSseStream, flowApi, getStoredToken } from "../api/client";
+import { apiFetchBlob, apiFetchText, fetchSseStream, flowApi } from "../api/client";
 import { flowExtApi } from "../api/clientExt";
 import { FlowCanvas } from "../components/FlowCanvas";
 import { JumpBackModal } from "../components/JumpBackModal";
@@ -235,13 +235,8 @@ export function RunInspectorPage({
       /\.(md|txt|json|toml|ts|tsx|rs|py|yaml|yml|log|csv|diff)$/i.test(a.relative_path);
     if (!isTextLike) return;
     try {
-      const token = getStoredToken();
-      const resp = await fetch(`/api/v1/artifacts/${a.id}/preview`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (resp.ok) {
-        setArtifactText(await resp.text());
-      }
+      const txt = await apiFetchText(`/artifacts/${a.id}/preview`);
+      setArtifactText(txt);
     } catch {
       // 回退到 iframe
     }
@@ -250,12 +245,7 @@ export function RunInspectorPage({
   async function downloadLogsAuthorized() {
     if (!run) return;
     try {
-      const token = getStoredToken();
-      const resp = await fetch(`/api/v1/runs/${run.id}/logs.txt`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const blob = await resp.blob();
+      const blob = await apiFetchBlob(`/runs/${run.id}/logs.txt`);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;

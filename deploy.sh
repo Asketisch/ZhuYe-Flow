@@ -46,28 +46,44 @@ compose() {
   docker compose -f "$COMPOSE_FILE" "$@"
 }
 
+validate_env_secrets() {
+  local key val
+  for key in POSTGRES_PASSWORD ZHUYE_FLOW_MASTER_KEY ZHUYE_FLOW_JWT_SECRET; do
+    val="$(read_env_var "$key" "")"
+    if [[ -z "$val" ]] || [[ "$val" == *change_me* ]] || [[ "$val" == *change-me* ]] || [[ "$val" == replace_with_* ]] || [[ "$val" == "dev-jwt-secret" ]] || [[ "$val" == "dev-master-key" ]] || [[ "$val" == "zhuye_flow_dev" ]]; then
+      fail "${ENV_FILE} 中的 ${key} 尚未替换为强随机值，已拒绝继续启动。"
+    fi
+  done
+}
+
 ensure_env_file() {
   if [[ -f "$ENV_FILE" ]]; then
+    validate_env_secrets
     return 0
   fi
   if [[ -f .env.example ]]; then
     cp .env.example "$ENV_FILE"
     if command -v openssl >/dev/null 2>&1; then
-      local master_key jwt_secret
+      local pg_pass master_key jwt_secret
+      pg_pass="$(openssl rand -hex 24)"
       master_key="$(openssl rand -hex 32)"
       jwt_secret="$(openssl rand -hex 32)"
       python3 -c '
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 txt = p.read_text(encoding="utf-8")
-txt = txt.replace("replace_with_32_byte_hex_or_base64_master_key", sys.argv[2])
-txt = txt.replace("replace_with_random_jwt_signing_secret", sys.argv[3])
+txt = txt.replace("change_me_postgres_password", sys.argv[2])
+txt = txt.replace("replace_with_32_byte_hex_or_base64_master_key", sys.argv[3])
+txt = txt.replace("replace_with_random_jwt_signing_secret", sys.argv[4])
 p.write_text(txt, encoding="utf-8")
-' "$ENV_FILE" "$master_key" "$jwt_secret"
+' "$ENV_FILE" "$pg_pass" "$master_key" "$jwt_secret"
+    else
+      fail "未检测到 openssl，请手动创建 ${ENV_FILE} 并填入强随机 POSTGRES_PASSWORD、ZHUYE_FLOW_MASTER_KEY 与 ZHUYE_FLOW_JWT_SECRET。"
     fi
-    log "已基于 .env.example 生成 ${ENV_FILE}（请按需修改其中的数据库口令与端口）。"
+    validate_env_secrets
+    log "已基于 .env.example 生成 ${ENV_FILE} 并填入随机数据库口令与安全密钥。"
   else
-    log "未找到 ${ENV_FILE} 与 .env.example，将使用 compose.yaml 内置默认环境变量。"
+    fail "未找到 ${ENV_FILE} 与 .env.example，拒绝使用默认弱密钥启动。"
   fi
 }
 

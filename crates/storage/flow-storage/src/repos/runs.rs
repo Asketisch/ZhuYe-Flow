@@ -177,6 +177,30 @@ impl RunsRepo {
         Ok(rows.iter().map(RunRow::from_row).collect())
     }
 
+    /// 按多个项目 ID 一次性查询最新运行记录（消除仪表盘列表 N+1 查询）。
+    pub async fn list_for_projects(
+        &self,
+        project_ids: &[Uuid],
+        limit: i64,
+    ) -> Result<Vec<RunRow>, StorageError> {
+        if project_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT {RUN_COLS} FROM runs WHERE project_id = ANY($1) ORDER BY created_at DESC LIMIT $2"
+        );
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let rows = client
+            .query(&sql, &[&project_ids, &limit.clamp(1, 200)])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(rows.iter().map(RunRow::from_row).collect())
+    }
+
     /// 原子认领一个可调度或租约过期的 Run（防并发重复认领与脑裂）。
     pub async fn claim_next_run(
         &self,

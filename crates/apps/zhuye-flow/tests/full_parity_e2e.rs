@@ -94,6 +94,10 @@ async fn full_platform_parity_e2e() {
     let client = reqwest::Client::new();
     let sfx = Uuid::new_v4().simple().to_string();
 
+    // 本 E2E 测试自助注册流程，显式开启开发注册开关。
+    unsafe {
+        std::env::set_var("ZHUYE_FLOW_ALLOW_SIGNUP", "true");
+    }
     // 1. 注册管理员与普通成员
     let reg_admin = client
         .post(format!("{base}/api/v1/auth/register"))
@@ -204,17 +208,15 @@ async fn full_platform_parity_e2e() {
             .unwrap()["status"],
         "healthy"
     );
-    let search_hits: Value = client
+    let search_status = client
         .post(format!("{base}/api/v1/knowledge/search"))
         .bearer_auth(&admin_jwt)
         .json(&json!({ "project_id": pid, "query": "架构" }))
         .send()
         .await
         .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(!search_hits["items"].as_array().unwrap().is_empty());
+        .status();
+    assert_eq!(search_status, 501, "未接入外部 provider 前检索应返回 501");
 
     assert_eq!(
         client

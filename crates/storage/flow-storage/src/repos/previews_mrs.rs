@@ -289,6 +289,20 @@ impl PreviewsMrsRepo {
         Ok(rows.iter().map(MrDeliveryRow::from_row).collect())
     }
 
+    /// 按主键读取 MR 交付记录（供状态同步前校验项目权限）。
+    pub async fn get_mr_delivery(&self, id: Uuid) -> Result<Option<MrDeliveryRow>, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let r = client
+            .query_opt("SELECT * FROM mr_deliveries WHERE id = $1", &[&id])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(r.as_ref().map(MrDeliveryRow::from_row))
+    }
+
     pub async fn update_mr_status(
         &self,
         id: Uuid,

@@ -64,6 +64,19 @@ pub(crate) async fn start_workflow_run_internal(
 
     if let Some(pid) = wf.project_id {
         require_project_permission(state, auth, pid, RbacAction::TriggerAndOperateRun).await?;
+    } else {
+        crate::authz::require_platform_admin(auth)?;
+    }
+    if req.skip_preflight {
+        if let Some(pid) = wf.project_id {
+            require_project_permission(state, auth, pid, RbacAction::EditWorkflowAndCatalog)
+                .await
+                .map_err(|_| {
+                    ApiError::Forbidden("仅项目 Maintainer 或管理员可跳过预检".to_string())
+                })?;
+        } else {
+            crate::authz::require_platform_admin(auth)?;
+        }
     }
     if let Some(ref patch) = req.sandbox_overrides {
         let base_spec: flow_protocol::SandboxSpec = serde_json::from_value(
@@ -120,32 +133,24 @@ pub async fn list_runs(
     auth: AuthUser,
     Query(q): Query<ListRunsQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
     if let Some(pid) = q.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
-        let items = state
-            .storage
-            .runs()
-            .list_for_project(Some(pid), q.limit.unwrap_or(50))
-            .await?;
+        let items = state.storage.runs().list_for_project(Some(pid), limit).await?;
         return Ok(Json(serde_json::json!({ "items": items })));
     }
     let is_admin = auth.platform_role == PlatformRole::PlatformAdmin;
+    if is_admin {
+        let items = state.storage.runs().list_for_project(None, limit).await?;
+        return Ok(Json(serde_json::json!({ "items": items })));
+    }
     let projects = state
         .storage
         .projects()
-        .list_for_user(auth.user_id, is_admin)
+        .list_for_user(auth.user_id, false)
         .await?;
-    let mut items = Vec::new();
-    for p in projects {
-        let mut sub = state
-            .storage
-            .runs()
-            .list_for_project(Some(p.id), q.limit.unwrap_or(20))
-            .await?;
-        items.append(&mut sub);
-    }
-    items.sort_by_key(|a| std::cmp::Reverse(a.created_at));
-    items.truncate(q.limit.unwrap_or(50) as usize);
+    let ids: Vec<Uuid> = projects.into_iter().map(|p| p.id).collect();
+    let items = state.storage.runs().list_for_projects(&ids, limit).await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
 

@@ -14,6 +14,7 @@ pub mod inheritance;
 pub mod input_validation;
 pub mod manager_policy;
 pub mod notify;
+pub mod outbound;
 pub mod preflight;
 pub mod preview_truncate;
 pub mod pricing;
@@ -21,6 +22,7 @@ pub mod rbac;
 pub mod run_eval;
 pub mod sandbox_policy;
 pub mod sanitize;
+pub mod security;
 pub mod template;
 pub mod toml_codec;
 pub mod vault;
@@ -48,6 +50,10 @@ pub use manager_policy::{
 pub use notify::{
     NotifyTemplateVars, build_channel_payload, hmac_sha256_hex, render_notification_text,
 };
+pub use outbound::{
+    MAX_OUTBOUND_RESPONSE_BYTES, allow_private_http_from_env, parse_http_url_authority,
+    validate_outbound_url,
+};
 pub use preflight::{
     ExtendedPreflightInput, run_preflight, run_preflight_extended, run_preflight_with_sandboxes,
 };
@@ -67,6 +73,10 @@ pub use sandbox_policy::{
     validate_sandbox_spec,
 };
 pub use sanitize::{redact_json_value, redact_secrets};
+pub use security::{
+    MIN_PASSWORD_LEN, constant_time_eq, is_weak_or_placeholder_secret, pat_scope_allows,
+    validate_password_strength,
+};
 pub use template::{
     RenderedNodeScope, TemplateError, eval_skip_condition_strict, render_str_strict,
     render_value_strict, resolve_node_scope,

@@ -1,0 +1,114 @@
+#![deny(warnings)]
+//! 认证运行策略与轻量滑窗限流（注册开关、开发模式判定、登录/注册防爆破）。
+
+use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use axum::http::HeaderMap;
+
+use crate::error::ApiError;
+
+/// 判断当前是否显式启用开放注册（`ZHUYE_FLOW_ALLOW_SIGNUP=true`，默认关闭）。
+pub fn is_signup_allowed() -> bool {
+    matches!(
+        std::env::var("ZHUYE_FLOW_ALLOW_SIGNUP").as_deref(),
+        Ok("1") | Ok("true") | Ok("TRUE") | Ok("yes") | Ok("YES")
+    )
+}
+
+/// 进程内滑动窗口限流器（按 IP / 账号键限频）。
+struct RateLimiter {
+    window: Duration,
+    max_hits: usize,
+    buckets: Mutex<HashMap<String, VecDeque<Instant>>>,
+}
+
+impl RateLimiter {
+    fn new(window_secs: u64, max_hits: usize) -> Self {
+        Self {
+            window: Duration::from_secs(window_secs),
+            max_hits,
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn check_and_record(&self, key: &str) -> bool {
+        let now = Instant::now();
+        let Ok(mut map) = self.buckets.lock() else {
+            return true;
+        };
+        if map.len() > 8192 {
+            let w = self.window;
+            map.retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) <= w));
+        }
+        let q = map.entry(key.to_string()).or_default();
+        while q.front().is_some_and(|t| now.duration_since(*t) > self.window) {
+            q.pop_front();
+        }
+        if q.len() >= self.max_hits {
+            return false;
+        }
+        q.push_back(now);
+        true
+    }
+}
+
+fn login_limiter() -> &'static RateLimiter {
+    static L: OnceLock<RateLimiter> = OnceLock::new();
+    let max_hits = std::env::var("ZHUYE_FLOW_AUTH_RATE_LIMIT")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(20);
+    L.get_or_init(|| RateLimiter::new(60, max_hits))
+}
+
+fn extract_client_key(headers: &HeaderMap, peer: Option<IpAddr>) -> String {
+    if let Some(xff) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return xff.to_string();
+    }
+    peer.map_or_else(|| "unknown".to_string(), |ip| ip.to_string())
+}
+
+/// 对登录 / 注册 / 刷新接口执行滑窗限流，超限时返回 `429 Too Many Requests`。
+pub(crate) fn enforce_auth_rate_limit(
+    action: &str,
+    headers: &HeaderMap,
+    account_hint: Option<&str>,
+) -> Result<(), ApiError> {
+    let client_ip = extract_client_key(headers, None);
+    let ip_key = format!("{action}:ip:{client_ip}");
+    if !login_limiter().check_and_record(&ip_key) {
+        return Err(ApiError::TooManyRequests(
+            "认证请求过于频繁，请稍后再试".to_string(),
+        ));
+    }
+    if let Some(acc) = account_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        let acc_key = format!("{action}:acc:{}", acc.to_ascii_lowercase());
+        if !login_limiter().check_and_record(&acc_key) {
+            return Err(ApiError::TooManyRequests(
+                "该账号认证尝试过于频繁，请稍后再试".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 从 `ApiError` 检查是否需要补充 `TooManyRequests`——若未定义则由 `error.rs` 扩展。
+pub(crate) fn parse_allowed_cors_origins() -> Vec<String> {
+    std::env::var("ZHUYE_FLOW_CORS_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}

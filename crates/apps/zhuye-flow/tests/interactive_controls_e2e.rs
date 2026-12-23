@@ -96,6 +96,9 @@ async fn interactive_pause_input_breakpoints_and_jump_e2e() {
     let client = reqwest::Client::new();
     let suffix = Uuid::new_v4().simple().to_string();
 
+    unsafe {
+        std::env::set_var("ZHUYE_FLOW_ALLOW_SIGNUP", "true");
+    }
     let owner_reg: Value = client
         .post(format!("{base}/api/v1/auth/register"))
         .json(&json!({

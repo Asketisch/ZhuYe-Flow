@@ -290,6 +290,41 @@ impl RunnersRepo {
         Ok(rows.iter().map(RunnerRow::from_row).collect())
     }
 
+    /// 按用户身份作用域列出可见执行机：非管理员未传项目时仅返回本人所属项目、云池与共享 Runner。
+    pub async fn list_runners_for_user(
+        &self,
+        user_id: Uuid,
+        is_admin: bool,
+        project_id: Option<Uuid>,
+    ) -> Result<Vec<RunnerRow>, StorageError> {
+        if is_admin || project_id.is_some() {
+            return self.list_runners(project_id).await;
+        }
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let rows = client
+            .query(
+                r#"
+                SELECT DISTINCT r.* FROM runners r
+                LEFT JOIN project_members pm ON pm.project_id = r.project_id AND pm.user_id = $1
+                WHERE r.is_cloud_pool = TRUE
+                   OR pm.user_id IS NOT NULL
+                   OR EXISTS (
+                       SELECT 1 FROM project_members pm2
+                       WHERE pm2.user_id = $1 AND r.shared_project_ids ? pm2.project_id::text
+                   )
+                ORDER BY r.created_at DESC
+                "#,
+                &[&user_id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(rows.iter().map(RunnerRow::from_row).collect())
+    }
+
     pub async fn update_runner_settings(
         &self,
         id: Uuid,

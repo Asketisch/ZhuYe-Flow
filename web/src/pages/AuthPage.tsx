@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { flowApi, setStoredSession } from "../api/client";
+import { flowApi } from "../api/client";
 import { IconMoon, IconSun } from "../components/ui/Icons";
 import type { I18nDict, Locale } from "../i18n/translations";
 import type { UserInfo } from "../types/flow";
@@ -37,7 +37,6 @@ export function AuthPage({
         mode === "login"
           ? await flowApi.login(email, password)
           : await flowApi.register(email, displayName || email.split("@")[0], password);
-      setStoredSession(res.access_token, res.refresh_token);
       onAuthenticated(res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

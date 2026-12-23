@@ -21,6 +21,10 @@ pub enum ApiError {
     Conflict(String),
     #[error("请求参数错误: {0}")]
     BadRequest(String),
+    #[error("请求过于频繁: {0}")]
+    TooManyRequests(String),
+    #[error("功能暂未实现: {0}")]
+    NotImplemented(String),
     #[error("内部服务错误: {0}")]
     Internal(String),
 }
@@ -33,6 +37,8 @@ impl IntoResponse for ApiError {
             Self::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             Self::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
             Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
+            Self::TooManyRequests(_) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            Self::NotImplemented(_) => (StatusCode::NOT_IMPLEMENTED, "not_implemented"),
             Self::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
         };
         let body = Json(json!({

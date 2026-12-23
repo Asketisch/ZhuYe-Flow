@@ -136,7 +136,7 @@ async fn serve_preview_file_inner(
     } else {
         clean.to_string()
     };
-    if rel.contains("..") {
+    if flow_storage::blob_store::safe_join_under_root(std::path::Path::new("."), &rel).is_err() {
         return Err(ApiError::BadRequest("非法路径".to_string()));
     }
     let uri = format!("{}/{}", prev.storage_prefix, rel);
@@ -152,6 +152,13 @@ async fn serve_preview_file_inner(
     Ok(Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header("Referrer-Policy", "no-referrer")
+        // 同源站点预览严禁同时授予 allow-scripts 与 allow-same-origin，默认完全隔离脚本执行。
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:;",
+        )
         .body(Body::from(bytes))
         .unwrap_or_else(|_| Response::new(Body::empty())))
 }
@@ -180,15 +187,13 @@ pub async fn takeover_run(
     auth: AuthUser,
     Path(run_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    let run = state
-        .storage
-        .runs()
-        .get_by_id(run_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("Run 不存在".to_string()))?;
-    if let Some(pid) = run.project_id {
-        require_project_permission(&state, &auth, pid, RbacAction::TriggerAndOperateRun).await?;
-    }
+    crate::routes::runs::load_authorized_run(
+        &state,
+        &auth,
+        run_id,
+        RbacAction::TriggerAndOperateRun,
+    )
+    .await?;
     let _ = state
         .storage
         .runs()
@@ -208,15 +213,13 @@ pub async fn release_run(
     auth: AuthUser,
     Path(run_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    let run = state
-        .storage
-        .runs()
-        .get_by_id(run_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("Run 不存在".to_string()))?;
-    if let Some(pid) = run.project_id {
-        require_project_permission(&state, &auth, pid, RbacAction::TriggerAndOperateRun).await?;
-    }
+    crate::routes::runs::load_authorized_run(
+        &state,
+        &auth,
+        run_id,
+        RbacAction::TriggerAndOperateRun,
+    )
+    .await?;
     let _ = state
         .storage
         .runs()
@@ -407,10 +410,18 @@ pub async fn create_mr(
 
 pub async fn sync_mr_status(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(id): Path<Uuid>,
     Json(req): Json<SyncMrReq>,
 ) -> Result<Json<Value>, ApiError> {
+    let mr = state
+        .storage
+        .previews_mrs()
+        .get_mr_delivery(id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("MR 交付记录不存在".to_string()))?;
+    require_project_permission(&state, &auth, mr.project_id, RbacAction::TriggerAndOperateRun)
+        .await?;
     let status = req.status.as_deref().unwrap_or("merged");
     if !matches!(status, "open" | "merged" | "closed" | "conflict") {
         return Err(ApiError::BadRequest(

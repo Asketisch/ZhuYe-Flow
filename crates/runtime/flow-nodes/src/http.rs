@@ -16,13 +16,24 @@ use crate::{NodeError, NodeExecutor, NodeOutput, NodeRunContext, resolve_timeout
 /// 出站 HTTP 请求执行器。
 pub struct HttpExecutor {
     client: reqwest::Client,
+    allow_private: bool,
 }
 
 impl HttpExecutor {
-    /// 构建可复用的 HTTP 客户端。
+    /// 构建可复用的 HTTP 客户端（默认拒绝私网/回环/元数据地址与自动重定向）。
     pub fn new() -> Self {
+        Self::with_allow_private(flow_domain::allow_private_http_from_env())
+    }
+
+    /// 显式指定是否放行私网/回环地址（供受控内网或离线单元测试使用）。
+    pub fn with_allow_private(allow_private: bool) -> Self {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_default();
         Self {
-            client: reqwest::Client::new(),
+            client,
+            allow_private,
         }
     }
 }
@@ -31,6 +42,23 @@ impl Default for HttpExecutor {
     fn default() -> Self {
         Self::new()
     }
+}
+
+async fn read_body_bounded(mut resp: reqwest::Response, max_bytes: usize) -> Result<String, NodeError> {
+    let mut buf = Vec::with_capacity(max_bytes.min(8192));
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| NodeError::Execution(format!("读取 HTTP 响应流失败: {e}")))?
+    {
+        if buf.len() + chunk.len() > max_bytes {
+            return Err(NodeError::Execution(format!(
+                "HTTP 响应体超出安全上限 ({max_bytes} 字节)"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 #[async_trait]
@@ -95,6 +123,15 @@ impl NodeExecutor for HttpExecutor {
             }
             (resp.status_code, resp.body)
         } else {
+            let url_owned = url.to_string();
+            let allow_private = self.allow_private;
+            tokio::task::spawn_blocking(move || {
+                flow_domain::validate_outbound_url(&url_owned, allow_private)
+            })
+            .await
+            .map_err(|e| NodeError::Execution(format!("URL 校验任务失败: {e}")))?
+            .map_err(NodeError::Execution)?;
+
             let mut req = self.client.request(method, url).timeout(timeout);
             if let Some(headers) = ctx
                 .rendered_config
@@ -119,10 +156,7 @@ impl NodeExecutor for HttpExecutor {
                 res = send_fut => res.map_err(|e| NodeError::Execution(format!("HTTP 请求失败: {e}")))?,
             };
             let code = resp.status().as_u16();
-            let text = resp
-                .text()
-                .await
-                .map_err(|e| NodeError::Execution(format!("读取 HTTP 响应失败: {e}")))?;
+            let text = read_body_bounded(resp, flow_domain::MAX_OUTBOUND_RESPONSE_BYTES).await?;
             (code, text)
         };
         let (clean_body, body_truncated) = flow_domain::truncate_preview_utf8(
@@ -275,8 +309,74 @@ mod tests {
             event_tx: tx,
             cancel: CancellationToken::new(),
         };
-        let out = HttpExecutor::new().execute(&node, ctx).await.unwrap();
+        let out = HttpExecutor::with_allow_private(true)
+            .execute(&node, ctx)
+            .await
+            .unwrap();
         assert_eq!(out.outputs.get("status").unwrap(), &serde_json::json!(201));
         assert_eq!(out.outputs["json"]["accepted"], serde_json::json!(true));
+    }
+
+    #[tokio::test]
+    async fn http_executor_blocks_loopback_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, _rx) = mpsc::channel(8);
+        let node = NodeSpec {
+            id: "http_ssrf".to_string(),
+            title: "SSRF".to_string(),
+            kind: NodeKind::Task {
+                executor: "http".to_string(),
+            },
+            enabled: true,
+            config: BTreeMap::new(),
+            inject_variables: BTreeMap::new(),
+            skip_condition: None,
+            artifact_outputs: vec![],
+            join_rule: Default::default(),
+            policy: Default::default(),
+            ui: None,
+            interaction: Default::default(),
+            sandbox: None,
+        };
+        let ctx = NodeRunContext {
+            run_id: uuid::Uuid::new_v4(),
+            attempt: 1,
+            rendered_config: serde_json::json!({ "url": "http://169.254.169.254/latest/meta-data/" }),
+            workflow_vars: BTreeMap::new(),
+            env: BTreeMap::new(),
+            snapshot: WorkflowSnapshot {
+                workflow: WorkflowIr {
+                    schema_version: "v1".to_string(),
+                    key: "test".to_string(),
+                    name: "test".to_string(),
+                    description: String::new(),
+                    extends: None,
+                    metadata: Default::default(),
+                    requirements: vec![],
+                    defaults: BTreeMap::new(),
+                    sandbox: Default::default(),
+                    nodes: vec![],
+                    edges: vec![],
+                    finally_nodes: vec![],
+                    manager: None,
+                },
+                roles: BTreeMap::new(),
+                skills: BTreeMap::new(),
+                mcp_servers: BTreeMap::new(),
+                rules: BTreeMap::new(),
+                frozen_at: Utc::now(),
+            },
+            workspace_dir: dir.path().to_path_buf(),
+            scratch_dir: dir.path().join(".scratch"),
+            sandbox: crate::ActiveSandbox::from_spec(&Default::default(), dir.path()),
+            harnesses: Arc::new(HarnessRegistry::with_defaults()),
+            event_tx: tx,
+            cancel: CancellationToken::new(),
+        };
+        let err = HttpExecutor::with_allow_private(false)
+            .execute(&node, ctx)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("私网") || err.to_string().contains("元数据"));
     }
 }

@@ -106,7 +106,17 @@ impl ActiveSandbox {
             return Ok((cmd, None));
         }
 
-        let allow_network = !self.allowed_domains.is_empty();
+        let allow_unfiltered = matches!(
+            std::env::var("ZHUYE_FLOW_ALLOW_UNFILTERED_OS_NETWORK").as_deref(),
+            Ok("1") | Ok("true") | Ok("TRUE")
+        );
+        if !self.allowed_domains.is_empty() && !allow_unfiltered {
+            return Err(NodeError::Execution(
+                "OS 沙箱不支持按域名白名单过滤出站流量；请切换为 driver = \"docker\" 以启用受控出口代理，或仅在受信环境显式设置 ZHUYE_FLOW_ALLOW_UNFILTERED_OS_NETWORK=true"
+                    .to_string(),
+            ));
+        }
+        let allow_network = !self.allowed_domains.is_empty() && allow_unfiltered;
         let os_sandbox = OsSandbox::resolve(
             Some(true),
             vec![workspace_dir.to_path_buf(), scratch_dir.to_path_buf()],

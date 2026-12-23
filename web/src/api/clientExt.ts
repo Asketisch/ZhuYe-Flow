@@ -1,4 +1,4 @@
-import { apiFetch, getStoredToken } from "./client";
+import { apiFetch } from "./client";
 import type {
   ApprovalRecord,
   JumpTargetCandidate,
@@ -588,10 +588,8 @@ export const flowExtApi = {
   // 工作流级管理 Agent 介入记录与双态节点汇报日志缓存
   getRunManager: (runId: string) =>
     apiFetch<RunManagerOverview>(`/runs/${runId}/manager`),
-  downloadRunManagerReportCacheUrl: (runId: string) => {
-    const token = getStoredToken();
-    return `/api/v1/runs/${runId}/manager/report-cache${token ? `?token=${encodeURIComponent(token)}` : ""}`;
-  },
+  downloadRunManagerReportCacheUrl: (runId: string) =>
+    `/api/v1/runs/${runId}/manager/report-cache`,
 
   // 大节点进度总览、单节点多轮下钻与运行中引导
   getRunProgress: (runId: string) =>
@@ -695,10 +693,8 @@ export const flowExtApi = {
     ),
   sandboxConsoleSsePath: (id: string, kind: "logs" | "stats") => `/sandboxes/${id}/console/${kind}`,
   sandboxTerminalWsUrl: (id: string, shell = "/bin/sh", cols = 120, rows = 32) => {
-    const token = getStoredToken();
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const qs = new URLSearchParams({ shell, cols: String(cols), rows: String(rows) });
-    if (token) qs.set("token", token);
     return `${proto}//${window.location.host}/api/v1/sandboxes/${id}/terminal/ws?${qs.toString()}`;
   },
 };

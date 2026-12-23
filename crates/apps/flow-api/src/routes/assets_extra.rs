@@ -87,12 +87,13 @@ pub async fn delete_rule(
     auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let rules = state.storage.catalog().list_rules(None).await?;
-    if let Some(r) = rules.into_iter().find(|x| x.id == id) {
-        require_catalog_write(&state, &auth, r.project_id).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        // 规则可能隶属项目作用域，允许删除时由仓储先核查
-    }
+    let rule = state
+        .storage
+        .catalog()
+        .get_rule_by_id(id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("规则不存在".to_string()))?;
+    require_catalog_write(&state, &auth, rule.project_id).await?;
     state.storage.catalog().delete_rule(id).await?;
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
@@ -102,19 +103,33 @@ pub async fn delete_role(
     auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let roles = state.storage.catalog().list_roles(None).await?;
-    if let Some(r) = roles.into_iter().find(|x| x.id == id) {
-        require_catalog_write(&state, &auth, r.project_id).await?;
-    }
+    let role = state
+        .storage
+        .catalog()
+        .get_role_by_id(id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("角色不存在".to_string()))?;
+    require_catalog_write(&state, &auth, role.project_id).await?;
     state.storage.catalog().delete_role(id).await?;
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
 pub async fn list_role_revisions(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let role = state
+        .storage
+        .catalog()
+        .get_role_by_id(id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("角色不存在".to_string()))?;
+    if let Some(pid) = role.project_id {
+        require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
+    } else if !role.is_builtin {
+        crate::authz::require_platform_admin(&auth)?;
+    }
     let items = state.storage.catalog().list_role_revisions(id).await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
@@ -124,10 +139,13 @@ pub async fn restore_role_revision(
     auth: AuthUser,
     Path((id, rev)): Path<(Uuid, i32)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        // 简单确认角色归属：若不存在会由下方返回 404
-        let _ = state.storage.catalog().list_role_revisions(id).await?;
-    }
+    let role = state
+        .storage
+        .catalog()
+        .get_role_by_id(id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("角色不存在".to_string()))?;
+    require_catalog_write(&state, &auth, role.project_id).await?;
     let updated = state
         .storage
         .catalog()
@@ -141,9 +159,13 @@ pub async fn delete_skill(
     auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        // 若是项目级技能也放行由 delete_skill 校验归属/引用
-    }
+    let skill = state
+        .storage
+        .catalog()
+        .get_skill_by_id(id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("技能不存在".to_string()))?;
+    require_catalog_write(&state, &auth, skill.project_id).await?;
     state.storage.catalog().delete_skill(id).await?;
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
@@ -153,9 +175,13 @@ pub async fn delete_mcp(
     auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        // 交给 delete_mcp 检查引用冲突
-    }
+    let mcp = state
+        .storage
+        .catalog()
+        .get_mcp_by_id(id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("MCP 服务不存在".to_string()))?;
+    require_catalog_write(&state, &auth, mcp.project_id).await?;
     state.storage.catalog().delete_mcp(id).await?;
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
@@ -230,6 +256,13 @@ pub async fn probe_mcp(
     auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let mcp = state
+        .storage
+        .catalog()
+        .get_mcp_by_id(id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("MCP 服务不存在".to_string()))?;
+    require_catalog_write(&state, &auth, mcp.project_id).await?;
     let val = dispatch_workspace_op(
         &state,
         "mcp",
@@ -320,6 +353,8 @@ pub async fn preflight_workflow_by_id(
         .ok_or_else(|| ApiError::NotFound("工作流不存在".to_string()))?;
     if let Some(pid) = wf.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
+    } else if wf.published_revision.is_none() {
+        crate::authz::require_platform_admin(&auth)?;
     }
     let ir: WorkflowIr = serde_json::from_value(wf.resolved_ir)
         .map_err(|e| ApiError::Internal(format!("工作流 IR 解析失败: {e}")))?;
@@ -339,9 +374,13 @@ pub async fn preflight_inline(
     auth: AuthUser,
     Json(req): Json<PreflightReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if let Some(pid) = req.project_id {
-        require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
-    }
+    crate::authz::require_project_or_admin(
+        &state,
+        &auth,
+        req.project_id,
+        RbacAction::ReadProject,
+    )
+    .await?;
     let (_, _, ir) =
         resolve_workflow_input(&state, req.project_id, req.source_toml.as_deref(), req.ir).await?;
     let report = flow_storage::run_launch::extended_preflight(

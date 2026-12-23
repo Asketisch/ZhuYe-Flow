@@ -31,7 +31,7 @@ pub struct NotificationBotRow {
 }
 
 impl NotificationBotRow {
-    fn from_row(r: &Row) -> Self {
+    pub(crate) fn from_row(r: &Row) -> Self {
         Self {
             id: r.get("id"),
             project_id: r.get("project_id"),
@@ -107,6 +107,10 @@ impl NotificationsRepo {
         Self { pool }
     }
 
+    pub(crate) fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn create_bot(
         &self,
@@ -169,7 +173,7 @@ impl NotificationsRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let rows = client
             .query(
-                "SELECT * FROM notification_bots WHERE ($1::uuid IS NULL OR project_id = $1 OR scope = 'platform') ORDER BY created_at DESC",
+                "SELECT * FROM notification_bots WHERE scope = 'platform' OR ($1::uuid IS NOT NULL AND project_id = $1) ORDER BY created_at DESC",
                 &[&project_id],
             )
             .await

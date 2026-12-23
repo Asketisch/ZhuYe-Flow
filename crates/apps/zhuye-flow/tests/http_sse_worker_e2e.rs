@@ -96,6 +96,9 @@ async fn http_sse_worker_approval_rework_rbac_and_artifacts_e2e() {
     let client = reqwest::Client::new();
     let suffix = Uuid::new_v4().simple().to_string();
 
+    unsafe {
+        std::env::set_var("ZHUYE_FLOW_ALLOW_SIGNUP", "true");
+    }
     // 1. 注册两个用户（确保第一个可能是 admin 或普通用户，第二个必为普通用户以验证 RBAC）
     let owner_reg: Value = client
         .post(format!("{base}/api/v1/auth/register"))

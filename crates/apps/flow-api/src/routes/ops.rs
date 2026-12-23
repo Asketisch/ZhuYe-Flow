@@ -59,6 +59,15 @@ pub async fn create_webhook(
         RbacAction::EditWorkflowAndCatalog,
     )
     .await?;
+    let wf = state
+        .storage
+        .workflows()
+        .get_by_id(req.workflow_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("关联工作流不存在".to_string()))?;
+    if wf.project_id != Some(project_id) {
+        return Err(ApiError::NotFound("工作流不属于当前项目".to_string()));
+    }
     let secret = format!("zf_whsec_{}", Uuid::new_v4().simple());
     let hash = sha256_hex(secret.as_bytes());
     let row = state
@@ -101,7 +110,8 @@ pub async fn trigger_webhook(
         .get("x-zhuye-flow-secret")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if sha256_hex(provided.as_bytes()) != wh.secret_hash {
+    let got_hash = sha256_hex(provided.as_bytes());
+    if !flow_domain::constant_time_eq(got_hash.as_bytes(), wh.secret_hash.as_bytes()) {
         return Err(ApiError::Unauthorized("Webhook 密钥校验失败".to_string()));
     }
 
@@ -111,6 +121,9 @@ pub async fn trigger_webhook(
         .get_by_id(wh.workflow_id)
         .await?
         .ok_or_else(|| ApiError::NotFound("关联工作流不存在".to_string()))?;
+    if wf.project_id != Some(wh.project_id) {
+        return Err(ApiError::Forbidden("Webhook 关联工作流归属异常".to_string()));
+    }
 
     let mut merged_inputs = wh.default_inputs.as_object().cloned().unwrap_or_default();
     if let Some(obj) = payload.as_object() {
@@ -154,7 +167,14 @@ pub async fn delete_webhook(
         RbacAction::EditWorkflowAndCatalog,
     )
     .await?;
-    state.storage.ops().delete_webhook(webhook_id).await?;
+    let wh = state
+        .storage
+        .ops()
+        .get_webhook(webhook_id)
+        .await?
+        .filter(|w| w.project_id == project_id)
+        .ok_or_else(|| ApiError::NotFound("Webhook 不存在".to_string()))?;
+    state.storage.ops().delete_webhook(wh.id).await?;
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
@@ -189,6 +209,15 @@ pub async fn create_schedule(
         return Err(ApiError::BadRequest(
             "Cron 表达式必须包含 5 个字段（分 时 日 月 周）".to_string(),
         ));
+    }
+    let wf = state
+        .storage
+        .workflows()
+        .get_by_id(req.workflow_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("关联工作流不存在".to_string()))?;
+    if wf.project_id != Some(project_id) {
+        return Err(ApiError::NotFound("工作流不属于当前项目".to_string()));
     }
     let row = state
         .storage
@@ -227,10 +256,17 @@ pub async fn toggle_schedule(
         RbacAction::EditWorkflowAndCatalog,
     )
     .await?;
+    let sched = state
+        .storage
+        .schedules_ext()
+        .get_schedule(schedule_id)
+        .await?
+        .filter(|s| s.project_id == project_id)
+        .ok_or_else(|| ApiError::NotFound("定时任务不存在".to_string()))?;
     let row = state
         .storage
         .schedules_ext()
-        .toggle_schedule(schedule_id, req.enabled)
+        .toggle_schedule(sched.id, req.enabled)
         .await?;
     Ok(Json(serde_json::json!(row)))
 }
@@ -247,11 +283,14 @@ pub async fn delete_schedule(
         RbacAction::EditWorkflowAndCatalog,
     )
     .await?;
-    state
+    let sched = state
         .storage
         .schedules_ext()
-        .delete_schedule(schedule_id)
-        .await?;
+        .get_schedule(schedule_id)
+        .await?
+        .filter(|s| s.project_id == project_id)
+        .ok_or_else(|| ApiError::NotFound("定时任务不存在".to_string()))?;
+    state.storage.schedules_ext().delete_schedule(sched.id).await?;
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
@@ -266,6 +305,7 @@ pub async fn trigger_schedule_now(
         .schedules_ext()
         .get_schedule(schedule_id)
         .await?
+        .filter(|s| s.project_id == project_id)
         .ok_or_else(|| ApiError::NotFound("定时任务不存在".to_string()))?;
     let wf = state
         .storage
@@ -273,6 +313,9 @@ pub async fn trigger_schedule_now(
         .get_by_id(sched.workflow_id)
         .await?
         .ok_or_else(|| ApiError::NotFound("关联工作流不存在".to_string()))?;
+    if wf.project_id != Some(project_id) {
+        return Err(ApiError::Forbidden("定时任务关联工作流归属异常".to_string()));
+    }
 
     // 「立即跑」与手动触发同权：补齐预检与分支校验（此前该路径绕过两者）。
     let run = flow_storage::run_launch::launch_run(

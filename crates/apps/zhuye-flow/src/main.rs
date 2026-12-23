@@ -1,6 +1,7 @@
 #![deny(warnings)]
 //! `ZhuYe-Flow` 统一入口命令行。
 
+pub mod bootstrap;
 pub mod mcp_stdio;
 pub mod runner_daemon;
 pub mod sandbox_exec;
@@ -8,19 +9,12 @@ pub mod seed;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use flow_api::ApiConfig;
 use flow_domain::{parse_toml_document, resolve_and_validate_toml};
-use flow_engine::{EngineConfig, WorkflowEngine};
-use flow_harness::HarnessRegistry;
-use flow_nodes::NodeRegistry;
-use flow_protocol::WorkflowSnapshot;
 use flow_storage::{PgStorage, StorageConfig};
 use flow_worker::WorkerConfig;
-use serde_json::json;
-use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -48,6 +42,8 @@ enum Commands {
         jwt_secret: Option<String>,
         #[arg(long)]
         master_key: Option<String>,
+        #[arg(long, default_value_t = false)]
+        dev: bool,
     },
     /// 启动无状态执行面 Worker 守护进程
     Worker {
@@ -65,6 +61,8 @@ enum Commands {
         max_concurrent_runs: usize,
         #[arg(long, default_value_t = 30)]
         lease_secs: i64,
+        #[arg(long, default_value_t = false)]
+        dev: bool,
     },
     /// 单进程一体化启动控制面 + 执行面（本地开发或轻量团队部署）
     All {
@@ -84,6 +82,8 @@ enum Commands {
         master_key: Option<String>,
         #[arg(long, alias = "concurrency", default_value_t = 4)]
         max_concurrent_runs: usize,
+        #[arg(long, default_value_t = false)]
+        dev: bool,
     },
     /// 显式执行 PostgreSQL Schema 迁移
     Migrate {
@@ -91,6 +91,19 @@ enum Commands {
         database_url: Option<String>,
         #[arg(long)]
         artifacts_dir: Option<PathBuf>,
+    },
+    /// 显式创建平台管理员账号（替代默认开放注册的首用户竞态）
+    BootstrapAdmin {
+        #[arg(long)]
+        database_url: Option<String>,
+        #[arg(long)]
+        artifacts_dir: Option<PathBuf>,
+        #[arg(long)]
+        email: String,
+        #[arg(long, default_value = "Platform Admin")]
+        display_name: String,
+        #[arg(long)]
+        password: String,
     },
     /// 显式加载并导入内置 Agent 角色与通用 SOP 蓝图
     SeedBlueprints {
@@ -215,7 +228,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             static_dir,
             jwt_secret,
             master_key,
+            dev,
         } => {
+            let dev_mode = bootstrap::is_dev_mode(dev);
             flow_api::serve(ApiConfig {
                 listen_addr: resolve_listen_addr(listen),
                 database_url: resolve_db_url(database_url),
@@ -226,16 +241,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         .filter(|s| !s.is_empty())
                         .map(PathBuf::from)
                 }),
-                jwt_secret: env_str(
+                jwt_secret: bootstrap::resolve_secret(
                     jwt_secret,
                     "ZHUYE_FLOW_JWT_SECRET",
                     "zhuye-flow-dev-jwt-secret-change-me",
-                ),
-                master_key: env_str(
+                    dev_mode,
+                )?,
+                master_key: bootstrap::resolve_secret(
                     master_key,
                     "ZHUYE_FLOW_MASTER_KEY",
                     "zhuye-flow-dev-master-key-change-me",
-                ),
+                    dev_mode,
+                )?,
             })
             .await?;
         }
@@ -247,7 +264,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             master_key,
             max_concurrent_runs,
             lease_secs,
+            dev,
         } => {
+            let dev_mode = bootstrap::is_dev_mode(dev);
             flow_worker::run_worker(WorkerConfig {
                 worker_id: env_str(
                     worker_id,
@@ -257,11 +276,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 database_url: resolve_db_url(database_url),
                 artifact_root_dir: resolve_artifacts_dir(artifacts_dir),
                 workspace_base: resolve_workspace_dir(workspace_dir),
-                master_key: env_str(
+                master_key: bootstrap::resolve_secret(
                     master_key,
                     "ZHUYE_FLOW_MASTER_KEY",
                     "zhuye-flow-dev-master-key-change-me",
-                ),
+                    dev_mode,
+                )?,
                 max_concurrent_runs,
                 lease_secs,
             })
@@ -276,14 +296,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             jwt_secret,
             master_key,
             max_concurrent_runs,
+            dev,
         } => {
+            let dev_mode = bootstrap::is_dev_mode(dev);
             let db_url = resolve_db_url(database_url);
             let art_dir = resolve_artifacts_dir(artifacts_dir);
-            let mkey = env_str(
+            let mkey = bootstrap::resolve_secret(
                 master_key,
                 "ZHUYE_FLOW_MASTER_KEY",
                 "zhuye-flow-dev-master-key-change-me",
-            );
+                dev_mode,
+            )?;
             let api_cfg = ApiConfig {
                 listen_addr: resolve_listen_addr(listen),
                 database_url: db_url.clone(),
@@ -294,11 +317,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         .filter(|s| !s.is_empty())
                         .map(PathBuf::from)
                 }),
-                jwt_secret: env_str(
+                jwt_secret: bootstrap::resolve_secret(
                     jwt_secret,
                     "ZHUYE_FLOW_JWT_SECRET",
                     "zhuye-flow-dev-jwt-secret-change-me",
-                ),
+                    dev_mode,
+                )?,
                 master_key: mkey.clone(),
             };
             let worker_cfg = WorkerConfig {
@@ -328,6 +352,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             .await?;
             storage.migrate().await?;
             println!("数据库迁移执行完成。");
+        }
+        Commands::BootstrapAdmin {
+            database_url,
+            artifacts_dir,
+            email,
+            display_name,
+            password,
+        } => {
+            bootstrap::run_bootstrap_admin(
+                resolve_db_url(database_url),
+                resolve_artifacts_dir(artifacts_dir),
+                email,
+                display_name,
+                password,
+            )
+            .await?;
         }
         Commands::SeedBlueprints {
             database_url,
@@ -379,76 +419,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             artifacts_dir,
             workspace_dir,
         } => {
-            let src = std::fs::read_to_string(&file)?;
-            let parent_dir = file
-                .parent()
-                .unwrap_or(PathBuf::new().as_path())
-                .to_path_buf();
-            let ir = resolve_and_validate_toml(&src, &mut |parent_key| {
-                let candidate = parent_dir.join(format!("{parent_key}.toml"));
-                if !candidate.exists() {
-                    return Ok(None);
-                }
-                let p_src = std::fs::read_to_string(&candidate).map_err(|e| e.to_string())?;
-                parse_toml_document(&p_src)
-                    .map(Some)
-                    .map_err(|e| e.to_string())
-            })?;
-            let storage = PgStorage::connect(&StorageConfig {
-                database_url: resolve_db_url(database_url),
-                artifact_root_dir: resolve_artifacts_dir(artifacts_dir),
-            })
+            bootstrap::run_exec_command(
+                file,
+                resolve_db_url(database_url),
+                resolve_artifacts_dir(artifacts_dir),
+                resolve_workspace_dir(workspace_dir),
+            )
             .await?;
-            let wf = storage
-                .workflows()
-                .upsert_workflow(None, false, ir.extends.as_deref(), &src, &ir, None, true)
-                .await?;
-            let snap = WorkflowSnapshot {
-                workflow: ir,
-                roles: Default::default(),
-                skills: Default::default(),
-                mcp_servers: Default::default(),
-                rules: Default::default(),
-                frozen_at: chrono::Utc::now(),
-            };
-            let run = storage
-                .runs()
-                .create_run(
-                    None,
-                    wf.id,
-                    wf.current_revision,
-                    None,
-                    None,
-                    json!(snap),
-                    json!({}),
-                    json!({}),
-                )
-                .await?;
-            let claimed = storage
-                .runs()
-                .claim_specific_run(run.id, "cli-exec", 60)
-                .await?
-                .unwrap_or(run);
-            let engine = WorkflowEngine::new(
-                storage,
-                EngineConfig {
-                    worker_id: "cli-exec".to_string(),
-                    workspace_base: resolve_workspace_dir(workspace_dir),
-                    vault: None,
-                    max_parallel_nodes: 4,
-                    harnesses: Arc::new(HarnessRegistry::with_defaults()),
-                    nodes: Arc::new(NodeRegistry::with_defaults()),
-                },
-            );
-            let out = engine
-                .execute_run(&claimed, CancellationToken::new())
-                .await?;
-            println!(
-                "Run `{}` 执行结束：status={} error={:?}",
-                claimed.id,
-                out.status.as_str(),
-                out.error
-            );
         }
         Commands::Mcp { url, token } => {
             let resolved_url = std::env::var("ZHUYE_FLOW_URL").unwrap_or(url);

@@ -102,9 +102,13 @@ pub async fn create_bind_code(
     auth: AuthUser,
     Json(req): Json<CreateBindCodeReq>,
 ) -> Result<Json<Value>, ApiError> {
-    if let Some(pid) = req.project_id {
-        require_project_permission(&state, &auth, pid, RbacAction::ManageProjectMembers).await?;
-    }
+    crate::authz::require_project_or_admin(
+        &state,
+        &auth,
+        req.project_id,
+        RbacAction::ManageProjectMembers,
+    )
+    .await?;
     let plain_code = format!("zf_bind_{}", Uuid::new_v4().simple());
     let prefix = plain_code[..14].to_string();
     let hash = sha256_hex(plain_code.as_bytes());
@@ -173,7 +177,12 @@ pub async fn list_runners(
     if let Some(pid) = q.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
     }
-    let items = state.storage.runners().list_runners(q.project_id).await?;
+    let is_admin = auth.platform_role == PlatformRole::PlatformAdmin;
+    let items = state
+        .storage
+        .runners()
+        .list_runners_for_user(auth.user_id, is_admin, q.project_id)
+        .await?;
     Ok(Json(json!({ "items": items })))
 }
 

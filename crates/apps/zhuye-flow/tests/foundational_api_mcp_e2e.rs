@@ -98,6 +98,9 @@ async fn foundational_api_rules_repos_issues_run_control_workspace_and_mcp_e2e()
     let client = reqwest::Client::new();
     let suffix = Uuid::new_v4().simple().to_string();
 
+    unsafe {
+        std::env::set_var("ZHUYE_FLOW_ALLOW_SIGNUP", "true");
+    }
     // 1. 注册并创建项目
     let reg: Value = client
         .post(format!("{base}/api/v1/auth/register"))

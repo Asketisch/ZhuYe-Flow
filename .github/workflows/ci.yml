@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main, develop]
+
+env:
+  CARGO_TERM_COLOR: always
+  ZHUYE_MODEL: mock
+  ZHUYE_SANDBOX_OS_LEVEL: "0"
+
+jobs:
+  static-and-frontend:
+    name: Static checks & Frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Repo static policy check
+        run: python3 tests/static/check_repo.py
+      - name: E2E helper unit tests
+        run: python3 -m unittest discover -s tests/e2e -p 'test_*.py'
+      - name: Frontend lint, test, and build
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web lint
+          pnpm --dir web test
+          pnpm --dir web build
+
+  backend-and-security:
+    name: Backend clippy, tests & RBAC security matrix
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: zhuye_flow
+          POSTGRES_USER: zhuye_flow
+          POSTGRES_PASSWORD: zhuye_flow_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U zhuye_flow -d zhuye_flow"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://zhuye_flow:zhuye_flow_dev@127.0.0.1:5432/zhuye_flow
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Workspace clippy (own crates)
+        run: >
+          cargo clippy
+          -p flow-protocol -p flow-domain -p flow-storage
+          -p flow-harness -p flow-nodes -p flow-engine
+          -p flow-api -p flow-worker -p zhuye-flow -p flow-gate-mcp
+          --all-targets
+      - name: Unit tests (own crates)
+        run: >
+          cargo test
+          -p flow-protocol -p flow-domain -p flow-storage
+          -p flow-harness -p flow-nodes -p flow-engine
+          -p flow-api -p flow-worker -p zhuye-flow -p flow-gate-mcp
+          --lib
+      - name: Security & RBAC matrix tests
+        run: |
+          cargo test -p flow-domain -- rbac vault sanitize outbound security
+          cargo test -p flow-storage --lib blob_store
+          cargo test -p flow-nodes --lib http
+          cargo test -p zhuye-flow --test security_rbac_matrix_e2e

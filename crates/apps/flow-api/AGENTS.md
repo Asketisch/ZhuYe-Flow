@@ -24,9 +24,9 @@ L5 控制面（Axum），只做协议适配与编排入口：**严禁依赖 `flo
 
 ## 本地契约与同步点
 
-- **认证三件套**：Argon2id 口令 + JWT 会话 + `zf_pat_` 前缀 API Token，统一在 `src/auth.rs`；请求侧用 `AuthUser` 提取器取身份与平台角色，项目级权限经 `flow_domain::check_project_permission` 判定——新端点必须挂认证提取器，不得裸露。
-- **出入参契约类型定义在 `flow-protocol`**：改路由出入参先改协议层，再同步前端 `web/src/api/client*.ts` 与 `web/src/types/flow*.ts`，最后补 `crates/apps/zhuye-flow/tests/` 下的 e2e（`http_sse_worker_e2e` / `foundational_api_mcp_e2e` / `full_parity_e2e`）。
-- **MCP 网关双端同轮**：外部 Agent 经本 crate `/mcp` HTTP 网关接入，CLI 侧配套 `zhuye-flow mcp` stdio 代理；改网关协议时两端必须同一轮变更。
+- **认证与授权分离（认证 ≠ 授权）**：Argon2id 口令 + JWT 会话（`HttpOnly; SameSite=Lax` Cookie + `Authorization: Bearer`，回表校验 `is_active` 与实时角色）+ `zf_pat_` API Token（强制校验 `project_id` 边界与 `scopes`），统一在 `src/auth.rs` / `src/authz.rs` / `src/auth_policy.rs`。新端点必须挂 `AuthUser` **且**按资源真实归属校验 `require_project_permission` / `require_project_or_admin`（全局资源 `project_id = None` 一律要求 `PlatformAdmin`），列表接口禁止在无项目过滤时返回跨租户全表。query `?token=` 仅限 WS 握手路径。
+- **出入参契约类型定义在 `flow-protocol`**：改路由出入参先改协议层，再同步前端 `web/src/api/client*.ts` 与 `web/src/types/flow*.ts`，最后补 `crates/apps/zhuye-flow/tests/` 下的 e2e（`http_sse_worker_e2e` / `foundational_api_mcp_e2e` / `full_parity_e2e` / `security_rbac_matrix_e2e`）。
+- **MCP 网关双端同轮**：外部 Agent 经本 crate 唯一规范路径 `POST /mcp`（`/api/v1/mcp` 仅做 `308` 重定向）接入，CLI 侧配套 `zhuye-flow mcp` stdio 代理；改网关协议时两端必须同一轮变更。
 
 ## 禁止事项
 

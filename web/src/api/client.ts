@@ -37,25 +37,21 @@ import type {
   WorkspaceTreeEntry,
 } from "../types/flow";
 
-const TOKEN_KEY = "zf_access_token";
-const REFRESH_KEY = "zf_refresh_token";
-
+// Web 会话已切换为后端签发的 HttpOnly Cookie，严禁在 localStorage 存放访问或刷新令牌。
 export function getStoredToken(): string | null {
-  return typeof localStorage !== "undefined" ? localStorage.getItem(TOKEN_KEY) : null;
+  return null;
 }
 
-export function setStoredSession(access: string, refresh: string) {
-  localStorage.setItem(TOKEN_KEY, access);
-  localStorage.setItem(REFRESH_KEY, refresh);
+export function setStoredSession(_access: string, _refresh: string) {
+  // 会话令牌由控制面 Set-Cookie (HttpOnly; SameSite=Lax) 托管。
 }
 
 export function getStoredRefreshToken(): string | null {
-  return typeof localStorage !== "undefined" ? localStorage.getItem(REFRESH_KEY) : null;
+  return null;
 }
 
 export function clearStoredSession() {
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(REFRESH_KEY);
+  // 退出登录由 /api/v1/auth/logout 清除服务端会话与 HttpOnly Cookie。
 }
 
 export async function fetchSseStream(
@@ -66,11 +62,13 @@ export async function fetchSseStream(
     signal?: AbortSignal;
   },
 ) {
-  const token = getStoredToken();
   const headers = new Headers({ Accept: "text/event-stream" });
-  if (token) headers.set("Authorization", `Bearer ${token}`);
   try {
-    const resp = await fetch(`/api/v1${path}`, { headers, signal: opts.signal });
+    const resp = await fetch(`/api/v1${path}`, {
+      headers,
+      credentials: "same-origin",
+      signal: opts.signal,
+    });
     if (!resp.ok || !resp.body) {
       throw new Error(`SSE stream failed (${resp.status})`);
     }
@@ -121,43 +119,58 @@ export async function fetchSseStream(
   }
 }
 
-export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = getStoredToken();
+async function apiFetchRaw(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   if (!headers.has("Content-Type") && init.body) {
     headers.set("Content-Type", "application/json");
   }
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-  const resp = await fetch(`/api/v1${path}`, { ...init, headers });
-  if (resp.status === 401 && typeof localStorage !== "undefined") {
-    const rt = localStorage.getItem(REFRESH_KEY);
-    if (rt && !path.startsWith("/auth/")) {
-      const rResp = await fetch("/api/v1/auth/refresh", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: rt }),
+  const resp = await fetch(`/api/v1${path}`, {
+    ...init,
+    headers,
+    credentials: "same-origin",
+  });
+  if (resp.status === 401 && !path.startsWith("/auth/")) {
+    const rResp = await fetch("/api/v1/auth/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({}),
+    });
+    if (rResp.ok) {
+      const retry = await fetch(`/api/v1${path}`, {
+        ...init,
+        headers,
+        credentials: "same-origin",
       });
-      if (rResp.ok) {
-        const pair = (await rResp.json()) as { access_token: string; refresh_token: string };
-        setStoredSession(pair.access_token, pair.refresh_token);
-        headers.set("Authorization", `Bearer ${pair.access_token}`);
-        const retry = await fetch(`/api/v1${path}`, { ...init, headers });
-        if (!retry.ok) {
-          const err = await retry.json().catch(() => ({ error: retry.statusText }));
-          throw new Error(err.error || retry.statusText);
-        }
-        return retry.json() as Promise<T>;
+      if (!retry.ok) {
+        const err = await retry.json().catch(() => ({ error: retry.statusText }));
+        throw new Error(err.error || retry.statusText);
       }
-      clearStoredSession();
+      return retry;
     }
   }
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ error: resp.statusText }));
     throw new Error(err.error || resp.statusText);
   }
+  return resp;
+}
+
+export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const resp = await apiFetchRaw(path, init);
   return resp.json() as Promise<T>;
+}
+
+/** 复用统一 401 刷新逻辑读取纯文本响应（如产物预览）。 */
+export async function apiFetchText(path: string, init: RequestInit = {}): Promise<string> {
+  const resp = await apiFetchRaw(path, init);
+  return resp.text();
+}
+
+/** 复用统一 401 刷新逻辑下载二进制 Blob（如日志导出）。 */
+export async function apiFetchBlob(path: string, init: RequestInit = {}): Promise<Blob> {
+  const resp = await apiFetchRaw(path, init);
+  return resp.blob();
 }
 
 export const flowApi = {
@@ -173,14 +186,11 @@ export const flowApi = {
     }),
   me: () => apiFetch<UserInfo>("/auth/me"),
   logout: async () => {
-    const refresh_token = getStoredRefreshToken();
     try {
-      if (refresh_token) {
-        await apiFetch<unknown>("/auth/logout", {
-          method: "POST",
-          body: JSON.stringify({ refresh_token }),
-        });
-      }
+      await apiFetch<unknown>("/auth/logout", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
     } finally {
       clearStoredSession();
     }
@@ -509,22 +519,10 @@ export const flowApi = {
     }),
   listEvents: (runId: string, afterSeq = 0) =>
     apiFetch<{ items: RunEventRecord[] }>(`/runs/${runId}/events?format=json&after_seq=${afterSeq}`),
-  eventStreamUrl: (runId: string) => {
-    const token = getStoredToken() || "";
-    return `/api/v1/runs/${runId}/events?token=${encodeURIComponent(token)}`;
-  },
-  runLogsUrl: (runId: string) => {
-    const token = getStoredToken() || "";
-    return `/api/v1/runs/${runId}/logs.txt?token=${encodeURIComponent(token)}`;
-  },
-  artifactDownloadUrl: (artifactId: string) => {
-    const token = getStoredToken() || "";
-    return `/api/v1/artifacts/${artifactId}/download?token=${encodeURIComponent(token)}`;
-  },
-  artifactPreviewUrl: (artifactId: string) => {
-    const token = getStoredToken() || "";
-    return `/api/v1/artifacts/${artifactId}/preview?token=${encodeURIComponent(token)}`;
-  },
+  eventStreamUrl: (runId: string) => `/api/v1/runs/${runId}/events`,
+  runLogsUrl: (runId: string) => `/api/v1/runs/${runId}/logs.txt`,
+  artifactDownloadUrl: (artifactId: string) => `/api/v1/artifacts/${artifactId}/download`,
+  artifactPreviewUrl: (artifactId: string) => `/api/v1/artifacts/${artifactId}/preview`,
 
   // Workspace RPC (Run / Sandbox)
   runWsTree: (runId: string, path = "") =>

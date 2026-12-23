@@ -1,4 +1,4 @@
-//! 控制面 Streamable HTTP MCP 服务端入口（`POST /mcp` 与 `POST /api/mcp`）。
+//! 控制面 Streamable HTTP MCP 服务端入口（唯一规范路径 `POST /mcp`）。
 //!
 //! 复刻标准 JSON-RPC 2.0 `initialize` / `tools/list` / `tools/call` 协议，
 //! 允许外部 Agent CLI 或自动化系统凭 Personal API Token 直接编排与观测 ZhuYe-Flow。

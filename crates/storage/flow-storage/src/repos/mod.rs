@@ -14,6 +14,7 @@ pub mod manager_interventions;
 pub mod node_runs;
 pub mod node_steers;
 pub mod notifications;
+pub mod notifications_auth;
 pub mod ops;
 pub mod previews_mrs;
 pub mod pricing;

@@ -63,6 +63,7 @@ pub(crate) async fn dispatch_workspace_op(
     let _ = state.storage.event_bus().notify_workspace_ops().await;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs.max(3));
+    let mut backoff_ms: u64 = 100;
     loop {
         if let Some(latest) = state.storage.workspace_ops().get_by_id(row.id).await? {
             match latest.status.as_str() {
@@ -81,9 +82,9 @@ pub(crate) async fn dispatch_workspace_op(
                 "执行面 Worker 未在时限内响应工作区操作，请确认 Worker 在线".to_string(),
             ));
         }
-        let step = (deadline - now).min(Duration::from_millis(80));
         if let Some(rx) = &mut done_rx {
-            let _ = tokio::time::timeout(step, async {
+            let wait_cap = (deadline - now).min(Duration::from_secs(2));
+            let _ = tokio::time::timeout(wait_cap, async {
                 while let Ok(msg) = rx.recv().await {
                     if msg == row.id.to_string() {
                         break;
@@ -92,7 +93,9 @@ pub(crate) async fn dispatch_workspace_op(
             })
             .await;
         } else {
-            tokio::time::sleep(step).await;
+            let wait_cap = (deadline - now).min(Duration::from_millis(backoff_ms));
+            tokio::time::sleep(wait_cap).await;
+            backoff_ms = (backoff_ms * 2).min(1000);
         }
     }
 }

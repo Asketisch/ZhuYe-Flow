@@ -26,6 +26,8 @@ pub struct AuthUser {
     pub email: String,
     pub display_name: String,
     pub platform_role: PlatformRole,
+    pub token_project_id: Option<Uuid>,
+    pub token_scopes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -60,6 +62,11 @@ pub(crate) fn hash_password(password: &str) -> Result<String, ApiError> {
         .hash_password(password.as_bytes(), &salt)
         .map(|h| h.to_string())
         .map_err(|e| ApiError::Internal(format!("口令哈希失败: {e}")))
+}
+
+/// 供 `zhuye-flow bootstrap-admin` CLI 复用的口令哈希入口。
+pub fn hash_password_for_cli(password: &str) -> Result<String, ApiError> {
+    hash_password(password)
 }
 
 fn verify_password(password: &str, hash: &str) -> bool {
@@ -118,6 +125,7 @@ pub(crate) async fn require_project_permission(
     project_id: Uuid,
     action: RbacAction,
 ) -> Result<(), ApiError> {
+    crate::authz::check_pat_constraints(auth, project_id, action)?;
     if auth.platform_role == PlatformRole::PlatformAdmin {
         return Ok(());
     }
@@ -151,18 +159,24 @@ impl FromRequestParts<AppState> for AuthUser {
                 s.strip_prefix("Bearer ")
                     .map(str::trim)
                     .map(ToString::to_string)
-            });
+            })
+            .filter(|t| !t.is_empty());
 
-        let token = match bearer {
-            Some(t) if !t.is_empty() => t,
-            _ => {
-                let Query(q) = Query::<TokenQuery>::from_request_parts(parts, state)
-                    .await
-                    .unwrap_or(Query(TokenQuery { token: None }));
-                q.token
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| ApiError::Unauthorized("缺少 Bearer Token".to_string()))?
-            }
+        let token = if let Some(t) = bearer {
+            t
+        } else if let Some(cookie_tok) =
+            crate::authz::read_cookie(&parts.headers, crate::authz::ACCESS_COOKIE_NAME)
+        {
+            cookie_tok
+        } else if crate::authz::is_ws_handshake_path(parts.uri.path()) {
+            let Query(q) = Query::<TokenQuery>::from_request_parts(parts, state)
+                .await
+                .unwrap_or(Query(TokenQuery { token: None }));
+            q.token
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ApiError::Unauthorized("缺少访问凭证".to_string()))?
+        } else {
+            return Err(ApiError::Unauthorized("缺少访问凭证".to_string()));
         };
 
         if token.starts_with("zf_pat_") {
@@ -182,11 +196,22 @@ impl FromRequestParts<AppState> for AuthUser {
             if !user.is_active {
                 return Err(ApiError::Unauthorized("账号已被禁用".to_string()));
             }
+            let scopes: Vec<String> = pat
+                .scopes
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(ToString::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
             return Ok(AuthUser {
                 user_id: user.id,
                 email: user.email,
                 display_name: user.display_name,
                 platform_role: parse_platform_role(&user.platform_role),
+                token_project_id: pat.project_id,
+                token_scopes: Some(scopes),
             });
         }
 
@@ -199,12 +224,24 @@ impl FromRequestParts<AppState> for AuthUser {
 
         let user_id = Uuid::parse_str(&decoded.claims.sub)
             .map_err(|_| ApiError::Unauthorized("令牌主体非法".to_string()))?;
+        // 回表校验实时启用状态与最新平台角色，确保禁用账号与角色调整立即生效。
+        let user = state
+            .storage
+            .users()
+            .find_by_id(user_id)
+            .await?
+            .ok_or_else(|| ApiError::Unauthorized("关联用户不存在".to_string()))?;
+        if !user.is_active {
+            return Err(ApiError::Unauthorized("账号已被禁用".to_string()));
+        }
 
         Ok(AuthUser {
-            user_id,
-            email: decoded.claims.email,
-            display_name: decoded.claims.name,
-            platform_role: parse_platform_role(&decoded.claims.role),
+            user_id: user.id,
+            email: user.email,
+            display_name: user.display_name,
+            platform_role: parse_platform_role(&user.platform_role),
+            token_project_id: None,
+            token_scopes: None,
         })
     }
 }
@@ -222,8 +259,9 @@ pub struct LoginReq {
     pub password: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct RefreshReq {
+    #[serde(default)]
     pub refresh_token: String,
 }
 
@@ -235,10 +273,10 @@ pub struct CreateApiTokenReq {
     pub scopes: Vec<String>,
 }
 
-async fn issue_session_pair(
+async fn issue_session_pair_resp(
     state: &AppState,
     user: &flow_storage::UserRow,
-) -> Result<serde_json::Value, ApiError> {
+) -> Result<(axum::http::HeaderMap, Json<serde_json::Value>), ApiError> {
     let access_token = issue_access_jwt(&state.config.jwt_secret, user, 12)?;
     let refresh_plain = format!(
         "zf_rt_{}{}",
@@ -253,42 +291,59 @@ async fn issue_session_pair(
         .create_session(user.id, &refresh_hash, expires_at)
         .await?;
 
-    Ok(serde_json::json!({
-        "access_token": access_token,
-        "refresh_token": refresh_plain,
-        "user": {
-            "id": user.id,
-            "email": user.email,
-            "display_name": user.display_name,
-            "platform_role": user.platform_role,
-        }
-    }))
+    let mut headers = axum::http::HeaderMap::new();
+    crate::authz::attach_session_cookies(
+        &mut headers,
+        &access_token,
+        &refresh_plain,
+        12 * 3600,
+        30 * 24 * 3600,
+    );
+    Ok((
+        headers,
+        Json(serde_json::json!({
+            "access_token": access_token,
+            "refresh_token": refresh_plain,
+            "user": {
+                "id": user.id,
+                "email": user.email,
+                "display_name": user.display_name,
+                "platform_role": user.platform_role,
+            }
+        })),
+    ))
 }
 
 pub async fn register(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(req): Json<RegisterReq>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    if req.email.trim().is_empty() || req.password.len() < 6 {
-        return Err(ApiError::BadRequest(
-            "邮箱不能为空且密码至少 6 位".to_string(),
+) -> Result<(axum::http::HeaderMap, Json<serde_json::Value>), ApiError> {
+    crate::auth_policy::enforce_auth_rate_limit("register", &headers, Some(&req.email))?;
+    if !crate::auth_policy::is_signup_allowed() {
+        return Err(ApiError::Forbidden(
+            "当前实例已关闭自助注册，请联系管理员创建账号".to_string(),
         ));
     }
-    let count = state.storage.users().count_users().await?;
-    let role = if count == 0 { "platform_admin" } else { "user" };
+    if req.email.trim().is_empty() {
+        return Err(ApiError::BadRequest("邮箱不能为空".to_string()));
+    }
+    flow_domain::validate_password_strength(&req.password).map_err(ApiError::BadRequest)?;
     let pw_hash = hash_password(&req.password)?;
     let user = state
         .storage
         .users()
-        .create_user(req.email.trim(), req.display_name.trim(), &pw_hash, role)
+        .create_user_serialized(req.email.trim(), req.display_name.trim(), &pw_hash, true)
         .await?;
-    Ok(Json(issue_session_pair(&state, &user).await?))
+    issue_session_pair_resp(&state, &user).await
 }
 
 pub async fn login(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(req): Json<LoginReq>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<(axum::http::HeaderMap, Json<serde_json::Value>), ApiError> {
+    crate::auth_policy::enforce_auth_rate_limit("login", &headers, Some(&req.email))?;
     let user = state
         .storage
         .users()
@@ -298,14 +353,21 @@ pub async fn login(
     if !user.is_active || !verify_password(&req.password, &user.password_hash) {
         return Err(ApiError::Unauthorized("邮箱或密码错误".to_string()));
     }
-    Ok(Json(issue_session_pair(&state, &user).await?))
+    issue_session_pair_resp(&state, &user).await
 }
 
 pub async fn refresh(
     State(state): State<AppState>,
-    Json(req): Json<RefreshReq>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let hash = sha256_hex(req.refresh_token.as_bytes());
+    headers: axum::http::HeaderMap,
+    req: Option<Json<RefreshReq>>,
+) -> Result<(axum::http::HeaderMap, Json<serde_json::Value>), ApiError> {
+    crate::auth_policy::enforce_auth_rate_limit("refresh", &headers, None)?;
+    let raw_rt = req
+        .map(|Json(r)| r.refresh_token)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| crate::authz::read_cookie(&headers, crate::authz::REFRESH_COOKIE_NAME))
+        .ok_or_else(|| ApiError::Unauthorized("缺少 Refresh Token".to_string()))?;
+    let hash = sha256_hex(raw_rt.as_bytes());
     let (sess_id, user_id) = state
         .storage
         .users()
@@ -319,16 +381,28 @@ pub async fn refresh(
         .find_by_id(user_id)
         .await?
         .ok_or_else(|| ApiError::Unauthorized("用户不存在".to_string()))?;
-    Ok(Json(issue_session_pair(&state, &user).await?))
+    if !user.is_active {
+        return Err(ApiError::Unauthorized("账号已被禁用".to_string()));
+    }
+    issue_session_pair_resp(&state, &user).await
 }
 
 pub async fn logout(
     State(state): State<AppState>,
-    Json(req): Json<RefreshReq>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let hash = sha256_hex(req.refresh_token.as_bytes());
-    state.storage.users().revoke_session_by_hash(&hash).await?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    headers: axum::http::HeaderMap,
+    req: Option<Json<RefreshReq>>,
+) -> Result<(axum::http::HeaderMap, Json<serde_json::Value>), ApiError> {
+    let raw_rt = req
+        .map(|Json(r)| r.refresh_token)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| crate::authz::read_cookie(&headers, crate::authz::REFRESH_COOKIE_NAME));
+    if let Some(rt) = raw_rt {
+        let hash = sha256_hex(rt.as_bytes());
+        state.storage.users().revoke_session_by_hash(&hash).await?;
+    }
+    let mut resp_headers = axum::http::HeaderMap::new();
+    crate::authz::clear_session_cookies(&mut resp_headers);
+    Ok((resp_headers, Json(serde_json::json!({ "ok": true }))))
 }
 
 pub async fn me(auth: AuthUser) -> Json<serde_json::Value> {
@@ -363,6 +437,11 @@ pub async fn create_api_token(
     if let Some(pid) = req.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::TriggerAndOperateRun).await?;
     }
+    let scopes = if req.scopes.is_empty() {
+        vec!["read".to_string()]
+    } else {
+        req.scopes
+    };
     let plain = format!("zf_pat_{}", Uuid::new_v4().simple());
     let prefix = plain[..12].to_string();
     let hash = sha256_hex(plain.as_bytes());
@@ -375,7 +454,7 @@ pub async fn create_api_token(
             req.name.trim(),
             &prefix,
             &hash,
-            serde_json::json!(req.scopes),
+            serde_json::json!(scopes),
         )
         .await?;
     if let Ok(sealed) =

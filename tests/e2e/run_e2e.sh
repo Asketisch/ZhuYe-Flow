@@ -303,8 +303,12 @@ echo "==> [4/6] 执行显式数据库迁移与内置 SOP 蓝图导入"
 echo "==> [5/6] 启动 zhuye-flow 服务 (split=${SPLIT_PROCS})"
 API_PORT="$(pick_free_port)"
 BASE_URL="http://127.0.0.1:${API_PORT}"
+export ZHUYE_FLOW_DEV_MODE=true
+export ZHUYE_FLOW_ALLOW_SIGNUP=true
+export ZHUYE_FLOW_ALLOW_PRIVATE_HTTP=true
 if [[ "$SPLIT_PROCS" == "true" ]]; then
   "$ZHUYE_FLOW_BIN" api \
+    --dev \
     --listen "127.0.0.1:${API_PORT}" \
     --database-url "$DB_URL" \
     --artifacts-dir "$WORKDIR/artifacts" \
@@ -313,6 +317,7 @@ if [[ "$SPLIT_PROCS" == "true" ]]; then
   FLOW_PID=$!
 
   "$ZHUYE_FLOW_BIN" worker \
+    --dev \
     --database-url "$DB_URL" \
     --artifacts-dir "$WORKDIR/artifacts" \
     --workspace-dir "$WORKDIR/workspaces" \
@@ -320,6 +325,7 @@ if [[ "$SPLIT_PROCS" == "true" ]]; then
   WORKER_PID=$!
 else
   "$ZHUYE_FLOW_BIN" all \
+    --dev \
     --listen "127.0.0.1:${API_PORT}" \
     --database-url "$DB_URL" \
     --artifacts-dir "$WORKDIR/artifacts" \

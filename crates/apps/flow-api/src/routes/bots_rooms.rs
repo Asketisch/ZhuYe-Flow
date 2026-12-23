@@ -79,10 +79,11 @@ pub async fn list_bots(
     if let Some(pid) = q.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
     }
+    let is_admin = auth.platform_role == PlatformRole::PlatformAdmin;
     let items = state
         .storage
         .notifications()
-        .list_bots(q.project_id)
+        .list_bots_for_user(auth.user_id, is_admin, q.project_id)
         .await?;
     Ok(Json(json!({ "items": items })))
 }
@@ -100,14 +101,23 @@ pub async fn create_bot(
             "channel 仅支持 wecom / feishu / dingtalk / webhook".to_string(),
         ));
     }
-    if req.scope == "project"
-        && let Some(pid) = req.project_id
-    {
-        require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
-    } else if req.scope == "platform" && auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden(
-            "仅管理员可创建平台级通知通道".to_string(),
-        ));
+    match req.scope.as_str() {
+        "project" => {
+            let pid = req
+                .project_id
+                .ok_or_else(|| ApiError::BadRequest("项目级机器人必须指定 project_id".to_string()))?;
+            require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog)
+                .await?;
+        }
+        "platform" => {
+            crate::authz::require_platform_admin(&auth)?;
+        }
+        "personal" => {}
+        _ => {
+            return Err(ApiError::BadRequest(
+                "scope 仅支持 project / platform / personal".to_string(),
+            ));
+        }
     }
 
     let id = Uuid::new_v4();
@@ -239,10 +249,10 @@ pub async fn test_bot(
     );
     let bytes = serde_json::to_vec(&payload).unwrap_or_default();
 
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .unwrap_or_default();
+    crate::outbound_http::validate_outbound_url_async(&url)
+        .await
+        .map_err(ApiError::BadRequest)?;
+    let http = crate::outbound_http::safe_http_client(5);
     let mut req = http
         .post(&url)
         .header("Content-Type", "application/json")
@@ -263,7 +273,9 @@ pub async fn test_bot(
         Ok(resp) => {
             let code = resp.status().as_u16() as i32;
             let ok = resp.status().is_success();
-            let txt = resp.text().await.unwrap_or_default();
+            let (txt, _) = crate::outbound_http::read_text_limited(resp, 64 * 1024)
+                .await
+                .unwrap_or_default();
             (if ok { "sent" } else { "failed" }, Some(code), txt)
         }
         Err(err) => ("failed", None, err.to_string()),
@@ -288,13 +300,27 @@ pub async fn test_bot(
 
 pub async fn list_deliveries(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(q): Query<BotListQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    if let Some(bid) = q.bot_id {
+        let bot = state
+            .storage
+            .notifications()
+            .get_bot(bid)
+            .await?
+            .ok_or_else(|| ApiError::NotFound("通知机器人不存在".to_string()))?;
+        if let Some(pid) = bot.project_id {
+            require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
+        } else if bot.owner_user_id != Some(auth.user_id) {
+            crate::authz::require_platform_admin(&auth)?;
+        }
+    }
+    let is_admin = auth.platform_role == PlatformRole::PlatformAdmin;
     let items = state
         .storage
         .notifications()
-        .list_deliveries(q.bot_id, 50)
+        .list_deliveries_for_user(auth.user_id, is_admin, q.bot_id, 50)
         .await?;
     Ok(Json(json!({ "items": items })))
 }
@@ -335,9 +361,16 @@ pub async fn create_room(
 
 pub async fn list_room_messages(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(room_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    let room = state
+        .storage
+        .notifications()
+        .get_room(room_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("协作室不存在".to_string()))?;
+    require_project_permission(&state, &auth, room.project_id, RbacAction::ReadProject).await?;
     let items = state
         .storage
         .notifications()
@@ -352,6 +385,19 @@ pub async fn post_room_message(
     Path(room_id): Path<Uuid>,
     Json(req): Json<PostRoomMessageReq>,
 ) -> Result<Json<Value>, ApiError> {
+    let room = state
+        .storage
+        .notifications()
+        .get_room(room_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("协作室不存在".to_string()))?;
+    require_project_permission(
+        &state,
+        &auth,
+        room.project_id,
+        RbacAction::TriggerAndOperateRun,
+    )
+    .await?;
     if req.content.trim().is_empty() {
         return Err(ApiError::BadRequest("消息内容不能为空".to_string()));
     }

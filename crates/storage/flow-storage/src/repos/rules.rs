@@ -123,6 +123,23 @@ impl CatalogRepo {
         Ok(rows.iter().map(RuleRow::from_row).collect())
     }
 
+    /// 按主键精确读取规则资产（供删除鉴权前核对项目归属）。
+    pub async fn get_rule_by_id(&self, id: Uuid) -> Result<Option<RuleRow>, StorageError> {
+        let client = self
+            .pool()
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = client
+            .query_opt(
+                "SELECT id, project_id, key, name, description, content, priority, shared, is_builtin, created_at, updated_at FROM catalog_rules WHERE id = $1",
+                &[&id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(row.as_ref().map(RuleRow::from_row))
+    }
+
     /// 安全删除规则资产（若仍被未删除角色引用则拒绝）。
     pub async fn delete_rule(&self, id: Uuid) -> Result<(), StorageError> {
         let client = self

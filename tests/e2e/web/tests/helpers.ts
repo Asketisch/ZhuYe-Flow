@@ -50,12 +50,19 @@ export async function registerViaUi(page: Page, suffix: string): Promise<{
   await inputs.nth(0).fill(`Web E2E ${suffix}`);
   await inputs.nth(1).fill(email);
   await inputs.nth(2).fill("Password123!");
+  const regRespPromise = page.waitForResponse(
+    (resp) => resp.url().endsWith("/api/v1/auth/register") && resp.request().method() === "POST",
+  );
   await page.getByRole("button", { name: "注册", exact: true }).click();
+  const regResp = await regRespPromise;
+  expect(regResp.ok(), "注册接口应返回成功").toBeTruthy();
+  const regBody = (await regResp.json()) as { access_token?: string };
 
   await expect(page.getByText("项目与仓库")).toBeVisible();
-  const token = await page.evaluate(() => localStorage.getItem("zf_access_token") || "");
-  expect(token, "登录后应持久化 access_token").toBeTruthy();
-  return { email, token };
+  const stored = await page.evaluate(() => localStorage.getItem("zf_access_token"));
+  expect(stored, "会话令牌不得持久化在 localStorage").toBeNull();
+  expect(regBody.access_token, "注册响应应包含供 API/CLI 使用的 access_token").toBeTruthy();
+  return { email, token: regBody.access_token! };
 }
 
 /** 在 ProjectsPage 通过 UI 新建项目并获取其 ID。 */
@@ -66,10 +73,7 @@ export async function createProjectViaUi(page: Page, suffix: string): Promise<st
   await page.getByRole("button", { name: "创建项目", exact: true }).click();
   await expect(page.locator(".zf-card").filter({ hasText: `web-proj-${suffix}` }).first()).toBeVisible();
 
-  const token = await page.evaluate(() => localStorage.getItem("zf_access_token") || "");
-  const resp = await page.request.get(`${BASE_URL}/api/v1/projects`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  const resp = await page.request.get(`${BASE_URL}/api/v1/projects`);
   expect(resp.ok()).toBeTruthy();
   const data = await resp.json();
   const match = (data.items as Array<{ id: string; slug: string }>).find(

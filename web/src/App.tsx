@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { clearStoredSession, flowApi, getStoredToken } from "./api/client";
+import { clearStoredSession, flowApi } from "./api/client";
 import { flowExtApi } from "./api/clientExt";
 import { CommandPalette } from "./components/CommandPalette";
 import { QuickAccessWizard } from "./components/QuickAccessWizard";
@@ -167,7 +167,6 @@ export function App() {
 
   const refreshAll = useCallback(
     async (pid = activeProjectId) => {
-      if (!getStoredToken()) return;
       setRefreshing(true);
       try {
         const [pRes, appRes, hRes] = await Promise.all([
@@ -196,21 +195,17 @@ export function App() {
         setSandboxes(sbxRes.items);
         setRepositories(repoRes.items);
       } catch (err) {
-        if (getStoredToken()) {
+        if (user) {
           ui.error(err instanceof Error ? err.message : String(err));
         }
       } finally {
         setRefreshing(false);
       }
     },
-    [activeProjectId, ui],
+    [activeProjectId, ui, user],
   );
 
   useEffect(() => {
-    if (!getStoredToken()) {
-      setAuthChecked(true);
-      return;
-    }
     flowApi
       .me()
       .then(async (u) => {

@@ -26,9 +26,12 @@ run_integration() {
 }
 
 run_security() {
-  echo "==> [security] 凭据加密保险箱、RBAC 与外部 CLI 沙箱环境隔离校验"
-  cargo test -p flow-domain -- rbac vault sanitize
+  echo "==> [security] 凭据加密保险箱、RBAC、出站 SSRF、产物路径与 API 越权矩阵校验"
+  cargo test -p flow-domain -- rbac vault sanitize outbound security
+  cargo test -p flow-storage --lib blob_store
+  cargo test -p flow-nodes --lib http
   cargo test -p flow-harness --test external_harness_e2e
+  cargo test -p zhuye-flow --test security_rbac_matrix_e2e
 }
 
 run_frontend() {

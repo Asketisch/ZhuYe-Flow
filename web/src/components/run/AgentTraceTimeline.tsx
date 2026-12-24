@@ -9,16 +9,16 @@ interface Props {
 }
 
 const KIND_STYLE: Record<string, { label: string; color: string }> = {
-  thinking: { label: "THINKING", color: "var(--accent-amber)" },
+  thinking: { label: "THINKING", color: "var(--text-muted)" },
   message: { label: "ASSISTANT", color: "var(--text-primary)" },
-  tool_call: { label: "TOOL CALL", color: "var(--status-running)" },
+  tool_call: { label: "TOOL CALL", color: "var(--text-secondary)" },
   tool_result: { label: "TOOL RESULT", color: "var(--status-success)" },
-  command: { label: "COMMAND", color: "#38bdf8" },
+  command: { label: "COMMAND", color: "var(--text-primary)" },
   gate: { label: "GATE", color: "var(--status-warning)" },
-  artifact: { label: "ARTIFACT", color: "#a78bfa" },
-  diff: { label: "DIFF", color: "#34d399" },
-  steer: { label: "STEER", color: "var(--accent-amber)" },
-  manager: { label: "MANAGER", color: "#f472b6" },
+  artifact: { label: "ARTIFACT", color: "var(--text-secondary)" },
+  diff: { label: "DIFF", color: "var(--text-secondary)" },
+  steer: { label: "STEER", color: "var(--text-primary)" },
+  manager: { label: "MANAGER", color: "var(--text-primary)" },
   error: { label: "ERROR", color: "var(--status-danger)" },
   phase: { label: "PHASE", color: "var(--text-muted)" },
 };
@@ -185,7 +185,7 @@ export function AgentTraceTimeline({ dict, items }: Props) {
                         fontFamily: "var(--font-mono)",
                         fontSize: "0.72rem",
                         color: "var(--status-danger)",
-                        background: "rgba(229,72,77,0.08)",
+                        background: "var(--status-danger-soft)",
                         padding: "0.35rem 0.5rem",
                         borderRadius: "var(--radius-sm)",
                         maxHeight: 200,
@@ -205,7 +205,7 @@ export function AgentTraceTimeline({ dict, items }: Props) {
                             fontSize: "0.73rem",
                             padding: "0.25rem 0.45rem",
                             borderRadius: 4,
-                            background: "rgba(229,72,77,0.1)",
+                            background: "var(--status-danger-soft)",
                             color: "var(--status-danger)",
                           }}
                         >

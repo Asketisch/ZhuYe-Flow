@@ -1,51 +1,79 @@
-/* ZhuYe-Family Warm Graphite 双主题设计变量 */
+/* ZhuYe-Flow 纯黑白无色系（Achromatic R=G=B）双主题设计变量 */
 :root,
 [data-theme="dark"] {
-  --bg-canvas: #161514;
-  --bg-surface: #1f1d1b;
-  --bg-elevated: #292623;
-  --bg-subtle: #24211e;
-  --bg-hover: #322e2a;
-  --border-subtle: #3a3530;
-  --border-strong: #524a42;
-  --text-primary: #f2ede6;
-  --text-muted: #aba298;
-  --accent-amber: #d99142;
-  --accent-amber-soft: rgba(217, 145, 66, 0.16);
-  --status-success: #46a758;
-  --status-danger: #e5484d;
-  --status-running: #3b82f6;
-  --status-warning: #f59e0b;
-  --status-muted: #78716c;
+  --bg-rail: #050505;
+  --bg-canvas: #0d0d0d;
+  --bg-header: #111111;
+  --bg-surface: #161616;
+  --bg-subtle: #1c1c1c;
+  --bg-elevated: #242424;
+  --bg-hover: #2e2e2e;
+  --bg-terminal: #030303;
+  --text-terminal: #e5e5e5;
+  --border-subtle: #262626;
+  --border-strong: #404040;
+  --text-primary: #f5f5f5;
+  --text-secondary: #c2c2c2;
+  --text-muted: #8f8f8f;
+  --accent-primary: #f5f5f5;
+  --accent-primary-fg: #0a0a0a;
+  --accent-soft: rgba(255, 255, 255, 0.08);
+  /* 兼容别名：平滑衔接历史组件引用 */
+  --accent-amber: var(--accent-primary);
+  --accent-amber-soft: var(--accent-soft);
+  /* 低饱和语义微信号（仅用于状态点、细边框与淡提示底） */
+  --status-success: #4ade80;
+  --status-success-soft: rgba(74, 222, 128, 0.1);
+  --status-danger: #f87171;
+  --status-danger-soft: rgba(248, 113, 113, 0.1);
+  --status-running: #60a5fa;
+  --status-running-soft: rgba(96, 165, 250, 0.1);
+  --status-warning: #fbbf24;
+  --status-warning-soft: rgba(251, 191, 36, 0.1);
+  --status-muted: #737373;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
-  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.28);
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03), 0 8px 24px rgba(0, 0, 0, 0.42);
 }
 
 [data-theme="light"] {
-  --bg-canvas: #f7f4ef;
+  --bg-rail: #f0f0f0;
+  --bg-canvas: #f7f7f7;
+  --bg-header: #ffffff;
   --bg-surface: #ffffff;
-  --bg-elevated: #efeae2;
-  --bg-subtle: #f2ede5;
-  --bg-hover: #e5dfd5;
-  --border-subtle: #dcd4c8;
-  --border-strong: #bfb4a4;
-  --text-primary: #1f1c18;
-  --text-muted: #6b6359;
-  --accent-amber: #b86a17;
-  --accent-amber-soft: rgba(184, 106, 23, 0.12);
-  --status-success: #2f855a;
-  --status-danger: #c53030;
-  --status-running: #2563eb;
-  --status-warning: #d97706;
-  --status-muted: #71717a;
+  --bg-subtle: #f5f5f5;
+  --bg-elevated: #ebebeb;
+  --bg-hover: #e0e0e0;
+  --bg-terminal: #0a0a0a;
+  --text-terminal: #ebebeb;
+  --border-subtle: #e5e5e5;
+  --border-strong: #c7c7c7;
+  --text-primary: #0d0d0d;
+  --text-secondary: #404040;
+  --text-muted: #666666;
+  --accent-primary: #111111;
+  --accent-primary-fg: #ffffff;
+  --accent-soft: rgba(17, 17, 17, 0.06);
+  /* 兼容别名：平滑衔接历史组件引用 */
+  --accent-amber: var(--accent-primary);
+  --accent-amber-soft: var(--accent-soft);
+  /* 低饱和语义微信号（仅用于状态点、细边框与淡提示底） */
+  --status-success: #15803d;
+  --status-success-soft: rgba(21, 128, 61, 0.08);
+  --status-danger: #b91c1c;
+  --status-danger-soft: rgba(185, 28, 28, 0.08);
+  --status-running: #1d4ed8;
+  --status-running-soft: rgba(29, 78, 216, 0.08);
+  --status-warning: #b45309;
+  --status-warning-soft: rgba(180, 83, 9, 0.08);
+  --status-muted: #737373;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
-  --shadow-card: 0 2px 10px rgba(31, 28, 24, 0.08);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 12px rgba(0, 0, 0, 0.04);
 }
 
 * {
@@ -77,6 +105,7 @@ textarea {
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
+  color: var(--text-primary);
   cursor: pointer;
   font-size: 0.84rem;
   font-weight: 500;
@@ -90,27 +119,93 @@ textarea {
   border-color: var(--border-strong);
 }
 
+.zf-btn:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
 .zf-btn:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
 .zf-btn-primary {
-  background: var(--accent-amber);
-  color: #161514;
-  border-color: var(--accent-amber);
+  background: var(--accent-primary);
+  color: var(--accent-primary-fg);
+  border-color: var(--accent-primary);
   font-weight: 600;
 }
 
 .zf-btn-primary:hover:not(:disabled) {
-  opacity: 0.92;
-  background: var(--accent-amber);
+  opacity: 0.88;
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
 }
 
 .zf-btn-danger {
-  background: rgba(229, 72, 77, 0.16);
+  background: var(--status-danger-soft);
   border-color: var(--status-danger);
   color: var(--status-danger);
+}
+
+/* 左侧导航项：淡阶梯底色 + 左侧 2px 指示条 */
+.zf-nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.zf-nav-item:hover {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.zf-nav-item:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+.zf-nav-item.is-active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-weight: 600;
+  border-color: var(--border-subtle);
+}
+
+.zf-nav-item.is-active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--accent-primary);
+}
+
+.zf-brand-mark {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-primary);
+  color: var(--accent-primary-fg);
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  flex-shrink: 0;
 }
 
 .zf-input,
@@ -124,13 +219,14 @@ textarea {
   border: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
   font-size: 0.86rem;
+  transition: border-color 0.14s ease;
 }
 
 .zf-input:focus,
 .zf-select:focus,
 .zf-textarea:focus {
   outline: none;
-  border-color: var(--accent-amber);
+  border-color: var(--accent-primary);
 }
 
 .zf-card {
@@ -151,6 +247,7 @@ textarea {
   font-weight: 600;
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
+  color: var(--text-primary);
 }
 
 .zf-table {
@@ -178,7 +275,7 @@ textarea {
   position: fixed;
   inset: 0;
   z-index: 250;
-  background: rgba(0, 0, 0, 0.52);
+  background: rgba(0, 0, 0, 0.56);
   display: flex;
   justify-content: flex-end;
 }
@@ -200,7 +297,7 @@ textarea {
   position: fixed;
   inset: 0;
   z-index: 260;
-  background: rgba(0, 0, 0, 0.58);
+  background: rgba(0, 0, 0, 0.62);
   display: flex;
   align-items: center;
   justify-content: center;

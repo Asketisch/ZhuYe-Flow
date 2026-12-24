@@ -1,14 +1,23 @@
+import { useRef } from "react";
 import type { I18nDict } from "../../i18n/translations";
-import type { ArtifactRecord } from "../../types/flow";
-import type { MacroNodeProgress, RunProgressOverview } from "../../types/flowExt";
+import type { ArtifactRecord, NodeRunRecord, WorkflowIr } from "../../types/flow";
+import type { MacroNodeProgress, RunManagerOverview, RunProgressOverview } from "../../types/flowExt";
 import { NodeDetailDrawer } from "./NodeDetailDrawer";
+import { SopSwimlaneCard } from "./SopSwimlaneCard";
 
 interface Props {
   dict: I18nDict;
   progress: RunProgressOverview | null;
   selectedNodeId: string | null;
+  workflowIr?: WorkflowIr;
+  nodeRuns?: NodeRunRecord[];
+  runName?: string;
+  runStartedAt?: string | null;
+  runFinishedAt?: string | null;
+  managerOverview?: RunManagerOverview | null;
   onSelectNode: (nodeId: string | null) => void;
   onOpenSandbox?: (sandboxId: string) => void;
+  onOpenLogs?: () => void;
   onInspectArtifact?: (artifact: ArtifactRecord) => void;
 }
 
@@ -36,10 +45,19 @@ export function RunMacroProgressView({
   dict,
   progress,
   selectedNodeId,
+  workflowIr,
+  nodeRuns,
+  runName,
+  runStartedAt,
+  runFinishedAt,
+  managerOverview,
   onSelectNode,
   onOpenSandbox,
+  onOpenLogs,
   onInspectArtifact,
 }: Props) {
+  const nodeListRef = useRef<HTMLDivElement | null>(null);
+
   if (!progress) {
     return (
       <div className="zf-card" style={{ fontSize: "0.84rem", color: "var(--text-muted)" }}>
@@ -53,6 +71,7 @@ export function RunMacroProgressView({
     ? allNodes.find((n) => n.node_id === selectedNodeId) ?? null
     : null;
   const modelSlices = Object.entries(progress.usage_by_model ?? {});
+  const showSwimlane = Boolean(workflowIr && nodeRuns);
 
   const renderCard = (n: MacroNodeProgress) => {
     const color = NODE_COLOR[n.status] ?? "var(--status-muted)";
@@ -128,7 +147,7 @@ export function RunMacroProgressView({
         {n.phase_timings && n.phase_timings.length > 0 && (
           <div style={{ display: "flex", height: 4, borderRadius: 4, overflow: "hidden", background: "var(--bg-canvas)" }}>
             {n.phase_timings.map((p, idx) => {
-              const colors = ["#3b82f6", "#d99142", "#46a758", "#a78bfa", "#38bdf8"];
+              const colors = ["var(--text-primary)", "var(--text-secondary)", "var(--text-muted)", "var(--border-strong)", "var(--bg-hover)"];
               const sum = Math.max(1, n.phase_timings.reduce((acc, x) => acc + Math.max(1, x.phase_elapsed_ms), 0));
               return (
                 <div
@@ -144,72 +163,136 @@ export function RunMacroProgressView({
     );
   };
 
+  const hasAuxSummary =
+    progress.running_nodes > 0 ||
+    progress.waiting_nodes > 0 ||
+    progress.failed_nodes > 0 ||
+    Boolean(progress.sandbox_summary) ||
+    modelSlices.length > 0;
+
   return (
     <div style={{ display: "grid", gap: "0.85rem" }}>
-      {/* 总览进度条 */}
-      <div className="zf-card" style={{ display: "grid", gap: "0.55rem" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <strong style={{ fontSize: "0.95rem" }}>{dict.macroProgressTitle}</strong>
-            <span className="zf-badge" style={{ color: "var(--accent-amber)", borderColor: "var(--accent-amber)" }}>
-              {progress.completed_nodes} / {progress.total_nodes} ({progress.progress_pct}%)
-            </span>
-            <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
-              {dict.macroElapsed}: {fmtMs(progress.elapsed_ms)}
-            </span>
-            {progress.running_nodes > 0 && (
-              <span className="zf-badge" style={{ color: "var(--status-running)" }}>
-                {dict.macroActiveNodes} {progress.running_nodes}
+      {/* 顶部总览：具备 IR 与运行切片时升级为双态泳道卡片，否则保留经典进度条 */}
+      {showSwimlane && workflowIr && nodeRuns ? (
+        <>
+          <SopSwimlaneCard
+            dict={dict}
+            title={runName || workflowIr.name || dict.macroProgressTitle}
+            status={progress.status}
+            ir={workflowIr}
+            nodeRuns={nodeRuns}
+            progress={progress}
+            managerOverview={managerOverview}
+            startedAt={runStartedAt}
+            finishedAt={runFinishedAt}
+            selectedNodeId={selectedNodeId}
+            onSelectNode={(nid) => onSelectNode(selectedNodeId === nid ? null : nid)}
+            onOpenLogs={onOpenLogs}
+            onScrollToDetails={() => nodeListRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })}
+          />
+          {hasAuxSummary && (
+            <div className="zf-card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "0.6rem 0.9rem" }}>
+              <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", alignItems: "center", fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                {progress.running_nodes > 0 && (
+                  <span className="zf-badge" style={{ color: "var(--status-running)" }}>
+                    {dict.macroActiveNodes} {progress.running_nodes}
+                  </span>
+                )}
+                {progress.waiting_nodes > 0 && (
+                  <span className="zf-badge" style={{ color: "var(--status-warning)" }}>
+                    waiting {progress.waiting_nodes}
+                  </span>
+                )}
+                {progress.failed_nodes > 0 && (
+                  <span className="zf-badge" style={{ color: "var(--status-danger)" }}>
+                    failed {progress.failed_nodes}
+                  </span>
+                )}
+                {modelSlices.length > 0 && <span>{dict.macroTokenBreakdown}:</span>}
+                {modelSlices.map(([key, u]) => (
+                  <span key={key} className="zf-badge" style={{ fontSize: "0.69rem" }}>
+                    {key}: {(u.input_tokens + u.output_tokens).toLocaleString()} tok
+                    {u.cost_usd > 0 ? ` · $${u.cost_usd.toFixed(4)}` : ""}
+                  </span>
+                ))}
+              </div>
+              {progress.sandbox_summary && (
+                <button
+                  className="zf-btn"
+                  style={{ padding: "0.22rem 0.55rem", fontSize: "0.75rem" }}
+                  onClick={() => onOpenSandbox?.(progress.sandbox_summary!.id)}
+                >
+                  沙箱: {progress.sandbox_summary.name} ({progress.sandbox_summary.driver} · {progress.sandbox_summary.status})
+                </button>
+              )}
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="zf-card" style={{ display: "grid", gap: "0.55rem" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <strong style={{ fontSize: "0.95rem" }}>{dict.macroProgressTitle}</strong>
+              <span className="zf-badge" style={{ color: "var(--accent-amber)", borderColor: "var(--accent-amber)" }}>
+                {progress.completed_nodes} / {progress.total_nodes} ({progress.progress_pct}%)
               </span>
-            )}
-            {progress.waiting_nodes > 0 && (
-              <span className="zf-badge" style={{ color: "var(--status-warning)" }}>
-                waiting {progress.waiting_nodes}
+              <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
+                {dict.macroElapsed}: {fmtMs(progress.elapsed_ms)}
               </span>
-            )}
-            {progress.failed_nodes > 0 && (
-              <span className="zf-badge" style={{ color: "var(--status-danger)" }}>
-                failed {progress.failed_nodes}
-              </span>
+              {progress.running_nodes > 0 && (
+                <span className="zf-badge" style={{ color: "var(--status-running)" }}>
+                  {dict.macroActiveNodes} {progress.running_nodes}
+                </span>
+              )}
+              {progress.waiting_nodes > 0 && (
+                <span className="zf-badge" style={{ color: "var(--status-warning)" }}>
+                  waiting {progress.waiting_nodes}
+                </span>
+              )}
+              {progress.failed_nodes > 0 && (
+                <span className="zf-badge" style={{ color: "var(--status-danger)" }}>
+                  failed {progress.failed_nodes}
+                </span>
+              )}
+            </div>
+            {progress.sandbox_summary && (
+              <button
+                className="zf-btn"
+                style={{ padding: "0.22rem 0.55rem", fontSize: "0.75rem" }}
+                onClick={() => onOpenSandbox?.(progress.sandbox_summary!.id)}
+              >
+                沙箱: {progress.sandbox_summary.name} ({progress.sandbox_summary.driver} · {progress.sandbox_summary.status})
+              </button>
             )}
           </div>
-          {progress.sandbox_summary && (
-            <button
-              className="zf-btn"
-              style={{ padding: "0.22rem 0.55rem", fontSize: "0.75rem" }}
-              onClick={() => onOpenSandbox?.(progress.sandbox_summary!.id)}
-            >
-              沙箱: {progress.sandbox_summary.name} ({progress.sandbox_summary.driver} · {progress.sandbox_summary.status})
-            </button>
+
+          <div style={{ height: 8, borderRadius: 6, background: "var(--bg-canvas)", overflow: "hidden" }}>
+            <div
+              style={{
+                height: "100%",
+                width: `${progress.progress_pct}%`,
+                background: progress.failed_nodes > 0 ? "var(--status-danger)" : "var(--status-success)",
+                transition: "width 0.25s ease",
+              }}
+            />
+          </div>
+
+          {modelSlices.length > 0 && (
+            <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", alignItems: "center", fontSize: "0.72rem", color: "var(--text-muted)" }}>
+              <span>{dict.macroTokenBreakdown}:</span>
+              {modelSlices.map(([key, u]) => (
+                <span key={key} className="zf-badge" style={{ fontSize: "0.69rem" }}>
+                  {key}: {(u.input_tokens + u.output_tokens).toLocaleString()} tok
+                  {u.cost_usd > 0 ? ` · $${u.cost_usd.toFixed(4)}` : ""}
+                </span>
+              ))}
+            </div>
           )}
         </div>
-
-        <div style={{ height: 8, borderRadius: 6, background: "var(--bg-canvas)", overflow: "hidden" }}>
-          <div
-            style={{
-              height: "100%",
-              width: `${progress.progress_pct}%`,
-              background: progress.failed_nodes > 0 ? "var(--status-danger)" : "var(--status-success)",
-              transition: "width 0.25s ease",
-            }}
-          />
-        </div>
-
-        {modelSlices.length > 0 && (
-          <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", alignItems: "center", fontSize: "0.72rem", color: "var(--text-muted)" }}>
-            <span>{dict.macroTokenBreakdown}:</span>
-            {modelSlices.map(([key, u]) => (
-              <span key={key} className="zf-badge" style={{ fontSize: "0.69rem" }}>
-                {key}: {(u.input_tokens + u.output_tokens).toLocaleString()} tok
-                {u.cost_usd > 0 ? ` · $${u.cost_usd.toFixed(4)}` : ""}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
+      )}
 
       {/* 主节点列表 + 点击下钻抽屉 */}
-      <div style={{ display: "grid", gap: "0.5rem" }}>
+      <div ref={nodeListRef} style={{ display: "grid", gap: "0.5rem" }}>
         {progress.nodes.map(renderCard)}
         {progress.finally_nodes.length > 0 && (
           <>

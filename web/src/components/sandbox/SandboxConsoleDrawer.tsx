@@ -146,7 +146,7 @@ export function SandboxConsoleDrawer({ dict, sandbox, onClose, onRefresh }: Prop
             padding: "0.5rem 0.75rem",
             borderRadius: "var(--radius-sm)",
             border: "1px solid var(--status-warning)",
-            background: "rgba(245,158,11,0.12)",
+            background: "var(--status-warning-soft)",
             fontSize: "0.8rem",
           }}
         >
@@ -213,12 +213,12 @@ export function SandboxConsoleDrawer({ dict, sandbox, onClose, onRefresh }: Prop
               拉取最新 300 行
             </button>
           </div>
-          <div style={{ background: "#0f0e0d", color: "#e6e1d9", borderRadius: 6, padding: "0.55rem", fontFamily: "var(--font-mono)", fontSize: "0.73rem", height: 340, overflowY: "auto", whiteSpace: "pre-wrap" }}>
+          <div style={{ background: "var(--bg-terminal)", color: "var(--text-terminal)", border: "1px solid var(--border-subtle)", borderRadius: 6, padding: "0.55rem", fontFamily: "var(--font-mono)", fontSize: "0.73rem", height: 340, overflowY: "auto", whiteSpace: "pre-wrap" }}>
             {visibleLogs.length === 0 ? (
-              <div style={{ color: "#8b857c" }}>暂无容器日志。</div>
+              <div style={{ color: "var(--text-muted)" }}>暂无容器日志。</div>
             ) : (
               visibleLogs.map((l, idx) => (
-                <div key={idx} style={{ color: l.stream === "stderr" ? "#f87171" : "#e6e1d9" }}>
+                <div key={idx} style={{ color: l.stream === "stderr" ? "var(--status-danger)" : "var(--text-terminal)" }}>
                   {l.line}
                 </div>
               ))

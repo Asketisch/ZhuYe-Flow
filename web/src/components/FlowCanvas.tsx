@@ -99,9 +99,9 @@ const FlowNodeCard = memo(function FlowNodeCard({
         border: `2px ${spec.enabled === false ? "dashed" : "solid"} ${borderColor}`,
         opacity: spec.enabled === false ? 0.68 : 1,
         boxShadow: selected
-          ? "0 0 0 3px var(--accent-amber-soft)"
+          ? "0 0 0 3px var(--accent-soft)"
           : liveStatus === "running"
-            ? "0 0 0 2px rgba(59,130,246,0.28)"
+            ? "0 0 0 2px var(--accent-soft)"
             : "var(--shadow-card)",
         color: "var(--text-primary)",
         fontSize: "0.82rem",
@@ -382,7 +382,7 @@ export function FlowCanvas({
           <Background color="var(--border-subtle)" gap={18} />
           <Controls />
           {showMinimap && (
-            <MiniMap style={MINIMAP_STYLE} nodeColor="var(--accent-amber)" pannable zoomable />
+            <MiniMap style={MINIMAP_STYLE} nodeColor="var(--text-secondary)" pannable zoomable />
           )}
         </ReactFlow>
       </RuntimeBreakpointsContext.Provider>

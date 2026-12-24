@@ -46,10 +46,11 @@ export function AuthPage({
   }
 
   return (
-    <main style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: "1.5rem" }}>
+    <main style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: "1.5rem", background: "var(--bg-canvas)" }}>
       <form className="zf-card" style={{ width: "100%", maxWidth: 420 }} onSubmit={handleSubmit}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div style={{ color: "var(--accent-amber)", fontWeight: 700, fontSize: "0.9rem" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.48rem", color: "var(--text-primary)", fontWeight: 700, fontSize: "0.94rem", letterSpacing: "-0.015em" }}>
+            <span className="zf-brand-mark">Z</span>
             {dict.brand}
           </div>
           <div style={{ display: "flex", gap: 6 }}>

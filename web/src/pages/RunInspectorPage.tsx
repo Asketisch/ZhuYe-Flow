@@ -487,7 +487,7 @@ export function RunInspectorPage({
               </div>
 
               {run.error && (
-                <div style={{ padding: "0.55rem 0.75rem", borderRadius: 6, background: "rgba(229,72,77,0.14)", border: "1px solid var(--status-danger)", fontSize: "0.82rem", color: "var(--status-danger)" }}>
+                <div style={{ padding: "0.55rem 0.75rem", borderRadius: 6, background: "var(--status-danger-soft)", border: "1px solid var(--status-danger)", fontSize: "0.82rem", color: "var(--status-danger)" }}>
                   <strong>运行失败原因：</strong> {run.error}
                 </div>
               )}
@@ -677,8 +677,15 @@ export function RunInspectorPage({
                 dict={dict}
                 progress={progressOverview}
                 selectedNodeId={drawerNodeId}
+                workflowIr={run.workflow_snapshot.workflow}
+                nodeRuns={nodeRuns}
+                runName={run.workflow_snapshot.workflow.name}
+                runStartedAt={run.started_at}
+                runFinishedAt={run.finished_at}
+                managerOverview={managerOverview}
                 onSelectNode={(nid) => setDrawerNodeId(nid)}
                 onOpenSandbox={onOpenSandbox}
+                onOpenLogs={() => void downloadLogsAuthorized()}
                 onInspectArtifact={(a) => {
                   setActiveTab("artifacts");
                   void inspectArtifact(a);
@@ -887,7 +894,7 @@ export function RunInspectorPage({
                 {runEval ? (
                   <>
                     <div style={{ display: "flex", gap: "0.75rem", alignItems: "center", flexWrap: "wrap" }}>
-                      <span className="zf-badge" style={{ fontSize: "0.95rem", borderColor: "var(--accent-amber)" }}>
+                      <span className="zf-badge" style={{ fontSize: "0.95rem", borderColor: "var(--accent-primary)" }}>
                         总分 {runEval.overall_score} · {runEval.grade}
                       </span>
                       <span style={{ fontSize: "0.84rem", color: "var(--text-muted)" }}>{runEval.summary}</span>
@@ -900,7 +907,7 @@ export function RunInspectorPage({
                             <strong>{dim.score}</strong>
                           </div>
                           <div style={{ height: 6, background: "var(--bg-subtle)", borderRadius: 4, marginTop: 4, overflow: "hidden" }}>
-                            <div style={{ width: `${dim.score}%`, height: "100%", background: "var(--accent-amber)" }} />
+                            <div style={{ width: `${dim.score}%`, height: "100%", background: "var(--accent-primary)" }} />
                           </div>
                         </div>
                       ))}

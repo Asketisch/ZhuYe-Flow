@@ -147,7 +147,7 @@ export function NodeDetailDrawer({
           <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>阶段耗时瀑布</div>
           <div style={{ display: "flex", height: 10, borderRadius: 6, overflow: "hidden", background: "var(--bg-canvas)" }}>
             {phases.map((p, idx) => {
-              const palette = ["#3b82f6", "#d99142", "#46a758", "#a78bfa", "#38bdf8", "#f59e0b"];
+              const palette = ["var(--text-primary)", "var(--text-secondary)", "var(--text-muted)", "var(--border-strong)", "var(--bg-hover)"];
               const pct = Math.max(4, (Math.max(1, p.phase_elapsed_ms) / totalPhaseMs) * 100);
               return (
                 <div
@@ -199,7 +199,7 @@ export function NodeDetailDrawer({
                 activeAttemptRecord.gate_result.findings.length > 0 && (
                   <div style={{ display: "grid", gap: 4 }}>
                     {activeAttemptRecord.gate_result.findings.map((f, i) => (
-                      <div key={i} style={{ padding: "0.35rem 0.5rem", borderRadius: 6, background: "rgba(229,72,77,0.1)", color: "var(--status-danger)", fontSize: "0.78rem" }}>
+                      <div key={i} style={{ padding: "0.35rem 0.5rem", borderRadius: 6, background: "var(--status-danger-soft)", color: "var(--status-danger)", fontSize: "0.78rem" }}>
                         <strong>[{f.severity}:{f.code}]</strong> {f.message}
                         {f.file ? ` (${f.file}${f.line ? `:${f.line}` : ""})` : ""}
                       </div>
@@ -215,7 +215,7 @@ export function NodeDetailDrawer({
             </pre>
           </div>
           {activeAttemptRecord?.error && (
-            <div style={{ fontSize: "0.78rem", color: "var(--status-danger)", background: "rgba(229,72,77,0.08)", padding: "0.45rem 0.6rem", borderRadius: "var(--radius-sm)" }}>
+            <div style={{ fontSize: "0.78rem", color: "var(--status-danger)", background: "var(--status-danger-soft)", padding: "0.45rem 0.6rem", borderRadius: "var(--radius-sm)" }}>
               {activeAttemptRecord.error}
             </div>
           )}

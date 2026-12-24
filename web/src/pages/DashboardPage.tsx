@@ -175,8 +175,13 @@ export function DashboardPage({
       {/* 顶部核心 KPI 卡片 */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "0.85rem" }}>
         <div className="zf-card">
-          <div style={{ color: "var(--text-muted)", fontSize: "0.79rem" }}>{dict.navApprovals}</div>
-          <div style={{ fontSize: "1.65rem", fontWeight: 700, color: "var(--accent-amber)", margin: "0.2rem 0" }}>{approvals.length}</div>
+          <div style={{ color: "var(--text-muted)", fontSize: "0.79rem", display: "flex", alignItems: "center", gap: 6 }}>
+            {approvals.length > 0 && (
+              <span style={{ width: 6, height: 6, borderRadius: "999px", background: "var(--status-warning)", display: "inline-block" }} />
+            )}
+            {dict.navApprovals}
+          </div>
+          <div style={{ fontSize: "1.65rem", fontWeight: 700, color: "var(--text-primary)", margin: "0.2rem 0" }}>{approvals.length}</div>
           <button className="zf-btn" onClick={onOpenApprovals}>处理待我确认</button>
         </div>
 
@@ -247,7 +252,7 @@ export function DashboardPage({
                 return (
                   <g key={pt.day} onMouseEnter={() => setHoverIdx(i)} onMouseLeave={() => setHoverIdx(null)} style={{ cursor: "pointer" }}>
                     <rect x={x} y={122 - okH - failH} width={w} height={failH} rx={2} fill="var(--status-danger)" opacity={0.85} />
-                    <rect x={x} y={122 - okH} width={w} height={okH} rx={2} fill="var(--accent-amber)" />
+                    <rect x={x} y={122 - okH} width={w} height={okH} rx={2} fill="var(--accent-primary)" />
                     <text x={x + w / 2} y={140} fontSize="8.5" textAnchor="middle" fill="var(--text-muted)">
                       {pt.day.slice(5)}
                     </text>
@@ -257,7 +262,7 @@ export function DashboardPage({
               const h = Math.max(2, Math.round((pt.tokens / maxTrendVal) * 112));
               return (
                 <g key={pt.day} onMouseEnter={() => setHoverIdx(i)} onMouseLeave={() => setHoverIdx(null)} style={{ cursor: "pointer" }}>
-                  <rect x={x} y={122 - h} width={w} height={h} rx={2} fill="var(--status-running)" />
+                  <rect x={x} y={122 - h} width={w} height={h} rx={2} fill="var(--text-secondary)" />
                   <text x={x + w / 2} y={140} fontSize="8.5" textAnchor="middle" fill="var(--text-muted)">
                     {pt.day.slice(5)}
                   </text>

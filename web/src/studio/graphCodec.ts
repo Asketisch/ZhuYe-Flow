@@ -96,7 +96,7 @@ export function irToFlowGraph(
       e.condition.type === "on_failure"
         ? "var(--status-danger)"
         : e.condition.type === "route_label"
-          ? "var(--accent-amber)"
+          ? "var(--text-primary)"
           : "var(--border-strong)";
     return {
       id: e.id || `edge_${i}`,

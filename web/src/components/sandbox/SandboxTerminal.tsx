@@ -105,8 +105,8 @@ export function SandboxTerminal({ sandboxId }: Props) {
 
       <div
         style={{
-          background: "#0f0e0d",
-          color: "#e6e1d9",
+          background: "var(--bg-terminal)",
+          color: "var(--text-terminal)",
           border: "1px solid var(--border-subtle)",
           borderRadius: "var(--radius-sm)",
           padding: "0.6rem 0.7rem",
@@ -124,12 +124,13 @@ export function SandboxTerminal({ sandboxId }: Props) {
             style={{
               color:
                 l.stream === "stderr"
-                  ? "#f87171"
+                  ? "var(--status-danger)"
                   : l.stream === "stdin"
-                  ? "#d99142"
+                  ? "var(--text-terminal)"
                   : l.stream === "sys"
-                  ? "#8b857c"
-                  : "#e6e1d9",
+                  ? "var(--text-muted)"
+                  : "var(--text-terminal)",
+              fontWeight: l.stream === "stdin" ? 600 : 400,
             }}
           >
             {l.text}

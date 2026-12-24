@@ -313,11 +313,11 @@ export function App() {
       <aside
         style={{
           borderRight: "1px solid var(--border-subtle)",
-          background: "var(--bg-surface)",
+          background: "var(--bg-rail)",
           padding: "0.75rem 0.5rem",
           display: "flex",
           flexDirection: "column",
-          gap: "0.28rem",
+          gap: "0.22rem",
           minWidth: 0,
         }}
       >
@@ -332,14 +332,17 @@ export function App() {
           }}
         >
           {!sidebarCollapsed && (
-            <div className="zf-hide-compact" style={{ minWidth: 0 }}>
-              <strong style={{ color: "var(--accent-amber)", fontSize: "1.02rem" }}>{dict.brand}</strong>
-              <div style={{ fontSize: "0.68rem", color: "var(--text-muted)" }}>Task × Agent Studio</div>
+            <div className="zf-hide-compact" style={{ minWidth: 0, display: "flex", alignItems: "center", gap: "0.48rem" }}>
+              <span className="zf-brand-mark">Z</span>
+              <div style={{ minWidth: 0 }}>
+                <strong style={{ color: "var(--text-primary)", fontSize: "0.96rem", letterSpacing: "-0.015em" }}>{dict.brand}</strong>
+                <div style={{ fontSize: "0.66rem", color: "var(--text-muted)" }}>Task × Agent Studio</div>
+              </div>
             </div>
           )}
           <button
             className="zf-btn"
-            style={{ padding: "0.22rem 0.4rem" }}
+            style={{ padding: "0.22rem 0.4rem", background: "transparent", borderColor: "transparent" }}
             title="Collapse sidebar"
             onClick={() => setSidebarCollapsed((c) => !c)}
           >
@@ -350,12 +353,10 @@ export function App() {
         {railNav.map((item) => (
           <button
             key={item.key}
-            className={`zf-btn ${tab === item.key ? "zf-btn-primary" : ""}`}
+            className={`zf-nav-item ${tab === item.key ? "is-active" : ""}`}
             style={{
               justifyContent: sidebarCollapsed ? "center" : "space-between",
-              display: "flex",
               gap: "0.45rem",
-              width: "100%",
               textAlign: "left",
               padding: sidebarCollapsed ? "0.48rem" : "0.44rem 0.65rem",
             }}
@@ -374,9 +375,9 @@ export function App() {
               <span
                 className="zf-badge zf-hide-compact"
                 style={{
-                  background: tab === item.key ? "#161514" : "var(--status-warning)",
-                  color: "#fff",
-                  borderColor: "transparent",
+                  background: "var(--status-warning-soft)",
+                  color: "var(--status-warning)",
+                  borderColor: "var(--status-warning)",
                   padding: "0 0.4rem",
                   fontSize: "0.68rem",
                 }}
@@ -410,7 +411,7 @@ export function App() {
                   justifyContent: "space-between",
                   padding: "0.28rem 0.45rem",
                   fontSize: "0.74rem",
-                  background: "var(--bg-subtle)",
+                  background: "var(--bg-surface)",
                 }}
                 onClick={() => navigate("runs", r.id)}
               >
@@ -454,11 +455,11 @@ export function App() {
       </aside>
 
       {/* 右侧顶栏 + 主工作区 */}
-      <div style={{ display: "grid", gridTemplateRows: "auto 1fr", minWidth: 0 }}>
+      <div style={{ display: "grid", gridTemplateRows: "auto 1fr", minWidth: 0, background: "var(--bg-canvas)" }}>
         <header
           style={{
             borderBottom: "1px solid var(--border-subtle)",
-            background: "var(--bg-surface)",
+            background: "var(--bg-header)",
             padding: "0.52rem 1.1rem",
             display: "flex",
             alignItems: "center",

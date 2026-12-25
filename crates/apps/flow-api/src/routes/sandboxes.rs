@@ -3,7 +3,7 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use flow_domain::{PlatformRole, RbacAction};
+use flow_domain::{RbacAction, validate_sandbox_spec};
 use flow_protocol::{SandboxDriver, SandboxMode, SandboxSpec, SandboxStatus};
 use flow_storage::NewSandboxParams;
 use serde::Deserialize;
@@ -57,9 +57,19 @@ pub async fn list_sandboxes(
     auth: AuthUser,
     Query(q): Query<ListSandboxesQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if let Some(pid) = q.project_id {
+    let limit = q.limit.unwrap_or(100).clamp(1, 200);
+    let effective_pid = match (auth.token_project_id, q.project_id) {
+        (Some(bound), Some(req_pid)) if bound != req_pid => {
+            return Err(ApiError::Forbidden(
+                "当前 Token 仅绑定至指定项目".to_string(),
+            ));
+        }
+        (Some(bound), _) => Some(bound),
+        (None, req_pid) => req_pid,
+    };
+    if let Some(pid) = effective_pid {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
+    } else if crate::authz::require_platform_admin(&auth).is_err() {
         let projects = state
             .storage
             .projects()
@@ -74,7 +84,7 @@ pub async fn list_sandboxes(
                     Some(p.id),
                     q.mode.as_deref(),
                     q.include_destroyed,
-                    q.limit.unwrap_or(50),
+                    limit.min(50),
                 )
                 .await?;
             items.append(&mut sub);
@@ -85,12 +95,7 @@ pub async fn list_sandboxes(
     let items = state
         .storage
         .sandboxes()
-        .list_for_project(
-            q.project_id,
-            q.mode.as_deref(),
-            q.include_destroyed,
-            q.limit.unwrap_or(100),
-        )
+        .list_for_project(effective_pid, q.mode.as_deref(), q.include_destroyed, limit)
         .await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
@@ -118,10 +123,8 @@ pub async fn create_persistent_sandbox(
 
     if let Some(pid) = req.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden(
-            "仅平台管理员可创建全局常驻沙盒".to_string(),
-        ));
+    } else {
+        crate::authz::require_platform_admin(&auth)?;
     }
 
     let spec = SandboxSpec {
@@ -141,6 +144,8 @@ pub async fn create_persistent_sandbox(
         memory_mb: req.memory_mb,
         ..Default::default()
     };
+    // 严格校验镜像名、出口白名单域名与资源配额，防止未校验配置直接落库交给 Worker 拉起容器。
+    validate_sandbox_spec(&spec, false).map_err(ApiError::BadRequest)?;
 
     let row = state
         .storage
@@ -192,8 +197,8 @@ async fn load_authorized_sandbox(
         .ok_or_else(|| ApiError::NotFound("沙盒实例不存在".to_string()))?;
     if let Some(pid) = row.project_id {
         require_project_permission(state, auth, pid, action).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅管理员可操作全局沙盒".to_string()));
+    } else {
+        crate::authz::require_platform_admin(auth)?;
     }
     Ok(row)
 }

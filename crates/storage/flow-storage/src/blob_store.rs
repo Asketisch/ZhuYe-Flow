@@ -29,6 +29,9 @@ impl LocalFsBlobStore {
     }
 }
 
+/// 单次读取产物的最大字节上限（128 MiB），防止超大文件打爆控制面内存。
+const MAX_BLOB_READ_BYTES: u64 = 128 * 1024 * 1024;
+
 /// 校验相对路径不含 `..`、根路径、盘符或反斜杠逃逸，并拼接到指定根目录之下。
 pub fn safe_join_under_root(root: &Path, relative_path: &str) -> Result<PathBuf, StorageError> {
     if relative_path.is_empty() || relative_path.contains('\0') || relative_path.contains('\\') {
@@ -37,9 +40,11 @@ pub fn safe_join_under_root(root: &Path, relative_path: &str) -> Result<PathBuf,
         )));
     }
     let rel = Path::new(relative_path);
+    let mut normalized = PathBuf::new();
     for comp in rel.components() {
         match comp {
-            Component::Normal(_) | Component::CurDir => {}
+            Component::Normal(seg) => normalized.push(seg),
+            Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(StorageError::InvalidInput(format!(
                     "非法产物相对路径: {relative_path}"
@@ -47,7 +52,12 @@ pub fn safe_join_under_root(root: &Path, relative_path: &str) -> Result<PathBuf,
             }
         }
     }
-    Ok(root.join(rel))
+    if normalized.as_os_str().is_empty() {
+        return Err(StorageError::InvalidInput(format!(
+            "非法产物相对路径: {relative_path}"
+        )));
+    }
+    Ok(root.join(normalized))
 }
 
 #[async_trait]
@@ -59,14 +69,64 @@ impl ArtifactBlobStore for LocalFsBlobStore {
         bytes: &[u8],
     ) -> Result<(String, String), StorageError> {
         let dest = self.safe_resolve(run_id, relative_path)?;
+        tokio::fs::create_dir_all(&self.root)
+            .await
+            .map_err(|e| StorageError::Backend(format!("创建产物根目录失败: {e}")))?;
+        let canon_root = tokio::fs::canonicalize(&self.root)
+            .await
+            .map_err(|e| StorageError::Backend(format!("解析产物根目录失败: {e}")))?;
+
         if let Some(parent) = dest.parent() {
+            // 逐级检查既有祖先是否存在软链逃逸，避免 `create_dir_all` 穿出根目录。
+            let mut cur = self.root.clone();
+            if let Ok(rel_parent) = parent.strip_prefix(&self.root) {
+                for comp in rel_parent.components() {
+                    cur.push(comp);
+                    if let Ok(meta) = tokio::fs::symlink_metadata(&cur).await
+                        && meta.file_type().is_symlink()
+                    {
+                        return Err(StorageError::InvalidInput(format!(
+                            "产物写入路径禁止符号链接: {relative_path}"
+                        )));
+                    }
+                }
+            }
             tokio::fs::create_dir_all(parent)
                 .await
                 .map_err(|e| StorageError::Backend(format!("创建产物目录失败: {e}")))?;
+            let canon_parent = tokio::fs::canonicalize(parent)
+                .await
+                .map_err(|e| StorageError::Backend(format!("解析产物目录失败: {e}")))?;
+            if !canon_parent.starts_with(&canon_root) {
+                return Err(StorageError::InvalidInput(format!(
+                    "产物写入目录越界逃逸: {relative_path}"
+                )));
+            }
         }
-        tokio::fs::write(&dest, bytes)
+        if let Ok(meta) = tokio::fs::symlink_metadata(&dest).await
+            && meta.file_type().is_symlink()
+        {
+            return Err(StorageError::InvalidInput(format!(
+                "产物目标文件禁止为符号链接: {relative_path}"
+            )));
+        }
+
+        // 原子写入（同目录临时文件 + rename），避免并发或崩溃产生半截产物。
+        let tmp_name = format!(
+            ".{}.{}.tmp",
+            dest.file_name().and_then(|s| s.to_str()).unwrap_or("blob"),
+            Uuid::new_v4().simple()
+        );
+        let tmp_path = dest
+            .parent()
+            .map_or_else(|| PathBuf::from(&tmp_name), |p| p.join(&tmp_name));
+        tokio::fs::write(&tmp_path, bytes)
             .await
-            .map_err(|e| StorageError::Backend(format!("写入产物文件失败: {e}")))?;
+            .map_err(|e| StorageError::Backend(format!("写入临时产物文件失败: {e}")))?;
+        if let Err(e) = tokio::fs::rename(&tmp_path, &dest).await {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(StorageError::Backend(format!("原子落盘产物文件失败: {e}")));
+        }
 
         let mut hasher = Sha256::new();
         hasher.update(bytes);
@@ -95,6 +155,16 @@ impl ArtifactBlobStore for LocalFsBlobStore {
         if !canon_target.starts_with(&canon_root) {
             return Err(StorageError::InvalidInput(format!(
                 "产物路径越界逃逸: {storage_uri}"
+            )));
+        }
+        let meta = tokio::fs::metadata(&canon_target)
+            .await
+            .map_err(|e| StorageError::Backend(format!("读取产物元信息失败: {e}")))?;
+        if meta.len() > MAX_BLOB_READ_BYTES {
+            return Err(StorageError::InvalidInput(format!(
+                "产物文件体积超过上限 ({} > {} 字节): {storage_uri}",
+                meta.len(),
+                MAX_BLOB_READ_BYTES
             )));
         }
         let bytes = tokio::fs::read(&canon_target)

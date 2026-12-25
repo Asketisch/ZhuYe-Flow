@@ -11,7 +11,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use flow_domain::{PlatformRole, RbacAction};
+use flow_domain::RbacAction;
 use flow_protocol::{FlowEvent, FlowEventCategory, PauseMode, SandboxStatus};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -78,6 +78,32 @@ pub(crate) async fn start_workflow_run_internal(
             crate::authz::require_platform_admin(auth)?;
         }
     }
+    if let Some(rid) = req.repository_id {
+        let repo = state
+            .storage
+            .repositories()
+            .get_by_id(rid)
+            .await?
+            .ok_or_else(|| ApiError::BadRequest("指定的代码仓库不存在".to_string()))?;
+        if wf.project_id.is_some() && Some(repo.project_id) != wf.project_id {
+            return Err(ApiError::Forbidden(
+                "代码仓库不属于当前工作流所在项目".to_string(),
+            ));
+        }
+    }
+    if let Some(iid) = req.issue_id {
+        let issue = state
+            .storage
+            .issues()
+            .get_by_id(iid)
+            .await?
+            .ok_or_else(|| ApiError::BadRequest("关联的 Issue 不存在".to_string()))?;
+        if wf.project_id.is_some() && Some(issue.project_id) != wf.project_id {
+            return Err(ApiError::Forbidden(
+                "关联的 Issue 不属于当前工作流所在项目".to_string(),
+            ));
+        }
+    }
     if let Some(ref patch) = req.sandbox_overrides {
         let base_spec: flow_protocol::SandboxSpec = serde_json::from_value(
             wf.resolved_ir
@@ -134,13 +160,26 @@ pub async fn list_runs(
     Query(q): Query<ListRunsQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
-    if let Some(pid) = q.project_id {
+    // 若使用项目限定 PAT，则强制锁定到绑定项目，防止未传 project_id 时跨项目枚举。
+    let effective_pid = match (auth.token_project_id, q.project_id) {
+        (Some(bound), Some(req_pid)) if bound != req_pid => {
+            return Err(ApiError::Forbidden(
+                "当前 Token 仅绑定至指定项目".to_string(),
+            ));
+        }
+        (Some(bound), _) => Some(bound),
+        (None, req_pid) => req_pid,
+    };
+    if let Some(pid) = effective_pid {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
-        let items = state.storage.runs().list_for_project(Some(pid), limit).await?;
+        let items = state
+            .storage
+            .runs()
+            .list_for_project(Some(pid), limit)
+            .await?;
         return Ok(Json(serde_json::json!({ "items": items })));
     }
-    let is_admin = auth.platform_role == PlatformRole::PlatformAdmin;
-    if is_admin {
+    if crate::authz::require_platform_admin(&auth).is_ok() {
         let items = state.storage.runs().list_for_project(None, limit).await?;
         return Ok(Json(serde_json::json!({ "items": items })));
     }
@@ -168,8 +207,8 @@ pub(crate) async fn load_authorized_run(
         .ok_or_else(|| ApiError::NotFound("Run 不存在".to_string()))?;
     if let Some(pid) = run.project_id {
         require_project_permission(state, auth, pid, action).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅管理员可操作全局 Run".to_string()));
+    } else {
+        crate::authz::require_platform_admin(auth)?;
     }
     Ok(run)
 }
@@ -250,6 +289,7 @@ pub async fn resume_run(
         serde_json::from_slice(&body)
             .map_err(|e| ApiError::BadRequest(format!("恢复请求参数无效: {e}")))?
     };
+    crate::authz::reject_reserved_variable_keys(req.variables_patch.as_ref())?;
     let updated = state
         .storage
         .runs()
@@ -351,7 +391,12 @@ pub async fn rerun_run(
     {
         let _ = state.storage.runs().set_sandbox_id(next.id, sid).await;
     }
-    let final_next = state.storage.runs().get_by_id(next.id).await?.unwrap_or(next);
+    let final_next = state
+        .storage
+        .runs()
+        .get_by_id(next.id)
+        .await?
+        .unwrap_or(next);
     let _ = state.storage.event_bus().notify_run_queued().await;
     Ok(Json(serde_json::json!(final_next)))
 }
@@ -364,7 +409,7 @@ pub async fn stream_or_list_run_events(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject).await?;
-    let after_seq = q.after_seq.unwrap_or(0);
+    let after_seq = q.after_seq.unwrap_or(0).max(0);
     let wants_json = q.format.as_deref() == Some("json")
         || headers
             .get(header::ACCEPT)
@@ -380,7 +425,7 @@ pub async fn stream_or_list_run_events(
                 q.node_id.as_deref(),
                 q.category.as_deref(),
                 after_seq,
-                q.limit.unwrap_or(500),
+                q.limit.unwrap_or(500).clamp(1, 2000),
             )
             .await?;
         return Ok(Json(serde_json::json!({ "items": rows })).into_response());
@@ -406,12 +451,13 @@ pub async fn stream_or_list_run_events(
             }
         }
         let mut tick = tokio::time::interval(Duration::from_secs(2));
+        let mut listener_closed = false;
         'pump: loop {
             tokio::select! {
                 _ = sse_tx.closed() => break,
-                msg = listener.recv() => {
-                    if msg.is_err() {
-                        tokio::time::sleep(Duration::from_millis(200)).await;
+                msg = listener.recv(), if !listener_closed => {
+                    if matches!(msg, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                        listener_closed = true;
                     }
                 }
                 _ = tick.tick() => {}

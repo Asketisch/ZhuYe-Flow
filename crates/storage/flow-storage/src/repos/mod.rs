@@ -73,9 +73,7 @@ pub use run_interactions::RunControlFlags;
 pub use run_jumps::ApplyJumpParams;
 pub use runners::{RunnerBindCodeRow, RunnerRow, RunnerTaskRow, RunnersRepo};
 pub use runs::{RunRow, RunsRepo};
-pub use sandbox_console::{
-    SandboxConsoleFrameRow, SandboxConsoleRepo, SandboxConsoleSessionRow,
-};
+pub use sandbox_console::{SandboxConsoleFrameRow, SandboxConsoleRepo, SandboxConsoleSessionRow};
 pub use sandbox_events::{SandboxEventRow, SandboxEventsRepo};
 pub use sandbox_profiles::{SandboxProfileRow, SandboxProfilesRepo};
 pub use sandboxes::{NewSandboxParams, SandboxRow, SandboxesRepo};

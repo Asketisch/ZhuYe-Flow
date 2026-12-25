@@ -15,20 +15,49 @@ pub struct NotifyTemplateVars {
     pub url: String,
 }
 
-/// 渲染包含 `{{var}}` 占位符的机器人消息文案（使用默认兜底模板）。
-pub fn render_notification_text(template: &str, vars: &NotifyTemplateVars) -> String {
+use std::collections::BTreeMap;
+
+/// 默认通知消息模板。
+const DEFAULT_NOTIFY_TEMPLATE: &str = "**[ZhuYe-Flow {{event}}]** 项目 `{{project}}` · 工作流 `{{workflow}}`\n> 状态: `{{status}}` · Run: `{{run_id}}`\n\n{{summary}}";
+
+fn notify_vars_map(vars: &NotifyTemplateVars) -> BTreeMap<String, Value> {
+    BTreeMap::from([
+        ("event".to_string(), json!(vars.event)),
+        ("project".to_string(), json!(vars.project)),
+        ("workflow".to_string(), json!(vars.workflow)),
+        ("run_id".to_string(), json!(vars.run_id)),
+        ("status".to_string(), json!(vars.status)),
+        ("summary".to_string(), json!(vars.summary)),
+        ("url".to_string(), json!(vars.url)),
+    ])
+}
+
+/// 严格模式渲染机器人通知模板，引用未定义占位符或语法错误时返回错误。
+pub fn render_notification_text_strict(
+    template: &str,
+    vars: &NotifyTemplateVars,
+) -> Result<String, crate::TemplateError> {
     let tpl = if template.trim().is_empty() {
-        "**[ZhuYe-Flow {{event}}]** 项目 `{{project}}` · 工作流 `{{workflow}}`\n> 状态: `{{status}}` · Run: `{{run_id}}`\n\n{{summary}}"
+        DEFAULT_NOTIFY_TEMPLATE
     } else {
         template
     };
-    tpl.replace("{{event}}", &vars.event)
-        .replace("{{project}}", &vars.project)
-        .replace("{{workflow}}", &vars.workflow)
-        .replace("{{run_id}}", &vars.run_id)
-        .replace("{{status}}", &vars.status)
-        .replace("{{summary}}", &vars.summary)
-        .replace("{{url}}", &vars.url)
+    let ctx = notify_vars_map(vars);
+    crate::render_str_strict(tpl, &ctx)
+}
+
+/// 渲染机器人消息文案（基于严格 `minijinja`；自定义模板报错时显式回退默认模板并附告警，不静默透传未渲染占位符）。
+pub fn render_notification_text(template: &str, vars: &NotifyTemplateVars) -> String {
+    match render_notification_text_strict(template, vars) {
+        Ok(rendered) => rendered,
+        Err(err) => {
+            let fallback = render_notification_text_strict("", vars)
+                .unwrap_or_else(|_| format!("[ZhuYe-Flow {}] {}", vars.event, vars.summary));
+            format!(
+                "{fallback}\n\n> [模板渲染警告] 自定义通知模板存在未定义变量或语法错误，已回退默认模板：{err}"
+            )
+        }
+    }
 }
 
 /// 按通道格式生成企微 / 飞书 / 钉钉 / 通用 Webhook 请求体。
@@ -126,5 +155,14 @@ mod tests {
             sig,
             "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
         );
+        let vars = NotifyTemplateVars {
+            event: "run.failed".to_string(),
+            summary: "boom".to_string(),
+            ..Default::default()
+        };
+        assert!(render_notification_text_strict("{{ missing_var }}", &vars).is_err());
+        let safe = render_notification_text("{{ missing_var }}", &vars);
+        assert!(!safe.contains("{{ missing_var }}"));
+        assert!(safe.contains("模板渲染警告"));
     }
 }

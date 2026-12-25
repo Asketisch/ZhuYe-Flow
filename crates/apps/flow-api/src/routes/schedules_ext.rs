@@ -128,7 +128,20 @@ pub async fn create_schedule_ext(
         ));
     }
     let wf_id = match req.workflow_id {
-        Some(id) => id,
+        Some(id) => {
+            let wf = state
+                .storage
+                .workflows()
+                .get_by_id(id)
+                .await?
+                .ok_or_else(|| ApiError::BadRequest("关联工作流不存在".to_string()))?;
+            if wf.project_id != Some(project_id) {
+                return Err(ApiError::Forbidden(
+                    "关联工作流不属于当前项目，禁止跨项目绑定定时任务".to_string(),
+                ));
+            }
+            id
+        }
         None => {
             let list = state
                 .storage
@@ -159,7 +172,7 @@ pub async fn create_schedule_ext(
             &req.prompt_template,
             req.assistant_executor.as_deref(),
             req.assistant_model.as_deref(),
-            req.timeout_minutes,
+            req.timeout_minutes.clamp(1, 1440),
             if req.parameters.is_array() {
                 req.parameters
             } else {
@@ -192,6 +205,14 @@ pub async fn run_schedule_ext_now(
         .filter(|s| s.project_id == project_id)
         .ok_or_else(|| ApiError::NotFound("定时任务不存在".to_string()))?;
 
+    let can_skip_preflight = require_project_permission(
+        &state,
+        &auth,
+        project_id,
+        RbacAction::EditWorkflowAndCatalog,
+    )
+    .await
+    .is_ok();
     let (triggered_run_id, exec_status, output_text) = if sched.task_mode == "workflow" {
         let run = start_workflow_run_internal(
             &state,
@@ -202,7 +223,7 @@ pub async fn run_schedule_ext_now(
                 repository_id: None,
                 base_branch: None,
                 work_branch: None,
-                skip_preflight: true,
+                skip_preflight: can_skip_preflight,
                 issue_id: None,
                 sandbox_overrides: None,
             },
@@ -240,9 +261,16 @@ pub async fn run_schedule_ext_now(
 
 pub async fn list_schedule_executions(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(schedule_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    let sched = state
+        .storage
+        .schedules_ext()
+        .get_extended_schedule(schedule_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("定时任务不存在".to_string()))?;
+    require_project_permission(&state, &auth, sched.project_id, RbacAction::ReadProject).await?;
     let items = state
         .storage
         .schedules_ext()
@@ -255,7 +283,8 @@ pub async fn preview_cron(
     _auth: AuthUser,
     Json(req): Json<CronPreviewReq>,
 ) -> Result<Json<Value>, ApiError> {
-    let times: Vec<String> = next_cron_occurrences(req.cron_expr.trim(), Utc::now(), req.count)
+    let count = req.count.clamp(1, 50);
+    let times: Vec<String> = next_cron_occurrences(req.cron_expr.trim(), Utc::now(), count)
         .map_err(ApiError::BadRequest)?
         .into_iter()
         .map(|dt| dt.to_rfc3339())
@@ -301,6 +330,7 @@ pub async fn publish_shared_schedule(
     if req.slug.trim().is_empty() || req.name.trim().is_empty() {
         return Err(ApiError::BadRequest("slug 与 name 不能为空".to_string()));
     }
+    let is_admin = crate::authz::require_platform_admin(&auth).is_ok();
     let row = state
         .storage
         .shared_schedules()
@@ -324,6 +354,7 @@ pub async fn publish_shared_schedule(
                 json!([])
             },
             auth.user_id,
+            is_admin,
             req.changelog.trim(),
         )
         .await?;

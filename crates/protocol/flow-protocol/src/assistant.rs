@@ -65,7 +65,7 @@ pub struct ExecutorModelOption {
     pub is_default: bool,
 }
 
-/// 扩展执行器目录描述符（兼容 `zhuye` / `mock` 与 10 种主流外部 CLI）。
+/// 扩展执行器目录描述符（兼容 `zhuye` / `mock` 与全部受支持外部 CLI）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutorDescriptor {
     pub id: String,
@@ -84,6 +84,22 @@ pub struct ExecutorDescriptor {
     pub effort_levels: Vec<String>,
     #[serde(default)]
     pub models: Vec<ExecutorModelOption>,
+    #[serde(default)]
+    pub supports_streaming: bool,
+    #[serde(default)]
+    pub supports_mcp: bool,
+    #[serde(default)]
+    pub supports_hooks: bool,
+    #[serde(default)]
+    pub supports_effort: bool,
+    #[serde(default)]
+    pub supports_resume: bool,
+    #[serde(default)]
+    pub supports_readonly: bool,
+    #[serde(default)]
+    pub supports_tool_policy: bool,
+    #[serde(default)]
+    pub required_env_keys: Vec<String>,
 }
 
 /// 对话流式发起请求。

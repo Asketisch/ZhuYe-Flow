@@ -6,7 +6,6 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::AuthUser;
@@ -144,22 +143,7 @@ fn tool_defs() -> Value {
     ])
 }
 
-fn parse_uuid_arg(args: &Value, key: &str) -> Result<Uuid, String> {
-    let raw = args
-        .get(key)
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| format!("缺少必填 UUID 参数 `{key}`"))?;
-    Uuid::parse_str(raw.trim()).map_err(|_| format!("参数 `{key}` 不是合法的 UUID: {raw}"))
-}
-
-fn opt_uuid_arg(args: &Value, key: &str) -> Result<Option<Uuid>, String> {
-    match args.get(key).and_then(|v| v.as_str()).map(str::trim) {
-        None | Some("") => Ok(None),
-        Some(s) => Uuid::parse_str(s)
-            .map(Some)
-            .map_err(|_| format!("参数 `{key}` 不是合法 UUID: {s}")),
-    }
-}
+use crate::routes::mcp_tools_ext::{opt_uuid_field as opt_uuid_arg, uuid_field as parse_uuid_arg};
 
 async fn invoke_mcp_tool(
     state: AppState,
@@ -210,7 +194,9 @@ async fn invoke_mcp_tool(
                     .get("work_branch")
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string),
-                issue_id: opt_uuid_arg(&args, "issue_id")?, sandbox_overrides: None };
+                issue_id: opt_uuid_arg(&args, "issue_id")?,
+                sandbox_overrides: None,
+            };
             let run = start_workflow_run_internal(&state, &auth, wf_id, req)
                 .await
                 .map_err(|e| e.to_string())?;

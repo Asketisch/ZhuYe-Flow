@@ -3,8 +3,11 @@
 
 use axum::Json;
 use axum::extract::{Query, State};
-use flow_domain::{PlatformRole, RbacAction};
-use flow_protocol::{AgentRoleSpec, McpServerSpec, SkillSpec};
+use flow_domain::{
+    RbacAction, allow_private_http_from_env, is_sensitive_field_name, mask_secret_preview,
+    validate_outbound_url_static,
+};
+use flow_protocol::{AgentRoleSpec, McpServerSpec, McpTransport, SkillSpec};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -37,18 +40,133 @@ pub struct SaveMcpReq {
     pub spec: McpServerSpec,
 }
 
+/// 校验 MCP Server 传输配置安全红线：
+/// - `Stdio` 可直接在执行机拉起本地进程，仅限平台管理员注册；
+/// - `StreamableHttp` 对非管理员执行静态 SSRF 校验，拦截私网/回环/元数据地址。
+pub(crate) fn validate_mcp_transport_policy(
+    auth: &AuthUser,
+    transport: &McpTransport,
+) -> Result<(), ApiError> {
+    let is_admin = crate::authz::require_platform_admin(auth).is_ok();
+    match transport {
+        McpTransport::Stdio { command, .. } => {
+            if !is_admin {
+                return Err(ApiError::Forbidden(
+                    "仅平台管理员可注册或修改 Stdio 类型 MCP 服务".to_string(),
+                ));
+            }
+            if command.trim().is_empty() {
+                return Err(ApiError::BadRequest(
+                    "Stdio MCP 的 command 不能为空".to_string(),
+                ));
+            }
+        }
+        McpTransport::StreamableHttp { url, .. } => {
+            if !is_admin {
+                validate_outbound_url_static(url, allow_private_http_from_env())
+                    .map_err(ApiError::BadRequest)?;
+            } else if url.trim().is_empty() {
+                return Err(ApiError::BadRequest("HTTP MCP 的 url 不能为空".to_string()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 返回 MCP 列表前脱敏 `env` 与 `headers` 中的敏感字段值，避免密钥明文回显给低权限只读成员。
+fn redact_mcp_spec_json(spec: &mut serde_json::Value) {
+    for section in ["env", "headers"] {
+        if let Some(obj) = spec.get_mut(section).and_then(|v| v.as_object_mut()) {
+            for (k, v) in obj.iter_mut() {
+                if is_sensitive_field_name(k)
+                    && let Some(raw) = v.as_str()
+                {
+                    *v = serde_json::Value::String(mask_secret_preview(raw));
+                }
+            }
+        }
+    }
+}
+
 pub async fn list_harnesses(_auth: AuthUser) -> Json<serde_json::Value> {
-    let items: Vec<_> = SUPPORTED_HARNESSES
-        .iter()
-        .map(|(id, name, in_proc)| {
+    let items: Vec<_> = flow_domain::builtin_executor_catalog()
+        .into_iter()
+        .map(|d| {
+            let in_process = matches!(d.kind.as_str(), "native" | "mock");
             serde_json::json!({
-                "id": id,
-                "display_name": name,
-                "in_process": in_proc,
+                "id": d.id,
+                "display_name": d.display_name,
+                "in_process": in_process,
+                "kind": d.kind,
+                "description": d.description,
+                "default_effort": d.default_effort,
+                "effort_levels": d.effort_levels,
+                "models": d.models,
+                "supports_streaming": d.supports_streaming,
+                "supports_mcp": d.supports_mcp,
+                "supports_hooks": d.supports_hooks,
+                "supports_effort": d.supports_effort,
+                "supports_resume": d.supports_resume,
+                "supports_readonly": d.supports_readonly,
+                "supports_tool_policy": d.supports_tool_policy,
+                "required_env_keys": d.required_env_keys,
             })
         })
         .collect();
     Json(serde_json::json!({ "items": items }))
+}
+
+#[derive(Deserialize)]
+pub struct ProbeHarnessReq {
+    pub harness_id: String,
+    #[serde(default)]
+    pub sandbox_id: Option<Uuid>,
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
+}
+
+/// 通过执行面 Worker 探测目标 Harness 在宿主机或指定沙箱容器内是否已安装及版本信息。
+pub async fn probe_harness(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<ProbeHarnessReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let harness_id = req.harness_id.trim().to_string();
+    if harness_id.is_empty() || harness_id.len() > 64 {
+        return Err(ApiError::BadRequest(
+            "harness_id 不能为空且长度不得超过 64".to_string(),
+        ));
+    }
+    if let Some(pid) = req.project_id {
+        require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
+    }
+    if let Some(sid) = req.sandbox_id {
+        let sbx = state
+            .storage
+            .sandboxes()
+            .get_by_id(sid)
+            .await?
+            .ok_or_else(|| ApiError::NotFound("目标沙箱不存在".to_string()))?;
+        if let Some(pid) = sbx.project_id {
+            require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
+        } else {
+            crate::authz::require_platform_admin(&auth)?;
+        }
+    }
+    let val = crate::routes::workspace::dispatch_workspace_op(
+        &state,
+        "harness",
+        req.sandbox_id.unwrap_or_else(Uuid::nil),
+        "probe",
+        serde_json::json!({
+            "harness_id": harness_id,
+            "sandbox_id": req.sandbox_id,
+        }),
+        Some(auth.user_id),
+        15,
+    )
+    .await?;
+    Ok(Json(val))
 }
 
 pub async fn list_roles(
@@ -56,10 +174,11 @@ pub async fn list_roles(
     auth: AuthUser,
     Query(q): Query<ProjectScopeQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if let Some(pid) = q.project_id {
+    let effective_pid = q.project_id.or(auth.token_project_id);
+    if let Some(pid) = effective_pid {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
     }
-    let items = state.storage.catalog().list_roles(q.project_id).await?;
+    let items = state.storage.catalog().list_roles(effective_pid).await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
 
@@ -73,10 +192,7 @@ pub async fn upsert_role(
             require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog)
                 .await?
         }
-        None if auth.platform_role != PlatformRole::PlatformAdmin => {
-            return Err(ApiError::Forbidden("仅管理员可编辑全局角色".to_string()));
-        }
-        None => {}
+        None => crate::authz::require_platform_admin(&auth)?,
     }
     let row = state
         .storage
@@ -91,10 +207,11 @@ pub async fn list_skills(
     auth: AuthUser,
     Query(q): Query<ProjectScopeQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if let Some(pid) = q.project_id {
+    let effective_pid = q.project_id.or(auth.token_project_id);
+    if let Some(pid) = effective_pid {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
     }
-    let items = state.storage.catalog().list_skills(q.project_id).await?;
+    let items = state.storage.catalog().list_skills(effective_pid).await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
 
@@ -108,10 +225,7 @@ pub async fn upsert_skill(
             require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog)
                 .await?
         }
-        None if auth.platform_role != PlatformRole::PlatformAdmin => {
-            return Err(ApiError::Forbidden("仅管理员可编辑全局技能".to_string()));
-        }
-        None => {}
+        None => crate::authz::require_platform_admin(&auth)?,
     }
     let row = state
         .storage
@@ -126,10 +240,14 @@ pub async fn list_mcps(
     auth: AuthUser,
     Query(q): Query<ProjectScopeQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if let Some(pid) = q.project_id {
+    let effective_pid = q.project_id.or(auth.token_project_id);
+    if let Some(pid) = effective_pid {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
     }
-    let items = state.storage.catalog().list_mcps(q.project_id).await?;
+    let mut items = state.storage.catalog().list_mcps(effective_pid).await?;
+    for row in &mut items {
+        redact_mcp_spec_json(&mut row.spec_json);
+    }
     Ok(Json(serde_json::json!({ "items": items })))
 }
 
@@ -143,16 +261,15 @@ pub async fn upsert_mcp(
             require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog)
                 .await?
         }
-        None if auth.platform_role != PlatformRole::PlatformAdmin => {
-            return Err(ApiError::Forbidden("仅管理员可编辑全局 MCP".to_string()));
-        }
-        None => {}
+        None => crate::authz::require_platform_admin(&auth)?,
     }
-    let row = state
+    validate_mcp_transport_policy(&auth, &req.spec.transport)?;
+    let mut row = state
         .storage
         .catalog()
         .upsert_mcp(req.project_id, &req.spec, req.project_id.is_none())
         .await?;
+    redact_mcp_spec_json(&mut row.spec_json);
     Ok(Json(serde_json::json!(row)))
 }
 

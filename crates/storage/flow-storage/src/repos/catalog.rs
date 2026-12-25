@@ -148,13 +148,15 @@ impl CatalogRepo {
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
+        // 排序确保共享/全局在先、当前项目私有在后，使 BTreeMap 装配时项目级同名角色稳定覆写全局/共享角色。
         let rows = client
             .query(
                 r#"
                 SELECT id, project_id, key, name, description, default_harness, default_model, default_effort, spec_json, revision, is_builtin, created_at, updated_at
                 FROM agent_roles
-                WHERE project_id IS NULL OR project_id = $1
-                ORDER BY is_builtin DESC, key ASC
+                WHERE project_id IS NULL OR project_id = $1 OR shared = TRUE
+                ORDER BY CASE WHEN project_id = $1 THEN 2 WHEN project_id IS NULL THEN 1 ELSE 0 END ASC,
+                         is_builtin DESC, key ASC
                 "#,
                 &[&project_id],
             )
@@ -218,7 +220,10 @@ impl CatalogRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let rows = client
             .query(
-                "SELECT id, project_id, key, name, content, files_json, is_builtin, created_at, updated_at FROM skills WHERE project_id IS NULL OR project_id = $1 OR shared = TRUE ORDER BY key ASC",
+                "SELECT id, project_id, key, name, content, files_json, is_builtin, created_at, updated_at \
+                 FROM skills \
+                 WHERE project_id IS NULL OR project_id = $1 OR shared = TRUE \
+                 ORDER BY CASE WHEN project_id = $1 THEN 2 WHEN project_id IS NULL THEN 1 ELSE 0 END ASC, key ASC",
                 &[&project_id],
             )
             .await
@@ -289,7 +294,10 @@ impl CatalogRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let rows = client
             .query(
-                "SELECT id, project_id, key, name, spec_json, is_builtin, created_at, updated_at FROM mcp_servers WHERE project_id IS NULL OR project_id = $1 ORDER BY key ASC",
+                "SELECT id, project_id, key, name, spec_json, is_builtin, created_at, updated_at \
+                 FROM mcp_servers \
+                 WHERE project_id IS NULL OR project_id = $1 OR shared = TRUE \
+                 ORDER BY CASE WHEN project_id = $1 THEN 2 WHEN project_id IS NULL THEN 1 ELSE 0 END ASC, key ASC",
                 &[&project_id],
             )
             .await

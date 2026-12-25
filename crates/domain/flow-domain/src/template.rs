@@ -15,6 +15,9 @@ pub enum TemplateError {
     Render(#[from] minijinja::Error),
 }
 
+/// 单次模板渲染允许消耗的最大指令燃料，防止恶意循环模板导致 Worker 线程卡死。
+const TEMPLATE_FUEL_LIMIT: u64 = 10_000;
+
 /// 严格模式渲染单个字符串模板。
 pub fn render_str_strict(
     template_src: &str,
@@ -25,6 +28,7 @@ pub fn render_str_strict(
     }
     let mut env = Environment::new();
     env.set_undefined_behavior(UndefinedBehavior::Strict);
+    env.set_fuel(Some(TEMPLATE_FUEL_LIMIT));
     let tmpl = env.template_from_str(template_src)?;
     let rendered = tmpl.render(vars)?;
     Ok(rendered)
@@ -55,7 +59,7 @@ pub fn render_value_strict(
     }
 }
 
-/// 严格评估节点 `skip_condition`（渲染后除空串/`0`/`false`/`none`/`[]` 外均视为真）。
+/// 严格评估节点 `skip_condition`（支持 Jinja 模板与裸布尔表达式；未定义变量立即报错）。
 pub fn eval_skip_condition_strict(
     expr: Option<&str>,
     vars: &BTreeMap<String, serde_json::Value>,
@@ -63,7 +67,13 @@ pub fn eval_skip_condition_strict(
     let Some(raw) = expr.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(false);
     };
-    let rendered = render_str_strict(raw, vars)?;
+    let rendered = if raw.contains("{{") || raw.contains("{%") {
+        render_str_strict(raw, vars)?
+    } else {
+        // 裸表达式（如 `skip_tests == true`）须经严格 minijinja 条件求值，防止直接作为非空字面量恒为真。
+        let wrapped = format!("{{% if {raw} %}}true{{% else %}}false{{% endif %}}");
+        render_str_strict(&wrapped, vars)?
+    };
     let normalized = rendered.trim().to_ascii_lowercase();
     Ok(!matches!(
         normalized.as_str(),
@@ -152,5 +162,16 @@ mod tests {
             scope.promoted_variables.get("shared_report"),
             Some(&serde_json::json!("reports/auth.md"))
         );
+    }
+
+    #[test]
+    fn bare_skip_condition_evaluates_strictly_without_truthy_literal_bug() {
+        let mut vars = BTreeMap::new();
+        vars.insert("skip_tests".to_string(), serde_json::json!(false));
+        assert!(!eval_skip_condition_strict(Some("skip_tests == true"), &vars).unwrap());
+        vars.insert("skip_tests".to_string(), serde_json::json!(true));
+        assert!(eval_skip_condition_strict(Some("skip_tests == true"), &vars).unwrap());
+        // 未定义变量必须严格报错而非静默透传
+        assert!(eval_skip_condition_strict(Some("unknown_flag == true"), &vars).is_err());
     }
 }

@@ -5,7 +5,9 @@
 //! 为节点执行器提供统一的任务投递、上下文注入、事件标准化与门禁回收接口。
 
 pub mod external;
+mod hook_runner;
 pub mod mcp_bridge;
+mod mcp_http;
 pub mod mock;
 pub mod native_endpoints;
 pub mod sandbox_agent_exec;
@@ -27,14 +29,14 @@ use flow_protocol::{
     AgentRoleSpec, FlowEvent, GateResult, McpServerSpec, RuleSpec, SkillSpec, TokenUsage,
 };
 
-pub use external::{ExternalCliHarness, ExternalProvider};
+pub use external::{CustomCliHarness, ExternalCliHarness, ExternalProvider};
 pub use mock::MockHarness;
 pub use zhuye_native::ZhuYeNativeHarness;
 
 /// Harness 运行能力声明。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessCapabilities {
-    /// 唯一标识（例如 `zhuye`、`mock`、`claude-code`、`codex`、`cursor`、`opencode`）。
+    /// 唯一标识（例如 `zhuye`、`mock`、`claude-code`、`codex`、`gemini-cli`、`acp`）。
     pub id: String,
     /// 前端展示名。
     pub display_name: String,
@@ -46,6 +48,21 @@ pub struct HarnessCapabilities {
     pub supports_mcp: bool,
     /// 是否支持生命周期 Hooks。
     pub supports_hooks: bool,
+    /// 是否支持可调推理强度（`effort`）。
+    #[serde(default)]
+    pub supports_effort: bool,
+    /// 是否支持基于 `session_id` 的多轮会话续跑（`resume`）。
+    #[serde(default)]
+    pub supports_resume: bool,
+    /// 是否支持强制只读/Plan 模式。
+    #[serde(default)]
+    pub supports_readonly: bool,
+    /// 是否支持细粒度工具黑白名单策略。
+    #[serde(default)]
+    pub supports_tool_policy: bool,
+    /// 所需 API Key / 凭据环境变量名提示清单。
+    #[serde(default)]
+    pub required_env_keys: Vec<String>,
 }
 
 /// Harness 向外上报 `GateResult` 的异步接收通道。
@@ -117,6 +134,10 @@ pub struct HarnessInvocation {
     pub model: Option<String>,
     /// 指定思考强度。
     pub effort: Option<String>,
+    /// 可选：跨自纠错轮次或断点续跑时复用的外部/原生会话标识。
+    pub resume_session_id: Option<String>,
+    /// 可选：透传给外部 CLI 的附加命令行参数。
+    pub extra_args: Vec<String>,
     /// 可选绑定的 Agent 角色定义。
     pub role: Option<AgentRoleSpec>,
     /// 是否强制只读模式（覆盖角色默认）。
@@ -193,33 +214,30 @@ impl HarnessRegistry {
         Self::default()
     }
 
-    /// 创建包含默认内建适配器（`zhuye` 与 `mock`）的注册中心。
+    /// 创建包含全部内建适配器（`zhuye`、`mock` 与 12 种外部 CLI / ACP）及环境自定义适配器的注册中心。
     pub fn with_defaults() -> Self {
         let reg = Self::new();
         reg.register(Arc::new(ZhuYeNativeHarness::new()));
         reg.register(Arc::new(MockHarness::new()));
-        reg.register(Arc::new(ExternalCliHarness::new(
+        for provider in [
             ExternalProvider::ClaudeCode,
-        )));
-        reg.register(Arc::new(ExternalCliHarness::new(ExternalProvider::Codex)));
-        reg.register(Arc::new(ExternalCliHarness::new(ExternalProvider::Cursor)));
-        reg.register(Arc::new(ExternalCliHarness::new(
+            ExternalProvider::Codex,
+            ExternalProvider::Cursor,
             ExternalProvider::OpenCode,
-        )));
-        reg.register(Arc::new(ExternalCliHarness::new(
+            ExternalProvider::GeminiCli,
             ExternalProvider::CodeBuddy,
-        )));
-        reg.register(Arc::new(ExternalCliHarness::new(
             ExternalProvider::KimiCode,
-        )));
-        reg.register(Arc::new(ExternalCliHarness::new(
             ExternalProvider::DeepSeek,
-        )));
-        reg.register(Arc::new(ExternalCliHarness::new(ExternalProvider::Pi)));
-        reg.register(Arc::new(ExternalCliHarness::new(
+            ExternalProvider::Pi,
             ExternalProvider::Antigravity,
-        )));
-        reg.register(Arc::new(ExternalCliHarness::new(ExternalProvider::ZCode)));
+            ExternalProvider::ZCode,
+            ExternalProvider::Acp,
+        ] {
+            reg.register(Arc::new(ExternalCliHarness::new(provider)));
+        }
+        for spec in external::load_custom_harnesses_from_env() {
+            reg.register(Arc::new(CustomCliHarness::new(spec)));
+        }
         reg
     }
 

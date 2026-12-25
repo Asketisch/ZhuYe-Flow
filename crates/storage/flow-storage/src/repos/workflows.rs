@@ -198,7 +198,8 @@ impl WorkflowsRepo {
                 r#"
                 SELECT id, project_id, key, name, description, is_blueprint, extends_ref, status, current_revision, published_revision, source_toml, resolved_ir, created_by, created_at, updated_at, endpoint_name
                 FROM workflows
-                WHERE (project_id = $1) OR ($2 AND is_blueprint = TRUE)
+                WHERE (($1::uuid IS NULL AND project_id IS NULL) OR project_id = $1)
+                   OR ($2 AND is_blueprint = TRUE)
                 ORDER BY is_blueprint DESC, updated_at DESC
                 "#,
                 &[&project_id, &include_blueprints],
@@ -239,8 +240,13 @@ impl WorkflowsRepo {
                 r#"
                 SELECT id, project_id, key, name, description, is_blueprint, extends_ref, status, current_revision, published_revision, source_toml, resolved_ir, created_by, created_at, updated_at, endpoint_name
                 FROM workflows
-                WHERE key = $2 AND (project_id = $1 OR (is_blueprint = TRUE AND project_id IS NULL))
-                ORDER BY CASE WHEN project_id = $1 THEN 0 ELSE 1 END
+                WHERE key = $2
+                  AND (
+                      ($1::uuid IS NULL AND project_id IS NULL)
+                      OR project_id = $1
+                      OR (is_blueprint = TRUE AND project_id IS NULL)
+                  )
+                ORDER BY CASE WHEN project_id IS NOT DISTINCT FROM $1 THEN 0 ELSE 1 END
                 LIMIT 1
                 "#,
                 &[&project_id, &key],

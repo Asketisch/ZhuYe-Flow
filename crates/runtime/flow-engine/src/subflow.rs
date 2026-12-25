@@ -69,13 +69,14 @@ pub async fn collect_node_artifacts(
     Ok(parsed_json)
 }
 
-/// 触发并内联执行子工作流 Run（保留独立的子 Run / NodeRun / Artifact 记录与嵌套深度限制）。
+/// 触发并内联执行子工作流 Run（保留独立的子 Run / NodeRun / Artifact 记录、版本锁定与子租约续期）。
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_subflow_node(
     engine: &WorkflowEngine,
     parent_run: &RunRow,
     _node: &NodeSpec,
     workflow_ref: &str,
+    version_pin: Option<i32>,
     input_mapping: &BTreeMap<String, String>,
     prompt_vars: &BTreeMap<String, Value>,
     promoted: BTreeMap<String, Value>,
@@ -89,9 +90,35 @@ pub async fn execute_subflow_node(
         child_inputs.insert(k.clone(), rendered);
     }
 
-    let (wf_id, rev, child_snap) = engine
-        .freeze_snapshot(parent_run.project_id, workflow_ref)
-        .await?;
+    let (wf_id, rev, child_snap) = if let Some(pin) = version_pin {
+        let wf = engine
+            .storage()
+            .workflows()
+            .get_by_key(parent_run.project_id, workflow_ref)
+            .await?
+            .ok_or_else(|| EngineError::Domain(format!("子工作流 `{workflow_ref}` 不存在")))?;
+        let rev_row = engine
+            .storage()
+            .workflows()
+            .get_revision(wf.id, pin)
+            .await?
+            .ok_or_else(|| {
+                EngineError::Domain(format!("子工作流 `{workflow_ref}` 修订 v{pin} 不存在"))
+            })?;
+        let pinned_wf = flow_storage::WorkflowRow {
+            published_revision: Some(pin),
+            current_revision: pin,
+            source_toml: rev_row.source_toml,
+            resolved_ir: rev_row.resolved_ir,
+            ..wf
+        };
+        let snap = flow_storage::run_launch::freeze_snapshot(engine.storage(), &pinned_wf).await?;
+        (pinned_wf.id, pin, snap)
+    } else {
+        engine
+            .freeze_snapshot(parent_run.project_id, workflow_ref)
+            .await?
+    };
     let snap_json = serde_json::to_value(&child_snap)
         .map_err(|e| EngineError::InvalidSnapshot(e.to_string()))?;
 
@@ -121,9 +148,35 @@ pub async fn execute_subflow_node(
         .await?
         .unwrap_or(child_run);
 
-    let child_out = engine
-        .execute_run_with_depth(&claimed, cancel.clone(), depth + 1)
-        .await?;
+    // 内联执行期间为子 Run 续期租约，避免超过 60s 后被其他 Worker 误判超时抢占。
+    let child_cancel = cancel.child_token();
+    let hb_cancel = child_cancel.clone();
+    let hb_storage = engine.storage().clone();
+    let hb_worker = engine.config().worker_id.clone();
+    let hb_child_id = claimed.id;
+    let hb_gen = claimed.execution_generation;
+    let hb_task = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(20));
+        tick.tick().await;
+        loop {
+            tokio::select! {
+                _ = hb_cancel.cancelled() => break,
+                _ = tick.tick() => {
+                    if let Ok(false) = hb_storage.runs().renew_lease(hb_child_id, &hb_worker, hb_gen, 60).await {
+                        hb_cancel.cancel();
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let child_res = engine
+        .execute_run_with_depth(&claimed, child_cancel.clone(), depth + 1)
+        .await;
+    child_cancel.cancel();
+    let _ = hb_task.await;
+    let child_out = child_res?;
     let final_child = engine
         .storage()
         .runs()

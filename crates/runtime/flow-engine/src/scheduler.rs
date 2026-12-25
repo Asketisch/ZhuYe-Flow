@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::Utc;
-use flow_domain::{redact_json_value, resolve_effective_edges, worst_case_step_budget};
+use flow_domain::{resolve_effective_edges, worst_case_step_budget};
 use flow_nodes::ActiveSandbox;
 use flow_protocol::{
     FlowEventCategory, NodeRunStatus, NodeSpec, PendingJumpSpec, RunStatus, RuntimeBreakpoints,
@@ -25,7 +25,9 @@ use crate::reconcile::{handle_cancelled_or_yield, reconcile_waiting_interactions
 use crate::report_cache::RunReportCache;
 use crate::resume::finalize_run_outcome;
 use crate::rework::{apply_pending_git_rollback_if_needed, consume_pending_jump};
-use crate::state::{emit_flow_event, hydrate_state, persist_node_run_full};
+use crate::state::{
+    emit_flow_event, hydrate_state, persist_fenced_runtime_vars, persist_node_run_full,
+};
 use crate::step::{process_joined_outcome, propagate_and_collect_ready};
 use crate::{EngineError, EngineOutcome, WorkflowEngine};
 
@@ -239,13 +241,11 @@ pub async fn run_scheduler_loop(
                 .await?
                 {
                     ManagerLoopDirective::ContinueLoop => {
-                        let vars_json = redact_json_value(&json!(state.variables));
-                        let usage_json = json!(state.usage_totals);
-                        engine
-                            .storage()
-                            .runs()
-                            .update_runtime_vars(run.id, &vars_json, &usage_json)
-                            .await?;
+                        if let Some(yield_out) =
+                            persist_fenced_runtime_vars(engine, run, &state).await?
+                        {
+                            return Ok(yield_out);
+                        }
                         continue;
                     }
                     ManagerLoopDirective::Suspend(st) => suspend_status = Some(st),
@@ -274,13 +274,11 @@ pub async fn run_scheduler_loop(
             break;
         }
 
-        let mut join_set: JoinSet<(String, i32, Result<SingleNodeOutcome, EngineError>)> =
-            JoinSet::new();
-
-        for node in batch {
-            let tracker = state.nodes.entry(node.id.clone()).or_default();
+        // 启动批次前统一检查所有节点 max_runs，防止先落库 Running 再中断留下僵死节点。
+        for node in &batch {
+            let exec_count = state.nodes.get(&node.id).map_or(0, |t| t.exec_count);
             if let Some(max_runs) = node.policy.max_runs
-                && tracker.exec_count >= max_runs
+                && exec_count >= max_runs
             {
                 fatal_error = Some(format!(
                     "节点 `{}` 执行次数达到上限 max_runs={max_runs}",
@@ -288,6 +286,17 @@ pub async fn run_scheduler_loop(
                 ));
                 break;
             }
+        }
+        if fatal_error.is_some() {
+            break;
+        }
+
+        let batch_cancel = node_cancel.child_token();
+        let mut join_set: JoinSet<(String, i32, Result<SingleNodeOutcome, EngineError>)> =
+            JoinSet::new();
+
+        for node in batch {
+            let tracker = state.nodes.entry(node.id.clone()).or_default();
             if !tracker.attempt_reserved {
                 tracker.attempt += 1;
             }
@@ -339,7 +348,7 @@ pub async fn run_scheduler_loop(
             let env_clone = decrypted_env.clone();
             let ws_clone = workspace_dir.clone();
             let sbx_clone = sandbox.clone();
-            let tok = node_cancel.clone();
+            let tok = batch_cancel.clone();
             let nid = node.id.clone();
 
             join_set.spawn(async move {
@@ -359,11 +368,6 @@ pub async fn run_scheduler_loop(
                 .await;
                 (nid, attempt, res)
             });
-        }
-
-        if fatal_error.is_some() {
-            join_set.abort_all();
-            break;
         }
 
         let mut batch_reset_nodes: BTreeSet<String> = BTreeSet::new();
@@ -404,6 +408,7 @@ pub async fn run_scheduler_loop(
                 .await;
                 continue;
             }
+            let prev_reset_len = batch_reset_nodes.len();
             if let Some(fail_ctx) = process_joined_outcome(
                 engine,
                 run,
@@ -420,6 +425,10 @@ pub async fn run_scheduler_loop(
             .await?
             {
                 batch_failures.push(fail_ctx);
+            }
+            // 同批次有节点触发返工重置时立即通知兄弟任务协作取消，避免脏写覆盖回退状态。
+            if batch_reset_nodes.len() > prev_reset_len {
+                batch_cancel.cancel();
             }
         }
 
@@ -458,13 +467,9 @@ pub async fn run_scheduler_loop(
             }
         }
 
-        let vars_json = redact_json_value(&json!(state.variables));
-        let usage_json = json!(state.usage_totals);
-        engine
-            .storage()
-            .runs()
-            .update_runtime_vars(run.id, &vars_json, &usage_json)
-            .await?;
+        if let Some(yield_out) = persist_fenced_runtime_vars(engine, run, &state).await? {
+            return Ok(yield_out);
+        }
         if suspend_status.is_some() {
             break;
         }

@@ -57,7 +57,8 @@ pub async fn run_bootstrap_admin(
     if email.is_empty() {
         return Err("管理员邮箱不能为空".into());
     }
-    validate_password_strength(&password).map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
+    validate_password_strength(&password)
+        .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
 
     let storage = PgStorage::connect(&StorageConfig {
         database_url,
@@ -160,5 +161,13 @@ pub async fn run_exec_command(
         out.status.as_str(),
         out.error
     );
+    if out.status != flow_protocol::RunStatus::Succeeded {
+        return Err(format!(
+            "工作流执行未成功：status={} error={:?}",
+            out.status.as_str(),
+            out.error
+        )
+        .into());
+    }
     Ok(())
 }

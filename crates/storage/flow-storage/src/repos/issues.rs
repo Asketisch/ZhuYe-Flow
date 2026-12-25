@@ -137,6 +137,11 @@ impl IssuesRepo {
             .transaction()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
+        // 按项目维度加事务级咨询锁，避免并发创建工作项时算出相同 seq_num 导致唯一约束冲突。
+        let lock_key = format!("issue_seq:{project_id}");
+        tx.execute("SELECT pg_advisory_xact_lock(hashtext($1))", &[&lock_key])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
         let seq_row = tx
             .query_one(
                 "SELECT COALESCE(MAX(seq_num), 0) + 1 AS next_seq FROM issues WHERE project_id = $1",
@@ -204,6 +209,11 @@ impl IssuesRepo {
                 title = COALESCE($2, title),
                 description = COALESCE($3, description),
                 status = COALESCE($4, status),
+                closed_at = CASE
+                    WHEN $4 IN ('done', 'closed', 'cancelled') THEN COALESCE(closed_at, NOW())
+                    WHEN $4 IS NOT NULL THEN NULL
+                    ELSE closed_at
+                END,
                 priority = COALESCE($5, priority),
                 workflow_id = COALESCE($6, workflow_id),
                 repository_id = COALESCE($7, repository_id),

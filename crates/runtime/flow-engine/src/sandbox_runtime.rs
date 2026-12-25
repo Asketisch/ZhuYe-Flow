@@ -34,8 +34,14 @@ pub async fn ensure_driver_runtime(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("{prefix}-{}", short_id(row.id)));
     let img = sandbox_driver::resolve_docker_image(explicit_image.or(row.image.as_deref())).await;
-    let cid =
-        sandbox_driver::ensure_docker_container(&cname, &img, workspace_base, workspace_dir, spec)
-            .await?;
+    let cid = sandbox_driver::ensure_docker_container(
+        &cname,
+        Some(row.id),
+        &img,
+        workspace_base,
+        workspace_dir,
+        spec,
+    )
+    .await?;
     Ok((Some(cname), Some(cid), Some(img)))
 }

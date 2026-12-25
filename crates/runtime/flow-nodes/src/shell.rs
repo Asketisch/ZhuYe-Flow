@@ -383,7 +383,13 @@ mod tests {
             },
             workspace_dir: ws.to_path_buf(),
             scratch_dir: ws.join(".scratch"),
-            sandbox: ActiveSandbox::from_spec(&SandboxSpec::default(), ws),
+            sandbox: ActiveSandbox::from_spec(
+                &SandboxSpec {
+                    driver: "passthrough".to_string(),
+                    ..Default::default()
+                },
+                ws,
+            ),
             harnesses: Arc::new(HarnessRegistry::with_defaults()),
             event_tx: tx,
             cancel: CancellationToken::new(),

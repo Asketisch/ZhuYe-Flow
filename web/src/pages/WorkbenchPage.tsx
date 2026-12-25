@@ -125,7 +125,7 @@ export function WorkbenchPage({
       .catch((e) => ui.error(e instanceof Error ? e.message : String(e)));
 
     const ctrl = new AbortController();
-    void fetchSseStream(`/assistant/sessions/${activeId}/stream?follow=1`, {
+    void fetchSseStream(`/assistant/sessions/${activeId}/stream?follow=true`, {
       signal: ctrl.signal,
       onEvent: (_name, payload) => {
         if (payload && typeof payload === "object" && "id" in payload && "content" in payload) {
@@ -133,6 +133,7 @@ export function WorkbenchPage({
           setMessages((prev) => (prev.some((m) => m.id === item.id) ? prev : [...prev, item]));
         }
       },
+      onError: (err) => ui.error(err.message),
     });
     return () => ctrl.abort();
   }, [activeId]);

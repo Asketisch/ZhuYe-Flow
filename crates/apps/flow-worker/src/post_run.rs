@@ -149,10 +149,7 @@ async fn dispatch_run_notifications(
     else {
         return;
     };
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .unwrap_or_default();
+    let allow_private = flow_domain::allow_private_http_from_env();
 
     for bot in bots {
         if !bot.enabled {
@@ -195,6 +192,46 @@ async fn dispatch_run_notifications(
             json!({ "run_id": run.id, "status": outcome.status.as_str() }),
         );
         let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+
+        // 强制执行 SSRF + DNS Pinning + 禁重定向，避免恶意 Webhook 地址访问内网或云元数据。
+        let url_check = url.clone();
+        let pinned = match tokio::task::spawn_blocking(move || {
+            flow_domain::validate_outbound_url(&url_check, allow_private)
+        })
+        .await
+        {
+            Ok(Ok(addrs)) => addrs,
+            Ok(Err(reason)) => {
+                let _ = engine
+                    .storage()
+                    .notifications()
+                    .record_delivery(
+                        bot.id,
+                        run.project_id,
+                        Some(run.id),
+                        event_type,
+                        "failed",
+                        payload,
+                        None,
+                        &format!("SSRF 安全拦截: {reason}"),
+                    )
+                    .await;
+                continue;
+            }
+            Err(_) => continue,
+        };
+        let mut cb = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(8))
+            .redirect(reqwest::redirect::Policy::none());
+        if !pinned.is_empty()
+            && let Ok((_scheme, host, _port)) = flow_domain::parse_http_url_authority(&url)
+        {
+            cb = cb.resolve_to_addrs(&host, &pinned);
+        }
+        let Ok(http) = cb.build() else {
+            continue;
+        };
+
         let mut req = http
             .post(&url)
             .header("Content-Type", "application/json")
@@ -211,14 +248,23 @@ async fn dispatch_run_notifications(
             req = req.header("X-ZhuYe-Signature", format!("sha256={sig}"));
         }
         match req.send().await {
-            Ok(resp) => {
+            Ok(mut resp) => {
                 let code = resp.status().as_u16() as i32;
                 let status = if resp.status().is_success() {
                     "sent"
                 } else {
                     "failed"
                 };
-                let text = resp.text().await.unwrap_or_default();
+                let mut buf = Vec::with_capacity(4096);
+                while let Ok(Some(chunk)) = resp.chunk().await {
+                    let remain = (64 * 1024usize).saturating_sub(buf.len());
+                    if chunk.len() > remain {
+                        buf.extend_from_slice(&chunk[..remain]);
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+                let text = String::from_utf8_lossy(&buf).into_owned();
                 let _ = engine
                     .storage()
                     .notifications()
@@ -257,17 +303,22 @@ async fn dispatch_run_notifications(
 /// 调度到期的扩展定时任务（同时支持 `workflow` 与 `ai_prompt` 免工作流直达模式）。
 pub async fn run_due_schedules_ext(engine: &WorkflowEngine) {
     let storage = engine.storage();
-    let Ok(due) = storage.schedules_ext().list_due_extended().await else {
-        return;
-    };
-    for sched in due {
-        execute_single_schedule(engine, &sched).await;
-        let next = crate::cron::next_cron_occurrence(&sched.cron_expr, Utc::now())
-            .unwrap_or_else(|_| Utc::now() + chrono::Duration::hours(1));
-        let _ = storage
+    for _ in 0..50 {
+        let claimed = storage
             .schedules_ext()
-            .advance_schedule(sched.id, next)
+            .claim_next_due_schedule(|expr| {
+                crate::cron::next_cron_occurrence(expr, Utc::now())
+                    .unwrap_or_else(|_| Utc::now() + chrono::Duration::hours(1))
+            })
             .await;
+        match claimed {
+            Ok(Some(sched)) => execute_single_schedule(engine, &sched).await,
+            Ok(None) => break,
+            Err(err) => {
+                tracing::warn!(error = %err, "原子认领到期定时任务失败");
+                break;
+            }
+        }
     }
 }
 
@@ -295,7 +346,10 @@ async fn execute_single_schedule(engine: &WorkflowEngine, sched: &ScheduleExtRow
                 .await;
             return;
         };
-        let scratch = std::env::temp_dir().join(format!("zf_sched_{}", sched.id));
+        let scratch =
+            std::env::temp_dir().join(format!("zf_sched_{}_{}", sched.id, Uuid::new_v4().simple()));
+        let _ = tokio::fs::create_dir_all(&scratch).await;
+        let cancel = tokio_util::sync::CancellationToken::new();
         let (tx, _rx) = mpsc::channel(32);
         let inv = HarnessInvocation {
             run_id: sched.id,
@@ -304,9 +358,11 @@ async fn execute_single_schedule(engine: &WorkflowEngine, sched: &ScheduleExtRow
             prompt: sched.prompt_template.clone(),
             model: sched.assistant_model.clone(),
             effort: None,
+            resume_session_id: None,
+            extra_args: vec![],
             readonly: true,
             workspace_dir: scratch.clone(),
-            scratch_dir: scratch,
+            scratch_dir: scratch.clone(),
             skills: vec![],
             rules: vec![],
             mcp_servers: vec![],
@@ -315,9 +371,22 @@ async fn execute_single_schedule(engine: &WorkflowEngine, sched: &ScheduleExtRow
             workflow_vars: BTreeMap::new(),
             event_tx: tx,
             gate_sink: std::sync::Arc::new(MemoryGateSink::new()),
-            cancel: tokio_util::sync::CancellationToken::new(),
+            cancel: cancel.clone(),
         };
-        match harness.execute(inv).await {
+        let timeout =
+            std::time::Duration::from_secs(sched.timeout_minutes.clamp(1, 1440) as u64 * 60);
+        let exec_res = match tokio::time::timeout(timeout, harness.execute(inv)).await {
+            Ok(res) => res,
+            Err(_) => {
+                cancel.cancel();
+                Err(flow_harness::HarnessError::Execution(format!(
+                    "AI 定时任务执行超时（{} 分钟）",
+                    sched.timeout_minutes.clamp(1, 1440)
+                )))
+            }
+        };
+        let _ = tokio::fs::remove_dir_all(&scratch).await;
+        match exec_res {
             Ok(out) => {
                 let summary: String = out.final_output.chars().take(160).collect();
                 let _ = storage

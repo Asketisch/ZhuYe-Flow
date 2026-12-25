@@ -69,7 +69,8 @@ pub async fn get_run_eval(
     auth: AuthUser,
     Path(run_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    crate::routes::runs::load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject).await?;
+    crate::routes::runs::load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject)
+        .await?;
     if let Some(existing) = state
         .storage
         .eval_evolution()
@@ -86,13 +87,9 @@ pub async fn evaluate_run_now(
     auth: AuthUser,
     Path(run_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    let run = crate::routes::runs::load_authorized_run(
-        &state,
-        &auth,
-        run_id,
-        RbacAction::ReadProject,
-    )
-    .await?;
+    let run =
+        crate::routes::runs::load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject)
+            .await?;
     let node_runs = state.storage.runs().list_node_runs(run_id).await?;
     let artifacts = state
         .storage

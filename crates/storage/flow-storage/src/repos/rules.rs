@@ -101,7 +101,7 @@ impl CatalogRepo {
         Ok(RuleRow::from_row(&r))
     }
 
-    /// 列出当前项目及共享作用域可见的全部规则资产（按优先级降序）。
+    /// 列出当前项目及共享作用域可见的全部规则资产（项目级排后确保同名覆写全局/共享）。
     pub async fn list_rules(&self, project_id: Option<Uuid>) -> Result<Vec<RuleRow>, StorageError> {
         let client = self
             .pool()
@@ -114,7 +114,8 @@ impl CatalogRepo {
                 SELECT id, project_id, key, name, description, content, priority, shared, is_builtin, created_at, updated_at
                 FROM catalog_rules
                 WHERE project_id IS NULL OR project_id = $1 OR shared = TRUE
-                ORDER BY priority DESC, key ASC
+                ORDER BY CASE WHEN project_id = $1 THEN 2 WHEN project_id IS NULL THEN 1 ELSE 0 END ASC,
+                         priority DESC, key ASC
                 "#,
                 &[&project_id],
             )
@@ -140,7 +141,7 @@ impl CatalogRepo {
         Ok(row.as_ref().map(RuleRow::from_row))
     }
 
-    /// 安全删除规则资产（若仍被未删除角色引用则拒绝）。
+    /// 安全删除规则资产（若同作用域/共享下游角色仍在引用则拒绝）。
     pub async fn delete_rule(&self, id: Uuid) -> Result<(), StorageError> {
         let client = self
             .pool()
@@ -148,15 +149,21 @@ impl CatalogRepo {
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let row = client
-            .query_opt("SELECT key FROM catalog_rules WHERE id = $1", &[&id])
+            .query_opt(
+                "SELECT key, project_id, shared FROM catalog_rules WHERE id = $1",
+                &[&id],
+            )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?
             .ok_or_else(|| StorageError::NotFound("规则不存在".to_string()))?;
         let key: String = row.get("key");
+        let project_id: Option<Uuid> = row.get("project_id");
+        let shared: bool = row.get("shared");
         let in_use: bool = client
             .query_one(
-                "SELECT EXISTS (SELECT 1 FROM agent_roles WHERE spec_json->'rules' ? $1)",
-                &[&key],
+                "SELECT EXISTS (SELECT 1 FROM agent_roles WHERE spec_json->'rules' ? $1 \
+                 AND ($2::uuid IS NULL OR $3 = TRUE OR project_id = $2))",
+                &[&key, &project_id, &shared],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?
@@ -173,7 +180,7 @@ impl CatalogRepo {
         Ok(())
     }
 
-    /// 安全删除技能资产（仍被角色引用时返回冲突）。
+    /// 安全删除技能资产（仍被同作用域/共享下游角色引用时返回冲突）。
     pub async fn delete_skill(&self, id: Uuid) -> Result<(), StorageError> {
         let client = self
             .pool()
@@ -181,15 +188,21 @@ impl CatalogRepo {
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let row = client
-            .query_opt("SELECT key FROM skills WHERE id = $1", &[&id])
+            .query_opt(
+                "SELECT key, project_id, shared FROM skills WHERE id = $1",
+                &[&id],
+            )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?
             .ok_or_else(|| StorageError::NotFound("技能不存在".to_string()))?;
         let key: String = row.get("key");
+        let project_id: Option<Uuid> = row.get("project_id");
+        let shared: bool = row.get("shared");
         let in_use: bool = client
             .query_one(
-                "SELECT EXISTS (SELECT 1 FROM agent_roles WHERE spec_json->'skills' ? $1)",
-                &[&key],
+                "SELECT EXISTS (SELECT 1 FROM agent_roles WHERE spec_json->'skills' ? $1 \
+                 AND ($2::uuid IS NULL OR $3 = TRUE OR project_id = $2))",
+                &[&key, &project_id, &shared],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?
@@ -206,7 +219,7 @@ impl CatalogRepo {
         Ok(())
     }
 
-    /// 安全删除 MCP Server（仍被角色引用时返回冲突）。
+    /// 安全删除 MCP Server（仍被同作用域/共享下游角色引用时返回冲突）。
     pub async fn delete_mcp(&self, id: Uuid) -> Result<(), StorageError> {
         let client = self
             .pool()
@@ -214,15 +227,21 @@ impl CatalogRepo {
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let row = client
-            .query_opt("SELECT key FROM mcp_servers WHERE id = $1", &[&id])
+            .query_opt(
+                "SELECT key, project_id, shared FROM mcp_servers WHERE id = $1",
+                &[&id],
+            )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?
             .ok_or_else(|| StorageError::NotFound("MCP 服务不存在".to_string()))?;
         let key: String = row.get("key");
+        let project_id: Option<Uuid> = row.get("project_id");
+        let shared: bool = row.get("shared");
         let in_use: bool = client
             .query_one(
-                "SELECT EXISTS (SELECT 1 FROM agent_roles WHERE spec_json->'mcp_servers' ? $1)",
-                &[&key],
+                "SELECT EXISTS (SELECT 1 FROM agent_roles WHERE spec_json->'mcp_servers' ? $1 \
+                 AND ($2::uuid IS NULL OR $3 = TRUE OR project_id = $2))",
+                &[&key, &project_id, &shared],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?
@@ -239,7 +258,7 @@ impl CatalogRepo {
         Ok(())
     }
 
-    /// 安全删除 Agent 角色（内置角色与被工作流引用的角色不可删）。
+    /// 安全删除 Agent 角色（内置角色与被工作流引用的角色不可删；转义 SQL LIKE 通配符并限定作用域）。
     pub async fn delete_role(&self, id: Uuid) -> Result<(), StorageError> {
         let client = self
             .pool()
@@ -248,21 +267,32 @@ impl CatalogRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let row = client
             .query_opt(
-                "SELECT key, is_builtin FROM agent_roles WHERE id = $1",
+                "SELECT key, project_id, shared, is_builtin FROM agent_roles WHERE id = $1",
                 &[&id],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?
             .ok_or_else(|| StorageError::NotFound("角色不存在".to_string()))?;
         let key: String = row.get("key");
+        let project_id: Option<Uuid> = row.get("project_id");
+        let shared: bool = row.get("shared");
         let is_builtin: bool = row.get("is_builtin");
         if is_builtin {
             return Err(StorageError::Conflict("内置只读角色不允许删除".to_string()));
         }
+        // 对 LIKE 通配符做显式转义，防止含 `_` 或 `%` 的角色键名误命中其他工作流。
+        let escaped_key = key
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("%\"role_ref\":\"{escaped_key}\"%");
+        let pattern_spaced = format!("%\"role_ref\": \"{escaped_key}\"%");
         let in_use: bool = client
             .query_one(
-                "SELECT EXISTS (SELECT 1 FROM workflows WHERE resolved_ir::text LIKE $1)",
-                &[&format!("%\"{key}\"%")],
+                "SELECT EXISTS (SELECT 1 FROM workflows \
+                 WHERE (resolved_ir::text LIKE $1 ESCAPE '\\' OR resolved_ir::text LIKE $2 ESCAPE '\\') \
+                   AND ($3::uuid IS NULL OR $4 = TRUE OR project_id = $3))",
+                &[&pattern, &pattern_spaced, &project_id, &shared],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?

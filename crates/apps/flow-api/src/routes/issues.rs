@@ -155,6 +155,17 @@ pub async fn update_issue(
     {
         validate_branch_name(bb).map_err(ApiError::BadRequest)?;
     }
+    if let Some(url) = req
+        .delivery_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !(url.starts_with("http://") || url.starts_with("https://"))
+    {
+        return Err(ApiError::BadRequest(
+            "delivery_url 必须以 http:// 或 https:// 开头".to_string(),
+        ));
+    }
     let updated = state
         .storage
         .issues()

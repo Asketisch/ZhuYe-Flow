@@ -1,8 +1,9 @@
 //! 容器内无 DB / 无主密钥沙箱执行入口（`zhuye-flow sandbox-exec agent | http`）。
 //!
 //! 从 stdin 读取单次调用 JSON（避免密钥出现在 `ps` argv 或环境变量），
-//! `agent` 模式复用 `execute_local_native` 并将事件/门禁/结果以 JSONL 写回 stdout；
-//! `http` 模式在容器网络命名空间内发起请求并输出 JSON 响应。
+//! `agent` 模式复用 `execute_local_native` 并将事件/门禁/结果以 JSONL 写回 stdout，
+//! 并监听 stdin EOF 与 SIGTERM 级联取消容器内任务；
+//! `http` 模式在容器网络命名空间内发起受控请求（SSRF 校验 + 禁重定向 + 有界响应体）。
 
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -10,6 +11,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use flow_domain::{
+    MAX_OUTBOUND_RESPONSE_BYTES, allow_private_http_from_env, parse_http_url_authority,
+    validate_outbound_url, validate_outbound_url_static,
+};
 use flow_harness::sandbox_agent_exec::{
     SandboxAgentFrame, SandboxAgentRequest, SandboxHttpRequest, SandboxHttpResponse,
 };
@@ -57,6 +62,49 @@ async fn run_agent_mode() -> Result<(), Box<dyn std::error::Error + Send + Sync>
         .ok_or("stdin 未收到 SandboxAgentRequest JSON")?;
     let req: SandboxAgentRequest = serde_json::from_str(&first_line)?;
 
+    let cancel = CancellationToken::new();
+    // 监听宿主机关闭 stdin 管道或发送取消信号，确保容器内 Agent 在超时/取消后立即停止而非残留僵尸进程。
+    let cancel_io = cancel.clone();
+    let cancel_watcher = tokio::spawn(async move {
+        #[cfg(unix)]
+        let mut sigterm =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        loop {
+            #[cfg(unix)]
+            tokio::select! {
+                line = stdin_reader.next_line() => {
+                    match line {
+                        Ok(Some(txt)) if txt.trim().is_empty() => continue,
+                        _ => {
+                            cancel_io.cancel();
+                            break;
+                        }
+                    }
+                }
+                _ = async {
+                    if let Some(ref mut s) = sigterm {
+                        let _ = s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    cancel_io.cancel();
+                    break;
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                match stdin_reader.next_line().await {
+                    Ok(Some(txt)) if txt.trim().is_empty() => continue,
+                    _ => {
+                        cancel_io.cancel();
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
     let out = Arc::new(Mutex::new(tokio::io::stdout()));
     let (tx, mut rx) = mpsc::channel::<FlowEvent>(128);
     let out_ev = out.clone();
@@ -74,6 +122,8 @@ async fn run_agent_mode() -> Result<(), Box<dyn std::error::Error + Send + Sync>
         scratch_dir: PathBuf::from(req.scratch_dir),
         model: req.model,
         effort: req.effort,
+        resume_session_id: req.resume_session_id,
+        extra_args: req.extra_args,
         role: req.role,
         readonly: req.readonly,
         skills: req.skills,
@@ -84,10 +134,12 @@ async fn run_agent_mode() -> Result<(), Box<dyn std::error::Error + Send + Sync>
         env: req.env,
         gate_sink: Arc::new(StdoutGateSink { out: out.clone() }),
         event_tx: tx,
-        cancel: CancellationToken::new(),
+        cancel,
     };
 
-    match execute_local_native(inv).await {
+    let result = execute_local_native(inv).await;
+    cancel_watcher.abort();
+    match result {
         Ok(outcome) => {
             let _ = ev_task.await;
             write_frame(&out, &SandboxAgentFrame::Outcome { outcome }).await;
@@ -107,14 +159,74 @@ async fn run_agent_mode() -> Result<(), Box<dyn std::error::Error + Send + Sync>
     }
 }
 
+fn has_proxy_env() -> bool {
+    ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]
+        .iter()
+        .any(|k| std::env::var(k).ok().is_some_and(|v| !v.trim().is_empty()))
+}
+
+async fn read_body_capped(mut resp: reqwest::Response) -> Result<String, String> {
+    let mut buf = Vec::with_capacity(8192);
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        let remain = MAX_OUTBOUND_RESPONSE_BYTES.saturating_sub(buf.len());
+        if chunk.len() > remain {
+            buf.extend_from_slice(&chunk[..remain]);
+            break;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 async fn run_http_mode() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut raw = String::new();
     tokio::io::stdin().read_to_string(&mut raw).await?;
     let req: SandboxHttpRequest = serde_json::from_str(raw.trim())?;
     let method = reqwest::Method::from_str(&req.method.to_ascii_uppercase())?;
-    let client = reqwest::Client::builder()
+    let allow_private = allow_private_http_from_env();
+
+    let mut client_builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(req.timeout_secs.max(1)))
-        .build()?;
+        .redirect(reqwest::redirect::Policy::none());
+
+    if has_proxy_env() {
+        // 经宿主机出口代理出站时容器内可能无外网 DNS，先执行静态 SSRF 校验，DNS/IP 过滤由出口代理强制执行。
+        if let Err(err) = validate_outbound_url_static(&req.url, allow_private) {
+            let resp_obj = SandboxHttpResponse {
+                status_code: 0,
+                body: String::new(),
+                error: Some(err),
+            };
+            println!("{}", serde_json::to_string(&resp_obj)?);
+            return Ok(());
+        }
+    } else {
+        let url_owned = req.url.clone();
+        let pinned = match tokio::task::spawn_blocking(move || {
+            validate_outbound_url(&url_owned, allow_private)
+        })
+        .await
+        .map_err(|e| format!("出站校验任务失败: {e}"))?
+        {
+            Ok(addrs) => addrs,
+            Err(err) => {
+                let resp_obj = SandboxHttpResponse {
+                    status_code: 0,
+                    body: String::new(),
+                    error: Some(err),
+                };
+                println!("{}", serde_json::to_string(&resp_obj)?);
+                return Ok(());
+            }
+        };
+        if !pinned.is_empty()
+            && let Ok((_scheme, host, _port)) = parse_http_url_authority(&req.url)
+        {
+            client_builder = client_builder.resolve_to_addrs(&host, &pinned);
+        }
+    }
+
+    let client = client_builder.build()?;
     let mut builder = client.request(method, &req.url);
     for (k, v) in &req.headers {
         builder = builder.header(k, v);
@@ -127,7 +239,7 @@ async fn run_http_mode() -> Result<(), Box<dyn std::error::Error + Send + Sync>>
     let resp_obj = match builder.send().await {
         Ok(resp) => {
             let code = resp.status().as_u16();
-            match resp.text().await {
+            match read_body_capped(resp).await {
                 Ok(body) => SandboxHttpResponse {
                     status_code: code,
                     body,
@@ -136,7 +248,7 @@ async fn run_http_mode() -> Result<(), Box<dyn std::error::Error + Send + Sync>>
                 Err(e) => SandboxHttpResponse {
                     status_code: code,
                     body: String::new(),
-                    error: Some(e.to_string()),
+                    error: Some(e),
                 },
             }
         }

@@ -170,16 +170,18 @@ impl NodeExecutor for AgentNodeExecutor {
             .and_then(|v| v.as_bool())
             .unwrap_or_else(|| role.as_ref().is_some_and(|r| r.readonly));
 
-        let mut base_prompt = ctx
-            .rendered_config
-            .get("prompt")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string)
-            .or_else(|| node_prompt.clone())
-            .unwrap_or_else(|| node.title.clone());
-
-        base_prompt = render_str_strict(&base_prompt, &ctx.workflow_vars)
-            .map_err(|e| NodeError::InvalidConfig(format!("Agent 提示词模板渲染失败: {e}")))?;
+        // `rendered_config.prompt` 已由调度层单次严格渲染并拼接人工引导/返工反馈，
+        // 严禁二次 Jinja 渲染以杜绝 SSTI 与正文含 `{{` 时误报错；仅在直接调用裸 `node_prompt` 时渲染一次。
+        let base_prompt = if let Some(pre_rendered) =
+            ctx.rendered_config.get("prompt").and_then(|v| v.as_str())
+        {
+            pre_rendered.to_string()
+        } else if let Some(raw_prompt) = node_prompt.as_deref() {
+            render_str_strict(raw_prompt, &ctx.workflow_vars)
+                .map_err(|e| NodeError::InvalidConfig(format!("Agent 提示词模板渲染失败: {e}")))?
+        } else {
+            node.title.clone()
+        };
 
         let mut skills: Vec<SkillSpec> = Vec::new();
         let mut mcp_servers: Vec<McpServerSpec> = Vec::new();
@@ -214,13 +216,19 @@ impl NodeExecutor for AgentNodeExecutor {
             _ => 1,
         };
         let timeout = resolve_timeout(node, 600);
+        let deadline = tokio::time::Instant::now() + timeout;
         let mut total_usage = TokenUsage::default();
         let mut current_prompt = base_prompt.clone();
         let mut last_output = String::new();
         let mut last_gate: Option<GateResult> = None;
         let mut last_verify_log = String::new();
+        let mut last_session_id: Option<String> = None;
 
         for iter in 1..=max_self_loops {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(NodeError::Timeout(timeout.as_secs()));
+            }
             let sink = Arc::new(MemoryGateSink::new());
             let iter_scratch = ctx.scratch_dir.join(format!("iter_{iter}"));
             tokio::fs::create_dir_all(&iter_scratch).await?;
@@ -269,6 +277,7 @@ impl NodeExecutor for AgentNodeExecutor {
                 let _ = ctx.event_tx.send(r_ev).await;
             }
 
+            let iter_cancel = ctx.cancel.child_token();
             let inv = HarnessInvocation {
                 run_id: ctx.run_id,
                 node_id: node.id.clone(),
@@ -277,6 +286,8 @@ impl NodeExecutor for AgentNodeExecutor {
                 scratch_dir: iter_scratch,
                 model: resolved_model.clone(),
                 effort: resolved_effort.clone(),
+                resume_session_id: last_session_id.clone(),
+                extra_args: vec![],
                 role: role.clone(),
                 readonly,
                 skills: skills.clone(),
@@ -287,23 +298,36 @@ impl NodeExecutor for AgentNodeExecutor {
                 env,
                 gate_sink: sink.clone(),
                 event_tx: ctx.event_tx.clone(),
-                cancel: ctx.cancel.clone(),
+                cancel: iter_cancel.clone(),
             };
 
             let outcome = tokio::select! {
-                _ = ctx.cancel.cancelled() => return Err(NodeError::Cancelled),
-                res = tokio::time::timeout(timeout, harness_impl.execute(inv)) => match res {
+                _ = ctx.cancel.cancelled() => {
+                    iter_cancel.cancel();
+                    return Err(NodeError::Cancelled);
+                }
+                res = tokio::time::timeout(remaining, harness_impl.execute(inv)) => match res {
                     Ok(Ok(out)) => out,
                     Ok(Err(flow_harness::HarnessError::Cancelled)) => return Err(NodeError::Cancelled),
                     Ok(Err(e)) => return Err(NodeError::Execution(e.to_string())),
-                    Err(_) => return Err(NodeError::Timeout(timeout.as_secs())),
+                    Err(_) => {
+                        iter_cancel.cancel();
+                        return Err(NodeError::Timeout(timeout.as_secs()));
+                    }
                 }
             };
 
-            // 为本轮用量标注执行器与模型归属，供成本核算按费率卡匹配。
+            if outcome.session_id.is_some() {
+                last_session_id = outcome.session_id.clone();
+            }
+            // 为本轮用量标注执行器与模型归属，仅在 Harness 未上报真实归属时回退到节点配置。
             let mut iter_usage = outcome.usage;
-            iter_usage.provider = harness_id.clone();
-            iter_usage.model = resolved_model.clone().unwrap_or_default();
+            if iter_usage.provider.trim().is_empty() {
+                iter_usage.provider = harness_id.clone();
+            }
+            if iter_usage.model.trim().is_empty() {
+                iter_usage.model = resolved_model.clone().unwrap_or_default();
+            }
             total_usage.add_assign(&iter_usage);
             last_output = outcome.final_output;
             let mut gate = sink.take();
@@ -320,6 +344,14 @@ impl NodeExecutor for AgentNodeExecutor {
                 }
             }
 
+            // 若 Agent 已显式上报 Fail / Rework / Human 门禁结论，直接尊重该结论，不被后续验证门禁覆盖。
+            if let Some(ref explicit_gate) = gate
+                && explicit_gate.decision != GateDecision::Pass
+            {
+                last_gate = gate;
+                break;
+            }
+
             if verification.is_empty() {
                 last_gate = Some(gate.unwrap_or_else(|| GateResult {
                     decision: GateDecision::Pass,
@@ -330,8 +362,12 @@ impl NodeExecutor for AgentNodeExecutor {
                 break;
             }
 
+            let verify_remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if verify_remaining.is_zero() {
+                return Err(NodeError::Timeout(timeout.as_secs()));
+            }
             let (verify_ok, findings, verify_log) =
-                run_verification_gates(node, verification, &ctx, timeout).await?;
+                run_verification_gates(node, verification, &ctx, verify_remaining).await?;
             last_verify_log = verify_log;
 
             if verify_ok {
@@ -400,94 +436,5 @@ impl NodeExecutor for AgentNodeExecutor {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use flow_harness::HarnessRegistry;
-    use flow_protocol::{AgentSelfLoopPolicy, VerificationGate, WorkflowIr, WorkflowSnapshot};
-    use tokio::sync::mpsc;
-    use tokio_util::sync::CancellationToken;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn agent_self_loop_retries_verification_until_exhausted() {
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("ok.flag");
-        let (tx, _rx) = mpsc::channel(32);
-
-        let node = NodeSpec {
-            id: "coder".to_string(),
-            title: "编码实现".to_string(),
-            kind: NodeKind::Agent {
-                role_ref: None,
-                harness: Some("mock".to_string()),
-                model: Some("mock".to_string()),
-                effort: None,
-                node_prompt: Some("实现功能 [[mock:output=attempted]]".to_string()),
-                verification: vec![VerificationGate {
-                    name: "flag-check".to_string(),
-                    commands: vec![format!("test -f {}", marker.display())],
-                    required: true,
-                }],
-                self_loop: Some(AgentSelfLoopPolicy {
-                    enabled: true,
-                    max_iterations: 2,
-                    on_exhausted: "human".to_string(),
-                }),
-            },
-            enabled: true,
-            config: BTreeMap::new(),
-            inject_variables: BTreeMap::new(),
-            skip_condition: None,
-            artifact_outputs: vec![],
-            join_rule: Default::default(),
-            policy: Default::default(),
-            ui: None,
-            interaction: Default::default(),
-            sandbox: None,
-        };
-
-        let ctx = NodeRunContext {
-            run_id: uuid::Uuid::new_v4(),
-            attempt: 1,
-            rendered_config: serde_json::json!({}),
-            workflow_vars: BTreeMap::new(),
-            env: BTreeMap::new(),
-            snapshot: WorkflowSnapshot {
-                workflow: WorkflowIr {
-                    schema_version: "v1".to_string(),
-                    key: "test".to_string(),
-                    name: "test".to_string(),
-                    description: String::new(),
-                    extends: None,
-                    metadata: Default::default(),
-                    requirements: vec![],
-                    defaults: BTreeMap::new(),
-                    sandbox: Default::default(),
-                    nodes: vec![node.clone()],
-                    edges: vec![],
-                    finally_nodes: vec![],
-                    manager: None,
-                },
-                roles: BTreeMap::new(),
-                skills: BTreeMap::new(),
-                mcp_servers: BTreeMap::new(),
-                rules: BTreeMap::new(),
-                frozen_at: Utc::now(),
-            },
-            workspace_dir: dir.path().to_path_buf(),
-            scratch_dir: dir.path().join(".scratch"),
-            sandbox: crate::ActiveSandbox::from_spec(&Default::default(), dir.path()),
-            harnesses: Arc::new(HarnessRegistry::with_defaults()),
-            event_tx: tx,
-            cancel: CancellationToken::new(),
-        };
-
-        let out = AgentNodeExecutor.execute(&node, ctx).await.unwrap();
-        let gate = out.gate_result.unwrap();
-        assert_eq!(gate.decision, GateDecision::Human);
-        assert_eq!(gate.findings.len(), 1);
-        assert_eq!(out.usage.input_tokens, 2);
-    }
-}
+#[path = "agent_tests.rs"]
+mod tests;

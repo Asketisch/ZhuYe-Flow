@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use flow_domain::{PlatformRole, RbacAction, validate_and_normalize_inputs, validate_jump_target};
+use flow_domain::{RbacAction, validate_and_normalize_inputs, validate_jump_target};
 use flow_protocol::{FlowEvent, FlowEventCategory, InputFieldSpec, WorkflowSnapshot};
 use flow_storage::EventBus;
 use serde::Deserialize;
@@ -40,12 +40,15 @@ pub async fn list_approvals(
     auth: AuthUser,
     Query(q): Query<ListApprovalsQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let is_admin = auth.platform_role == PlatformRole::PlatformAdmin;
-    let items = state
+    let is_admin = crate::authz::require_platform_admin(&auth).is_ok();
+    let mut items = state
         .storage
         .approvals()
         .list_for_user(auth.user_id, is_admin, q.only_pending)
         .await?;
+    if let Some(bound_pid) = auth.token_project_id {
+        items.retain(|a| a.project_id == Some(bound_pid));
+    }
     Ok(Json(serde_json::json!({ "items": items })))
 }
 
@@ -62,6 +65,8 @@ pub async fn get_approval(
         .ok_or_else(|| ApiError::NotFound("审批记录不存在".to_string()))?;
     if let Some(pid) = row.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
+    } else {
+        crate::authz::require_platform_admin(&auth)?;
     }
     Ok(Json(serde_json::json!(row)))
 }
@@ -81,8 +86,8 @@ pub async fn decide_approval(
 
     if let Some(pid) = existing.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::DecideApproval).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅管理员可裁决全局审批".to_string()));
+    } else {
+        crate::authz::require_platform_admin(&auth)?;
     }
 
     let next_status = match req.decision.as_str() {

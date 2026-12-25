@@ -284,6 +284,7 @@ pub async fn jump_to_node(
         validate_jump_target(&snap.workflow, from_id, &req.target_node_id, false)
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     }
+    crate::authz::reject_reserved_variable_keys(Some(&req.variables_patch))?;
 
     let reason = req
         .reason

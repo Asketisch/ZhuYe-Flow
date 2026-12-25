@@ -93,10 +93,12 @@ pub fn build_docker_run_args(
     workspace_mount: &str,
     spec: &SandboxSpec,
     sandbox_id_label: Option<&str>,
+    spec_hash_override: Option<&str>,
     egress_network: Option<(&str, &str)>,
 ) -> Result<Vec<String>, EngineError> {
     validate_sandbox_spec(spec, false).map_err(EngineError::Execution)?;
-    let spec_hash = compute_sandbox_spec_hash(spec);
+    let spec_hash =
+        spec_hash_override.map_or_else(|| compute_sandbox_spec_hash(spec), ToString::to_string);
     let workdir = spec
         .working_dir
         .as_deref()
@@ -197,7 +199,10 @@ pub fn build_docker_run_args(
     }
     for p in &spec.ports {
         args.push("-p".to_string());
-        args.push(format!("127.0.0.1:{}:{}/{}", p.host_port, p.container_port, p.protocol));
+        args.push(format!(
+            "127.0.0.1:{}:{}/{}",
+            p.host_port, p.container_port, p.protocol
+        ));
     }
     for dns in &spec.dns {
         args.push("--dns".to_string());
@@ -269,18 +274,27 @@ fn append_mount_arg(args: &mut Vec<String>, m: &SandboxMountSpec) {
         "bind" => {
             args.push("--mount".to_string());
             let ro = if m.read_only { ",readonly" } else { "" };
-            args.push(format!("type=bind,source={},target={}{ro}", m.source, m.target));
+            args.push(format!(
+                "type=bind,source={},target={}{ro}",
+                m.source, m.target
+            ));
         }
         _ => {
             args.push("--mount".to_string());
             let ro = if m.read_only { ",readonly" } else { "" };
-            args.push(format!("type=volume,source={},target={}{ro}", m.source, m.target));
+            args.push(format!(
+                "type=volume,source={},target={}{ro}",
+                m.source, m.target
+            ));
         }
     }
 }
 
 /// 根据漂移策略决定复用、重建或拒绝。
-pub fn should_recreate_on_drift(policy: SandboxDriftPolicy, drifted: bool) -> Result<bool, EngineError> {
+pub fn should_recreate_on_drift(
+    policy: SandboxDriftPolicy,
+    drifted: bool,
+) -> Result<bool, EngineError> {
     if !drifted {
         return Ok(false);
     }
@@ -360,41 +374,70 @@ pub fn parse_inspect_snapshot(
             list.iter()
                 .filter_map(|m| {
                     Some(SandboxMountSpec {
-                        source: m.get("Name").or_else(|| m.get("Source"))?.as_str()?.to_string(),
+                        source: m
+                            .get("Name")
+                            .or_else(|| m.get("Source"))?
+                            .as_str()?
+                            .to_string(),
                         target: m.get("Destination")?.as_str()?.to_string(),
                         read_only: !m.get("RW").and_then(|v| v.as_bool()).unwrap_or(true),
-                        kind: m.get("Type").and_then(|v| v.as_str()).unwrap_or("volume").to_string(),
+                        kind: m
+                            .get("Type")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("volume")
+                            .to_string(),
                     })
                 })
                 .collect()
         })
         .unwrap_or_default();
     Ok(SandboxRuntimeSnapshot {
-        container_id: obj.get("Id").and_then(|v| v.as_str()).map(ToString::to_string),
+        container_id: obj
+            .get("Id")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string),
         container_name: obj
             .get("Name")
             .and_then(|v| v.as_str())
             .map(|s| s.trim_start_matches('/').to_string()),
-        state: obj.pointer("/State/Status").and_then(|v| v.as_str()).map(ToString::to_string),
+        state: obj
+            .pointer("/State/Status")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string),
         health_status: obj
             .pointer("/State/Health/Status")
             .and_then(|v| v.as_str())
             .map(ToString::to_string)
             .or_else(|| {
-                let running = obj.pointer("/State/Running").and_then(|v| v.as_bool()).unwrap_or(false);
+                let running = obj
+                    .pointer("/State/Running")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 Some(if running { "healthy" } else { "unknown" }.to_string())
             }),
-        oom_killed: obj.pointer("/State/OOMKilled").and_then(|v| v.as_bool()).unwrap_or(false),
-        restart_count: obj.get("RestartCount").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+        oom_killed: obj
+            .pointer("/State/OOMKilled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        restart_count: obj
+            .get("RestartCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32,
         exit_code: obj.pointer("/State/ExitCode").and_then(|v| v.as_i64()),
-        image_digest: obj.get("Image").and_then(|v| v.as_str()).map(ToString::to_string),
+        image_digest: obj
+            .get("Image")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string),
         spec_hash: actual_hash,
         drifted,
         network_mode: obj
             .pointer("/HostConfig/NetworkMode")
             .and_then(|v| v.as_str())
             .map(ToString::to_string),
-        user: obj.pointer("/Config/User").and_then(|v| v.as_str()).map(ToString::to_string),
+        user: obj
+            .pointer("/Config/User")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string),
         read_only_rootfs: obj
             .pointer("/HostConfig/ReadonlyRootfs")
             .and_then(|v| v.as_bool())

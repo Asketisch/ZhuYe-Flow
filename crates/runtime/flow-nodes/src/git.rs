@@ -13,14 +13,69 @@ use zhuye_sanitize::redact_string;
 
 use crate::git_auth::EphemeralGitAuth;
 use crate::sandbox::{ActiveSandbox, build_docker_exec_command};
-use crate::{NodeError, NodeExecutor, NodeOutput, NodeRunContext, resolve_timeout};
+use crate::{
+    NodeError, NodeExecutor, NodeOutput, NodeRunContext, resolve_timeout,
+    resolve_workspace_rel_path,
+};
 
 /// 确定性 Git 操作执行器。
 pub struct GitExecutor;
 
-/// 在指定工作区或 Docker 沙箱内安全执行一次带临时凭据注入的 Git 命令。
+/// 将 `.zhuye_flow_scratch/` 写入 `.git/info/exclude`，避免临时运行态与凭据文件被 `git add -A` 提交。
+pub fn ensure_scratch_excluded(workspace_dir: &Path) {
+    let info_dir = workspace_dir.join(".git").join("info");
+    if !info_dir.is_dir() {
+        return;
+    }
+    let exclude_path = info_dir.join("exclude");
+    let current = std::fs::read_to_string(&exclude_path).unwrap_or_default();
+    if current
+        .lines()
+        .any(|l| l.trim() == ".zhuye_flow_scratch/" || l.trim() == ".zhuye_flow_scratch")
+    {
+        return;
+    }
+    let mut updated = current;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str(".zhuye_flow_scratch/\n");
+    let _ = std::fs::write(&exclude_path, updated);
+}
+
+fn validate_git_remote(raw: &str) -> Result<String, NodeError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+    {
+        return Err(NodeError::InvalidConfig(format!(
+            "非法 Git remote 名称（禁止 `-` 开头或特殊字符）: `{raw}`"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_git_rel_dir(workspace_dir: &Path, raw: &str) -> Result<String, NodeError> {
+    let trimmed = raw.trim();
+    if trimmed == "." {
+        return Ok(".".to_string());
+    }
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return Err(NodeError::InvalidConfig(format!(
+            "非法 Git 目标路径（禁止 `-` 开头或为空）: `{raw}`"
+        )));
+    }
+    let _ = resolve_workspace_rel_path(workspace_dir, trimmed)?;
+    Ok(trimmed.to_string())
+}
+
+/// 在指定工作区或 Docker 沙箱内安全执行一次 Git 命令（可控制是否生成临时远端凭据）。
 #[allow(clippy::too_many_arguments)]
-pub async fn run_git_in_sandbox(
+pub async fn run_git_in_sandbox_with_auth(
     args: &[&str],
     workspace_dir: &Path,
     scratch_dir: &Path,
@@ -28,16 +83,29 @@ pub async fn run_git_in_sandbox(
     env_map: &BTreeMap<String, String>,
     timeout: std::time::Duration,
     cancel: &tokio_util::sync::CancellationToken,
+    use_remote_auth: bool,
 ) -> Result<(i32, String, String), NodeError> {
-    let auth =
-        EphemeralGitAuth::prepare(workspace_dir, scratch_dir, sandbox, env_map, None, None).await?;
-    let pair_refs: Vec<(&str, &str)> = auth
-        .env_pairs
+    let auth = if use_remote_auth {
+        Some(
+            EphemeralGitAuth::prepare(workspace_dir, scratch_dir, sandbox, env_map, None, None)
+                .await?,
+        )
+    } else {
+        None
+    };
+    let mut owned_pairs: Vec<(String, String)> = match &auth {
+        Some(a) => a.env_pairs.clone(),
+        None => vec![
+            ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
+            ("GIT_PAGER".to_string(), "cat".to_string()),
+        ],
+    };
+    let pair_refs: Vec<(&str, &str)> = owned_pairs
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
 
-    let mut cmd = if sandbox.uses_docker() {
+    let (mut cmd, _env_guard) = if sandbox.uses_docker() {
         let cname = sandbox.container_name.as_deref().unwrap_or_default();
         build_docker_exec_command(cname, env_map, &pair_refs, "git", args)
     } else {
@@ -45,9 +113,10 @@ pub async fn run_git_in_sandbox(
         c.args(args)
             .current_dir(workspace_dir)
             .envs(env_map)
-            .envs(auth.env_pairs.iter().map(|(k, v)| (k, v)));
-        c
+            .envs(owned_pairs.iter().map(|(k, v)| (k, v)));
+        (c, None)
     };
+    owned_pairs.clear();
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -56,12 +125,16 @@ pub async fn run_git_in_sandbox(
     let child = cmd.spawn()?;
     let res = tokio::select! {
         _ = cancel.cancelled() => {
-            auth.cleanup().await;
+            if let Some(a) = &auth {
+                a.cleanup().await;
+            }
             return Err(NodeError::Cancelled);
         }
         r = tokio::time::timeout(timeout, child.wait_with_output()) => r,
     };
-    auth.cleanup().await;
+    if let Some(a) = &auth {
+        a.cleanup().await;
+    }
 
     let out = match res {
         Ok(Ok(o)) => o,
@@ -75,12 +148,37 @@ pub async fn run_git_in_sandbox(
     ))
 }
 
+/// 在指定工作区或 Docker 沙箱内安全执行一次带临时凭据注入的 Git 命令。
+#[allow(clippy::too_many_arguments)]
+pub async fn run_git_in_sandbox(
+    args: &[&str],
+    workspace_dir: &Path,
+    scratch_dir: &Path,
+    sandbox: &ActiveSandbox,
+    env_map: &BTreeMap<String, String>,
+    timeout: std::time::Duration,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(i32, String, String), NodeError> {
+    run_git_in_sandbox_with_auth(
+        args,
+        workspace_dir,
+        scratch_dir,
+        sandbox,
+        env_map,
+        timeout,
+        cancel,
+        true,
+    )
+    .await
+}
+
 async fn run_git(
     args: &[&str],
     ctx: &NodeRunContext,
     timeout: std::time::Duration,
+    use_remote_auth: bool,
 ) -> Result<(i32, String, String), NodeError> {
-    run_git_in_sandbox(
+    run_git_in_sandbox_with_auth(
         args,
         &ctx.workspace_dir,
         &ctx.scratch_dir,
@@ -88,6 +186,7 @@ async fn run_git(
         &ctx.env,
         timeout,
         &ctx.cancel,
+        use_remote_auth,
     )
     .await
 }
@@ -105,6 +204,7 @@ impl NodeExecutor for GitExecutor {
             .and_then(|v| v.as_str())
             .unwrap_or("status");
         let timeout = resolve_timeout(node, 120);
+        let needs_remote_auth = matches!(action, "clone" | "fetch" | "pull" | "push");
 
         let args: Vec<String> = match action {
             "status" => vec!["status".to_string(), "--short".to_string()],
@@ -166,38 +266,43 @@ impl NodeExecutor for GitExecutor {
                     v.push("--branch".to_string());
                     v.push(br);
                 }
-                v.push("--".to_string());
-                v.push(repo_url);
-                let target_dir = ctx
+                let raw_dir = ctx
                     .rendered_config
                     .get("dir")
                     .and_then(|x| x.as_str())
                     .unwrap_or(".");
-                v.push(target_dir.to_string());
+                let target_dir = validate_git_rel_dir(&ctx.workspace_dir, raw_dir)?;
+                v.push("--".to_string());
+                v.push(repo_url);
+                v.push(target_dir);
                 v
             }
             "fetch" => {
-                let remote = ctx
-                    .rendered_config
-                    .get("remote")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("origin");
+                let remote = validate_git_remote(
+                    ctx.rendered_config
+                        .get("remote")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("origin"),
+                )?;
                 vec![
                     "fetch".to_string(),
                     "--prune".to_string(),
-                    remote.to_string(),
+                    "--".to_string(),
+                    remote,
                 ]
             }
             "pull" => {
-                let remote = ctx
-                    .rendered_config
-                    .get("remote")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("origin");
+                let remote = validate_git_remote(
+                    ctx.rendered_config
+                        .get("remote")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("origin"),
+                )?;
                 let mut v = vec![
                     "pull".to_string(),
                     "--ff-only".to_string(),
-                    remote.to_string(),
+                    "--".to_string(),
+                    remote,
                 ];
                 if let Some(b) = ctx
                     .rendered_config
@@ -210,18 +315,25 @@ impl NodeExecutor for GitExecutor {
                 v
             }
             "push" => {
-                let remote = ctx
-                    .rendered_config
-                    .get("remote")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("origin");
+                let remote = validate_git_remote(
+                    ctx.rendered_config
+                        .get("remote")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("origin"),
+                )?;
                 let branch = ctx
                     .rendered_config
                     .get("branch")
                     .and_then(|x| x.as_str())
                     .ok_or_else(|| NodeError::InvalidConfig("git push 缺少 branch".to_string()))?;
                 let br = validate_branch_name(branch).map_err(NodeError::InvalidConfig)?;
-                vec!["push".to_string(), "-u".to_string(), remote.to_string(), br]
+                vec![
+                    "push".to_string(),
+                    "-u".to_string(),
+                    "--".to_string(),
+                    remote,
+                    br,
+                ]
             }
             "merge" => {
                 let branch = ctx
@@ -247,13 +359,14 @@ impl NodeExecutor for GitExecutor {
             }
             "worktree_list" => vec!["worktree".to_string(), "list".to_string()],
             "worktree_add" => {
-                let path = ctx
+                let raw_path = ctx
                     .rendered_config
                     .get("path")
                     .and_then(|x| x.as_str())
                     .ok_or_else(|| {
                         NodeError::InvalidConfig("git worktree_add 缺少 path".to_string())
                     })?;
+                let path = validate_git_rel_dir(&ctx.workspace_dir, raw_path)?;
                 let branch = ctx
                     .rendered_config
                     .get("branch")
@@ -267,22 +380,25 @@ impl NodeExecutor for GitExecutor {
                     "add".to_string(),
                     "-B".to_string(),
                     br,
-                    path.to_string(),
+                    "--".to_string(),
+                    path,
                 ]
             }
             "worktree_remove" => {
-                let path = ctx
+                let raw_path = ctx
                     .rendered_config
                     .get("path")
                     .and_then(|x| x.as_str())
                     .ok_or_else(|| {
                         NodeError::InvalidConfig("git worktree_remove 缺少 path".to_string())
                     })?;
+                let path = validate_git_rel_dir(&ctx.workspace_dir, raw_path)?;
                 vec![
                     "worktree".to_string(),
                     "remove".to_string(),
                     "--force".to_string(),
-                    path.to_string(),
+                    "--".to_string(),
+                    path,
                 ]
             }
             "commit" => {
@@ -293,7 +409,16 @@ impl NodeExecutor for GitExecutor {
                     .ok_or_else(|| {
                         NodeError::InvalidConfig("git commit 缺少 message".to_string())
                     })?;
-                let (add_code, _, add_err) = run_git(&["add", "-A"], &ctx, timeout).await?;
+                // 修复原因：先确保 `.zhuye_flow_scratch/` 写入 exclude 且使用 pathspec 显式排除，
+                // 同时 commit 不创建临时凭据脚本，彻底杜绝将 SSH 私钥或 Token 提交进 Git 历史。
+                ensure_scratch_excluded(&ctx.workspace_dir);
+                let (add_code, _, add_err) = run_git(
+                    &["add", "-A", "--", ".", ":(exclude).zhuye_flow_scratch"],
+                    &ctx,
+                    timeout,
+                    false,
+                )
+                .await?;
                 if add_code != 0 {
                     return Err(NodeError::Execution(format!("git add 失败: {add_err}")));
                 }
@@ -307,16 +432,12 @@ impl NodeExecutor for GitExecutor {
         };
 
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let (code, stdout, stderr) = run_git(&arg_refs, &ctx, timeout).await?;
+        let (code, stdout, stderr) = run_git(&arg_refs, &ctx, timeout, needs_remote_auth).await?;
 
-        let (out_prev, out_trunc) = flow_domain::truncate_preview_utf8(
-            &stdout,
-            flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES,
-        );
-        let (err_prev, err_trunc) = flow_domain::truncate_preview_utf8(
-            &stderr,
-            flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES,
-        );
+        let (out_prev, out_trunc) =
+            flow_domain::truncate_preview_utf8(&stdout, flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES);
+        let (err_prev, err_trunc) =
+            flow_domain::truncate_preview_utf8(&stderr, flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES);
         let mut ev = FlowEvent::new(
             ctx.run_id,
             Some(node.id.clone()),

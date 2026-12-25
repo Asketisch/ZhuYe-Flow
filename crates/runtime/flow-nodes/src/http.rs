@@ -44,7 +44,10 @@ impl Default for HttpExecutor {
     }
 }
 
-async fn read_body_bounded(mut resp: reqwest::Response, max_bytes: usize) -> Result<String, NodeError> {
+async fn read_body_bounded(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, NodeError> {
     let mut buf = Vec::with_capacity(max_bytes.min(8192));
     while let Some(chunk) = resp
         .chunk()
@@ -117,7 +120,13 @@ impl NodeExecutor for HttpExecutor {
                 &ctx.cancel,
             )
             .await
-            .map_err(NodeError::Execution)?;
+            .map_err(|e| {
+                if ctx.cancel.is_cancelled() {
+                    NodeError::Cancelled
+                } else {
+                    NodeError::Execution(e)
+                }
+            })?;
             if let Some(err) = resp.error {
                 return Err(NodeError::Execution(format!("沙箱 HTTP 请求失败: {err}")));
             }
@@ -125,14 +134,27 @@ impl NodeExecutor for HttpExecutor {
         } else {
             let url_owned = url.to_string();
             let allow_private = self.allow_private;
-            tokio::task::spawn_blocking(move || {
+            let pinned_addrs = tokio::task::spawn_blocking(move || {
                 flow_domain::validate_outbound_url(&url_owned, allow_private)
             })
             .await
             .map_err(|e| NodeError::Execution(format!("URL 校验任务失败: {e}")))?
             .map_err(NodeError::Execution)?;
 
-            let mut req = self.client.request(method, url).timeout(timeout);
+            let (_, host, _) =
+                flow_domain::parse_http_url_authority(url).map_err(NodeError::Execution)?;
+            // 将 DNS 校验结果固定至本次请求客户端，阻断 TOCTOU DNS 重绑定攻击。
+            let req_client = if pinned_addrs.is_empty() {
+                self.client.clone()
+            } else {
+                reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .resolve_to_addrs(&host, &pinned_addrs)
+                    .build()
+                    .unwrap_or_else(|_| self.client.clone())
+            };
+
+            let mut req = req_client.request(method, url).timeout(timeout);
             if let Some(headers) = ctx
                 .rendered_config
                 .get("headers")
@@ -156,7 +178,10 @@ impl NodeExecutor for HttpExecutor {
                 res = send_fut => res.map_err(|e| NodeError::Execution(format!("HTTP 请求失败: {e}")))?,
             };
             let code = resp.status().as_u16();
-            let text = read_body_bounded(resp, flow_domain::MAX_OUTBOUND_RESPONSE_BYTES).await?;
+            let text = tokio::select! {
+                _ = ctx.cancel.cancelled() => return Err(NodeError::Cancelled),
+                res = read_body_bounded(resp, flow_domain::MAX_OUTBOUND_RESPONSE_BYTES) => res?,
+            };
             (code, text)
         };
         let (clean_body, body_truncated) = flow_domain::truncate_preview_utf8(
@@ -206,10 +231,11 @@ impl NodeExecutor for HttpExecutor {
             )));
         }
 
+        // 仅对事件预览与门禁摘要截断；节点 outputs.body 与 JSON 解析使用受上限保护的完整 raw_body。
         let mut outputs = BTreeMap::new();
         outputs.insert("status".to_string(), serde_json::json!(status_code));
-        outputs.insert("body".to_string(), serde_json::json!(clean_body.clone()));
-        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&clean_body) {
+        outputs.insert("body".to_string(), serde_json::json!(raw_body));
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw_body) {
             outputs.insert("json".to_string(), parsed);
         }
 

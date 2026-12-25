@@ -132,7 +132,7 @@ impl NodeRegistry {
     }
 }
 
-/// 校验并拼接工作区内相对路径，阻止路径穿越与越界写。
+/// 校验并拼接工作区内相对路径，阻止路径穿越、符号链接逃逸与越界写。
 pub fn resolve_workspace_rel_path(workspace: &Path, raw: &str) -> Result<PathBuf, NodeError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -151,7 +151,41 @@ pub fn resolve_workspace_rel_path(workspace: &Path, raw: &str) -> Result<PathBuf
             "检测到非法越界路径: {trimmed}"
         )));
     }
-    Ok(workspace.join(rel))
+    // 逐级检查已存在的目录与目标自身，严禁通过工作区内符号链接读写宿主机敏感文件。
+    let mut cur = workspace.to_path_buf();
+    for comp in rel.components() {
+        if let Component::Normal(seg) = comp {
+            cur.push(seg);
+            if let Ok(meta) = std::fs::symlink_metadata(&cur)
+                && meta.file_type().is_symlink()
+            {
+                return Err(NodeError::InvalidConfig(format!(
+                    "路径 `{trimmed}` 包含符号链接，禁止越界访问"
+                )));
+            }
+        }
+    }
+    let full = workspace.join(rel);
+    if let Ok(canon_root) = std::fs::canonicalize(workspace) {
+        let mut probe = full.as_path();
+        while !probe.exists() {
+            match probe.parent() {
+                Some(p) => probe = p,
+                None => break,
+            }
+        }
+        if probe.exists() {
+            let canon_probe = std::fs::canonicalize(probe).map_err(|e| {
+                NodeError::InvalidConfig(format!("解析工作区路径 `{trimmed}` 失败: {e}"))
+            })?;
+            if !canon_probe.starts_with(&canon_root) {
+                return Err(NodeError::InvalidConfig(format!(
+                    "路径 `{trimmed}` 规范化后逃逸出工作区边界"
+                )));
+            }
+        }
+    }
+    Ok(full)
 }
 
 /// 从路由旁路文件中读取路由标签（每行一条或 JSON 对象 `{ "route": [...] }`）。

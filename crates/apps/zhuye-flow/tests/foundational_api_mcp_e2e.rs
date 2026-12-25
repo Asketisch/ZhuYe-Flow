@@ -98,17 +98,17 @@ async fn foundational_api_rules_repos_issues_run_control_workspace_and_mcp_e2e()
     let client = reqwest::Client::new();
     let suffix = Uuid::new_v4().simple().to_string();
 
-    unsafe {
-        std::env::set_var("ZHUYE_FLOW_ALLOW_SIGNUP", "true");
-    }
-    // 1. 注册并创建项目
+    // 1. 创建平台管理员并登录（Stdio MCP 注册受管理员红线保护，需显式 platform_admin，避免依赖空库首个注册用户）。
+    let email = format!("e2e_{suffix}@zhuye.dev");
+    let pw_hash = flow_api::auth::hash_password_for_cli("password123").unwrap();
+    storage
+        .users()
+        .create_user(&email, "E2E", &pw_hash, "platform_admin")
+        .await
+        .unwrap();
     let reg: Value = client
-        .post(format!("{base}/api/v1/auth/register"))
-        .json(&json!({
-            "email": format!("e2e_{suffix}@zhuye.dev"),
-            "display_name": "E2E",
-            "password": "password123"
-        }))
+        .post(format!("{base}/api/v1/auth/login"))
+        .json(&json!({ "email": email, "password": "password123" }))
         .send()
         .await
         .unwrap()

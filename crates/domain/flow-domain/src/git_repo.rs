@@ -3,8 +3,13 @@
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
-/// 校验并规范化远端或本地 Git 仓库 URL。
+/// 校验并规范化远端或本地 Git 仓库 URL（默认允许本地路径，供可信内部测试/管理员入口使用）。
 pub fn validate_repo_url(raw: &str) -> Result<String, String> {
+    validate_repo_url_with_policy(raw, true)
+}
+
+/// 按策略校验 Git 仓库 URL（`allow_local = false` 时禁止 `file://` 与宿主机绝对路径，并拦截 SSH 选项注入主机名）。
+pub fn validate_repo_url_with_policy(raw: &str, allow_local: bool) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("仓库地址不能为空".to_string());
@@ -21,20 +26,37 @@ pub fn validate_repo_url(raw: &str) -> Result<String, String> {
         }
     }
 
-    let ok_scheme = trimmed.starts_with("https://")
-        || trimmed.starts_with("http://")
-        || trimmed.starts_with("ssh://")
-        || trimmed.starts_with("file://")
-        || (trimmed.starts_with("git@") && trimmed.contains(':'))
-        || trimmed.starts_with('/');
-
-    if !ok_scheme {
-        return Err(
-            "不支持的仓库地址格式（仅支持 https://、http://、ssh://、git@host:repo 或本地绝对/file:// 路径）"
-                .to_string(),
-        );
+    if let Some(rest) = trimmed.strip_prefix("ssh://") {
+        let authority = rest.split('/').next().unwrap_or_default();
+        let host_port = authority.rsplit('@').next().unwrap_or(authority);
+        if host_port.is_empty() || host_port.starts_with('-') {
+            return Err("SSH 仓库主机名非法（禁止以 `-` 开头防选项注入）".to_string());
+        }
+        return Ok(trimmed.to_string());
     }
-    Ok(trimmed.to_string())
+    if let Some(rest) = trimmed.strip_prefix("git@") {
+        let Some((host, repo)) = rest.split_once(':') else {
+            return Err("SCP 风格 Git 仓库地址缺少 `:` 路径分隔符".to_string());
+        };
+        if host.is_empty() || host.starts_with('-') || repo.is_empty() {
+            return Err("SSH 仓库主机名或路径非法".to_string());
+        }
+        return Ok(trimmed.to_string());
+    }
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        return Ok(trimmed.to_string());
+    }
+    if trimmed.starts_with("file://") || trimmed.starts_with('/') {
+        if !allow_local {
+            return Err("非平台管理员禁止注册宿主机本地路径或 file:// 仓库".to_string());
+        }
+        return Ok(trimmed.to_string());
+    }
+
+    Err(
+        "不支持的仓库地址格式（仅支持 https://、http://、ssh://、git@host:repo 或授权的本地路径）"
+            .to_string(),
+    )
 }
 
 /// 从仓库 URL 推断默认名称（去除 `.git` 后缀与路径前缀）。
@@ -143,7 +165,7 @@ pub fn validate_workspace_rel_path(rel: &str, allow_hidden: bool) -> Result<Path
         match comp {
             Component::Normal(seg) => {
                 let s = seg.to_string_lossy();
-                if s == ".git" || s == ".zhuye_flow_scratch" {
+                if s.eq_ignore_ascii_case(".git") || s.eq_ignore_ascii_case(".zhuye_flow_scratch") {
                     return Err(format!("禁止访问内部控制目录 `{s}`"));
                 }
                 if !allow_hidden && s.starts_with('.') {

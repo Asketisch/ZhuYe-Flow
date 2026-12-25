@@ -273,4 +273,82 @@ impl RunsRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(RunRow::from_row(&updated))
     }
+
+    /// 原子创建完整 Run（含 Git 上下文、需求绑定与沙箱覆写），杜绝 Worker 抢跑读到半初始化行。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_run_complete(
+        &self,
+        project_id: Option<Uuid>,
+        workflow_id: Uuid,
+        workflow_revision: i32,
+        parent_run_id: Option<Uuid>,
+        triggered_by: Option<Uuid>,
+        snapshot: serde_json::Value,
+        inputs: serde_json::Value,
+        variables: serde_json::Value,
+        repository_id: Option<Uuid>,
+        base_branch: Option<&str>,
+        work_branch: Option<&str>,
+        issue_id: Option<Uuid>,
+        sandbox_overrides: Option<&serde_json::Value>,
+    ) -> Result<RunRow, StorageError> {
+        let id = Uuid::new_v4();
+        let sql = format!(
+            "INSERT INTO runs (id, project_id, workflow_id, workflow_revision, parent_run_id, triggered_by, status, workflow_snapshot, inputs, variables, repository_id, base_branch, work_branch, issue_id, sandbox_overrides) \
+             VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,$9,$10,$11,$12,$13,$14) RETURNING {RUN_COLS}"
+        );
+        let client = self
+            .pool()
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = client
+            .query_one(
+                &sql,
+                &[
+                    &id,
+                    &project_id,
+                    &workflow_id,
+                    &workflow_revision,
+                    &parent_run_id,
+                    &triggered_by,
+                    &snapshot,
+                    &inputs,
+                    &variables,
+                    &repository_id,
+                    &base_branch,
+                    &work_branch,
+                    &issue_id,
+                    &sandbox_overrides,
+                ],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(RunRow::from_row(&row))
+    }
+
+    /// 带 generation 围栏更新运行期变量与累计用量，防止租约失效的旧 Worker 覆盖新进度。
+    pub async fn update_runtime_vars_fenced(
+        &self,
+        run_id: Uuid,
+        worker_id: &str,
+        generation: i32,
+        variables: &serde_json::Value,
+        usage_totals: &serde_json::Value,
+    ) -> Result<bool, StorageError> {
+        let client = self
+            .pool()
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let n = client
+            .execute(
+                "UPDATE runs SET variables = $4, usage_totals = $5, updated_at = NOW() \
+                 WHERE id = $1 AND owner_worker_id = $2 AND execution_generation = $3",
+                &[&run_id, &worker_id, &generation, variables, usage_totals],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(n > 0)
+    }
 }

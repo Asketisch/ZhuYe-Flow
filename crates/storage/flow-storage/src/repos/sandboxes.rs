@@ -311,7 +311,7 @@ impl SandboxesRepo {
         Ok(rows.iter().map(SandboxRow::from_row).collect())
     }
 
-    /// 原子认领常驻沙盒的互斥执行权。
+    /// 原子认领常驻沙盒的互斥执行权（支持租约超时接管，防止 Worker 崩溃锁死）。
     pub async fn acquire_persistent(
         &self,
         sandbox_id: Uuid,
@@ -329,12 +329,17 @@ impl SandboxesRepo {
             SET status = 'busy',
                 active_run_id = $2,
                 worker_id = $3,
+                lease_until = NOW() + INTERVAL '5 minutes',
                 last_used_at = NOW(),
                 last_error = NULL,
                 updated_at = NOW()
             WHERE id = $1
               AND mode = 'persistent'
-              AND (status IN ('ready', 'stopped', 'provisioning', 'error') OR active_run_id = $2)
+              AND (
+                  status IN ('ready', 'stopped', 'paused', 'provisioning', 'error')
+                  OR active_run_id = $2
+                  OR (status = 'busy' AND lease_until IS NOT NULL AND lease_until < NOW())
+              )
             RETURNING {SBX_COLS}
             "#
         );
@@ -361,6 +366,7 @@ impl SandboxesRepo {
                 UPDATE sandboxes
                 SET status = CASE WHEN status = 'busy' THEN 'ready' ELSE status END,
                     active_run_id = NULL,
+                    lease_until = NULL,
                     last_used_at = NOW(),
                     updated_at = NOW()
                 WHERE id = $1 AND active_run_id = $2
@@ -401,6 +407,7 @@ impl SandboxesRepo {
                 container_id = COALESCE($6, container_id),
                 active_run_id = $7,
                 worker_id = COALESCE($8, worker_id),
+                lease_until = CASE WHEN $2 = 'busy' THEN NOW() + INTERVAL '5 minutes' ELSE NULL END,
                 last_error = $9,
                 last_used_at = NOW(),
                 updated_at = NOW()
@@ -451,7 +458,7 @@ impl SandboxesRepo {
         Ok(row.as_ref().map(SandboxRow::from_row))
     }
 
-    /// 原子认领后台运维操作（防止 Worker 与 Run 调度并发重复初始化同一常驻沙盒）。
+    /// 原子认领后台运维操作（写入租约截止时间，避免运维途中 Worker 崩溃导致永久卡在 busy）。
     pub async fn claim_maintenance(
         &self,
         sandbox_id: Uuid,
@@ -464,7 +471,7 @@ impl SandboxesRepo {
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let sql = format!(
-            "UPDATE sandboxes SET status = 'busy', worker_id = $3, updated_at = NOW() \
+            "UPDATE sandboxes SET status = 'busy', worker_id = $3, lease_until = NOW() + INTERVAL '5 minutes', updated_at = NOW() \
              WHERE id = $1 AND status = $2 RETURNING {SBX_COLS}"
         );
         let row = client

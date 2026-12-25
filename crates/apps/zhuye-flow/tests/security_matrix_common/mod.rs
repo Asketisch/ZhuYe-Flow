@@ -12,8 +12,9 @@ use uuid::Uuid;
 pub const TEST_MASTER_KEY: &str = "test-master-key-for-security-matrix-01";
 
 pub fn test_db_url() -> String {
-    std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://zhuye_flow:zhuye_flow_dev@127.0.0.1:5432/zhuye_flow".to_string())
+    std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://zhuye_flow:zhuye_flow_dev@127.0.0.1:5432/zhuye_flow".to_string()
+    })
 }
 
 pub async fn spawn_api() -> (String, PgStorage, tempfile::TempDir) {
@@ -34,7 +35,9 @@ pub async fn spawn_api() -> (String, PgStorage, tempfile::TempDir) {
         jwt_secret: "test-jwt-secret-for-security-matrix-0001".to_string(),
         master_key: TEST_MASTER_KEY.to_string(),
     };
-    let listener = tokio::net::TcpListener::bind(cfg.listen_addr).await.unwrap();
+    let listener = tokio::net::TcpListener::bind(cfg.listen_addr)
+        .await
+        .unwrap();
     let addr = listener.local_addr().unwrap();
     let app = build_router(AppState {
         storage: storage.clone(),

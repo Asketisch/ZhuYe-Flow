@@ -60,60 +60,96 @@ export async function fetchSseStream(
     onEvent: (eventName: string, data: unknown) => void;
     onError?: (err: Error) => void;
     signal?: AbortSignal;
+    maxRetries?: number;
   },
 ) {
-  const headers = new Headers({ Accept: "text/event-stream" });
-  try {
+  const maxRetries = opts.maxRetries ?? 3;
+  const openStream = async (): Promise<Response> => {
+    const headers = new Headers({ Accept: "text/event-stream" });
     const resp = await fetch(`/api/v1${path}`, {
       headers,
       credentials: "same-origin",
       signal: opts.signal,
     });
-    if (!resp.ok || !resp.body) {
-      throw new Error(`SSE stream failed (${resp.status})`);
+    if (resp.status === 401 && !path.startsWith("/auth/")) {
+      const rResp = await fetch("/api/v1/auth/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({}),
+        signal: opts.signal,
+      });
+      if (rResp.ok) {
+        return fetch(`/api/v1${path}`, {
+          headers,
+          credentials: "same-origin",
+          signal: opts.signal,
+        });
+      }
     }
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    let eventName = "message";
-    let dataLines: string[] = [];
+    return resp;
+  };
 
-    const dispatch = () => {
-      if (dataLines.length === 0) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (opts.signal?.aborted) return;
+    try {
+      const resp = await openStream();
+      if (!resp.ok || !resp.body) {
+        const fatal = resp.status === 401 || resp.status === 403 || resp.status === 404;
+        const err = new Error(`SSE stream failed (${resp.status})`);
+        if (fatal || attempt >= maxRetries) {
+          throw err;
+        }
+        await new Promise((r) => window.setTimeout(r, Math.min(8000, 1000 * 2 ** attempt)));
+        continue;
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let eventName = "message";
+      let dataLines: string[] = [];
+
+      const dispatch = () => {
+        if (dataLines.length === 0) {
+          eventName = "message";
+          return;
+        }
+        const raw = dataLines.join("\n");
+        dataLines = [];
+        let parsed: unknown = raw;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          // 保留纯文本事件负载
+        }
+        opts.onEvent(eventName || "message", parsed);
         eventName = "message";
-        return;
-      }
-      const raw = dataLines.join("\n");
-      dataLines = [];
-      let parsed: unknown = raw;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        // 保留纯文本事件负载
-      }
-      opts.onEvent(eventName || "message", parsed);
-      eventName = "message";
-    };
+      };
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        if (line === "") {
-          dispatch();
-        } else if (line.startsWith("event:")) {
-          eventName = line.slice(6).trim();
-        } else if (line.startsWith("data:")) {
-          dataLines.push(line.slice(5).trimStart());
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (line === "") {
+            dispatch();
+          } else if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trimStart());
+          }
         }
       }
-    }
-    dispatch();
-  } catch (err) {
-    if (!opts.signal?.aborted) {
+      dispatch();
+      return;
+    } catch (err) {
+      if (opts.signal?.aborted) return;
+      if (attempt < maxRetries) {
+        await new Promise((r) => window.setTimeout(r, Math.min(8000, 1000 * 2 ** attempt)));
+        continue;
+      }
       opts.onError?.(err instanceof Error ? err : new Error(String(err)));
     }
   }
@@ -238,6 +274,23 @@ export const flowApi = {
     apiFetch<{ deleted: boolean }>(`/credentials/${id}`, { method: "DELETE" }),
 
   listHarnesses: () => apiFetch<{ items: HarnessDescriptor[] }>("/harnesses"),
+  probeHarness: (harness_id: string, sandbox_id?: string | null, project_id?: string | null) =>
+    apiFetch<{
+      harness_id: string;
+      available: boolean;
+      in_process?: boolean;
+      binary?: string | null;
+      version?: string | null;
+      error?: string | null;
+      required_env_keys?: string[];
+    }>("/harnesses/probe", {
+      method: "POST",
+      body: JSON.stringify({
+        harness_id,
+        sandbox_id: sandbox_id || null,
+        project_id: project_id || null,
+      }),
+    }),
 
   // Roles + revisions
   listRoles: (projectId?: string) =>

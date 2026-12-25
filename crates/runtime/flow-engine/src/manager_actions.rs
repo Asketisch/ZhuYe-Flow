@@ -8,7 +8,7 @@ use flow_domain::MANAGER_NODE_ID;
 use flow_nodes::ActiveSandbox;
 use flow_protocol::{
     EdgeSpec, FlowEventCategory, InteractionPhase, ManagerDecisionAction, ManagerTrigger,
-    RunStatus, WorkflowSnapshot, WorkspaceJumpPolicy,
+    RunStatus, WorkflowSnapshot,
 };
 use flow_storage::RunRow;
 use serde_json::json;
@@ -18,14 +18,12 @@ use crate::manager_agent::{
     FailedNodeContext, ManagerCallOutcome, ManagerInvokeParams, invoke_manager_agent,
 };
 use crate::manager_helpers::{
-    apply_retry_node, apply_vars_patch, create_manager_human_request, find_git_head_sha,
-    mark_completion_done, record_decision_completed, trigger_downstream_workflow,
+    apply_retry_node, apply_vars_patch, create_manager_human_request, execute_manager_jump_back,
+    finalize_and_emit_manager_decision, mark_completion_done, maybe_create_fallback_human_request,
+    trigger_downstream_workflow,
 };
 use crate::report_cache::RunReportCache;
 use crate::resume::finalize_resumed_pass;
-use crate::rework::{
-    JumpRequestOptions, JumpTriggerSource, apply_pending_git_rollback_if_needed, trigger_jump_back,
-};
 use crate::state::{RunRuntimeState, emit_flow_event};
 use crate::{EngineError, WorkflowEngine};
 
@@ -95,28 +93,32 @@ pub async fn handle_batch_failure(
             decision,
             usage,
         } => (intervention_id, *decision, usage),
+        ManagerCallOutcome::Cancelled => {
+            return Ok(ManagerLoopDirective::Suspend(RunStatus::Cancelled));
+        }
         ManagerCallOutcome::BudgetExhausted {
             fallback, reason, ..
         }
         | ManagerCallOutcome::ErrorFallback {
             fallback, reason, ..
         } => {
-            if fallback == "human" {
-                let status = create_manager_human_request(
+            return Ok(
+                match maybe_create_fallback_human_request(
                     engine,
                     run,
                     &primary.node_id,
                     InteractionPhase::During,
                     primary.attempt,
+                    &fallback,
                     &reason,
-                    &[],
-                    None,
                     state,
                 )
-                .await?;
-                return Ok(ManagerLoopDirective::Suspend(status));
-            }
-            return Ok(ManagerLoopDirective::Fail(reason));
+                .await?
+                {
+                    Some(st) => ManagerLoopDirective::Suspend(st),
+                    None => ManagerLoopDirective::Fail(reason),
+                },
+            );
         }
     };
 
@@ -140,20 +142,15 @@ pub async fn handle_batch_failure(
         .to_string();
 
     apply_vars_patch(&mut state.variables, &decision.variables_patch);
-    record_decision_completed(engine, intervention_id, &decision, None, &usage).await;
-    emit_flow_event(
-        engine.storage(),
+    finalize_and_emit_manager_decision(
+        engine,
         run.id,
-        Some(MANAGER_NODE_ID),
-        FlowEventCategory::Control,
-        "manager.decided",
-        json!({
-            "intervention_id": intervention_id,
-            "trigger_kind": "node_failed",
-            "action": decision.action.as_str(),
-            "target_node_id": target_id,
-            "reason": decision.reason,
-        }),
+        intervention_id,
+        "node_failed",
+        &decision,
+        Some(&target_id),
+        None,
+        &usage,
     )
     .await;
 
@@ -163,47 +160,22 @@ pub async fn handle_batch_failure(
             Ok(ManagerLoopDirective::ContinueLoop)
         }
         ManagerDecisionAction::JumpTo => {
-            let _ = trigger_jump_back(
-                engine.storage(),
+            execute_manager_jump_back(
+                engine,
                 run.id,
                 &snapshot.workflow,
                 edges,
                 state,
                 &primary.node_id,
                 &target_id,
-                &decision.reason,
-                json!([]),
-                JumpRequestOptions {
-                    source: Some(JumpTriggerSource::Manager),
-                    feedback: decision
-                        .guidance
-                        .clone()
-                        .or_else(|| Some(decision.reason.clone())),
-                    variables_patch: decision.variables_patch.clone(),
-                    workspace_policy: decision.workspace_policy,
-                    ..Default::default()
-                },
+                &decision,
+                workspace_dir,
+                sandbox,
+                decrypted_env,
+                cancel,
+                report_cache,
             )
             .await?;
-            if decision.workspace_policy == WorkspaceJumpPolicy::RollbackGit {
-                if let Some(sha) = find_git_head_sha(engine, run.id, state, &target_id).await {
-                    state.variables.insert(
-                        "_pending_git_rollback".to_string(),
-                        json!({ "target_node_id": target_id, "git_head_sha": sha }),
-                    );
-                }
-                apply_pending_git_rollback_if_needed(
-                    engine.storage(),
-                    run.id,
-                    state,
-                    workspace_dir,
-                    sandbox,
-                    decrypted_env,
-                    cancel,
-                )
-                .await?;
-                report_cache.resync_workspace_mirror().await;
-            }
             Ok(ManagerLoopDirective::ContinueLoop)
         }
         ManagerDecisionAction::PassNode => {
@@ -313,6 +285,9 @@ pub async fn handle_workflow_completion(
             decision,
             usage,
         } => (intervention_id, *decision, usage),
+        ManagerCallOutcome::Cancelled => {
+            return Ok(ManagerLoopDirective::Suspend(RunStatus::Cancelled));
+        }
         ManagerCallOutcome::BudgetExhausted { reason, .. } => {
             return Ok(ManagerLoopDirective::Fail(reason));
         }
@@ -417,41 +392,59 @@ pub async fn handle_workflow_completion(
             ManagerLoopDirective::Suspend(status)
         }
         ManagerDecisionAction::JumpTo => {
-            let target_id = decision
-                .target_node_id
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or_default();
-            state.manager_interventions += 1;
-            state.variables.insert(
-                "_manager_interventions".to_string(),
-                json!(state.manager_interventions),
-            );
-            state.manager_completion_done = false;
-            state.variables.remove("_manager_completion_approved");
-            trigger_jump_back(
-                engine.storage(),
-                run.id,
-                &snapshot.workflow,
-                edges,
-                state,
-                target_id,
-                target_id,
-                &decision.reason,
-                json!([]),
-                JumpRequestOptions {
-                    source: Some(JumpTriggerSource::Manager),
-                    feedback: decision
-                        .guidance
-                        .clone()
-                        .or_else(|| Some(decision.reason.clone())),
-                    variables_patch: decision.variables_patch.clone(),
-                    workspace_policy: decision.workspace_policy,
-                    ..Default::default()
-                },
-            )
-            .await?;
-            ManagerLoopDirective::ContinueLoop
+            if state.manager_interventions >= spec.max_interventions {
+                let msg = format!(
+                    "终态返工已达管理 Agent 最大介入预算（{}/{}）",
+                    state.manager_interventions, spec.max_interventions
+                );
+                if spec.on_exhausted == "human" {
+                    let st = create_manager_human_request(
+                        engine,
+                        run,
+                        MANAGER_NODE_ID,
+                        InteractionPhase::After,
+                        1,
+                        &msg,
+                        &[],
+                        None,
+                        state,
+                    )
+                    .await?;
+                    ManagerLoopDirective::Suspend(st)
+                } else {
+                    ManagerLoopDirective::Fail(msg)
+                }
+            } else {
+                let target_id = decision
+                    .target_node_id
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or_default();
+                state.manager_interventions += 1;
+                state.variables.insert(
+                    "_manager_interventions".to_string(),
+                    json!(state.manager_interventions),
+                );
+                state.manager_completion_done = false;
+                state.variables.remove("_manager_completion_approved");
+                execute_manager_jump_back(
+                    engine,
+                    run.id,
+                    &snapshot.workflow,
+                    edges,
+                    state,
+                    target_id,
+                    target_id,
+                    &decision,
+                    workspace_dir,
+                    sandbox,
+                    decrypted_env,
+                    cancel,
+                    report_cache,
+                )
+                .await?;
+                ManagerLoopDirective::ContinueLoop
+            }
         }
         _ => {
             mark_completion_done(state);
@@ -459,20 +452,15 @@ pub async fn handle_workflow_completion(
         }
     };
 
-    record_decision_completed(engine, intervention_id, &decision, triggered_run_id, &usage).await;
-    emit_flow_event(
-        engine.storage(),
+    finalize_and_emit_manager_decision(
+        engine,
         run.id,
-        Some(MANAGER_NODE_ID),
-        FlowEventCategory::Control,
-        "manager.decided",
-        json!({
-            "intervention_id": intervention_id,
-            "trigger_kind": "workflow_completed",
-            "action": decision.action.as_str(),
-            "reason": decision.reason,
-            "triggered_run_id": triggered_run_id,
-        }),
+        intervention_id,
+        "workflow_completed",
+        &decision,
+        None,
+        triggered_run_id,
+        &usage,
     )
     .await;
 

@@ -160,7 +160,9 @@ function InteractionCard({
                 : "人工审批关口"}
             ：#{app.node_id}
           </strong>
-          <span className="zf-badge">{phase === "after" ? "执行后" : "执行前"}</span>
+          <span className="zf-badge">
+            {phase === "after" ? "执行后" : phase === "during" ? "执行中" : "执行前"}
+          </span>
           {app.node_attempt && <span className="zf-badge">第 {app.node_attempt} 次</span>}
         </div>
         <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>

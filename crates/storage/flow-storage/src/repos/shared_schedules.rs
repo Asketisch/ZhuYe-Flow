@@ -70,6 +70,7 @@ impl SharedSchedulesRepo {
         workflow_key: &str,
         parameters_json: serde_json::Value,
         author_user_id: Uuid,
+        is_admin: bool,
         changelog: &str,
     ) -> Result<SharedScheduleTaskRow, StorageError> {
         let mut client = self
@@ -81,6 +82,22 @@ impl SharedSchedulesRepo {
             .transaction()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
+        // 若同名 slug 已存在，仅原作者或平台管理员允许发布新版本，防止他人劫持市场模板。
+        if let Some(existing) = tx
+            .query_opt(
+                "SELECT author_user_id FROM shared_schedule_tasks WHERE slug = $1 FOR UPDATE",
+                &[&slug],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?
+        {
+            let owner: Option<Uuid> = existing.get("author_user_id");
+            if !is_admin && owner != Some(author_user_id) {
+                return Err(StorageError::Conflict(format!(
+                    "共享模板 slug `{slug}` 已被其他作者占用，禁止覆盖"
+                )));
+            }
+        }
         let id = Uuid::new_v4();
         let r = tx
             .query_one(

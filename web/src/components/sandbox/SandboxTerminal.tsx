@@ -30,11 +30,13 @@ export function SandboxTerminal({ sandboxId }: Props) {
     const ws = new WebSocket(flowExtApi.sandboxTerminalWsUrl(sandboxId, shell));
     wsRef.current = ws;
     ws.onopen = () => {
+      if (wsRef.current !== ws) return;
       setConnected(true);
       seqRef.current += 1;
       setLines((prev) => [...prev, { id: seqRef.current, stream: "sys", text: `[connected via ${shell}]` }]);
     };
     ws.onmessage = (ev) => {
+      if (wsRef.current !== ws) return;
       try {
         const msg = JSON.parse(String(ev.data)) as { event?: string; stream?: string; data?: string };
         if (msg.event === "closed") {
@@ -55,8 +57,14 @@ export function SandboxTerminal({ sandboxId }: Props) {
         setLines((prev) => [...prev.slice(-499), { id: seqRef.current, stream: "stdout", text: String(ev.data) }]);
       }
     };
-    ws.onclose = () => setConnected(false);
-    ws.onerror = () => setConnected(false);
+    ws.onclose = () => {
+      if (wsRef.current !== ws) return;
+      setConnected(false);
+    };
+    ws.onerror = () => {
+      if (wsRef.current !== ws) return;
+      setConnected(false);
+    };
   }
 
   useEffect(() => {

@@ -404,3 +404,75 @@ pub async fn emit_flow_event(
         ))
         .await;
 }
+
+/// 按当前 Worker 与租约代次围栏更新运行时变量与用量；若围栏失效则返回让出执行权的 `EngineOutcome`。
+pub async fn persist_fenced_runtime_vars(
+    engine: &crate::WorkflowEngine,
+    run: &RunRow,
+    state: &RunRuntimeState,
+) -> Result<Option<crate::EngineOutcome>, EngineError> {
+    let vars_json = redact_json_value(&json!(state.variables));
+    let usage_json = json!(state.usage_totals);
+    if !engine
+        .storage()
+        .runs()
+        .update_runtime_vars_fenced(
+            run.id,
+            &engine.config().worker_id,
+            run.execution_generation,
+            &vars_json,
+            &usage_json,
+        )
+        .await?
+    {
+        return Ok(Some(crate::EngineOutcome {
+            status: flow_protocol::RunStatus::Running,
+            usage: state.usage_totals.clone(),
+            error: Some("租约围栏失效，安全让出执行权".to_string()),
+        }));
+    }
+    Ok(None)
+}
+
+/// 为当前节点注入 `human_input` 与 `guidance` 局部执行作用域。
+pub(crate) fn build_node_exec_vars(
+    node_id: &str,
+    global_vars: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Value> {
+    let mut vars = global_vars.clone();
+    if let Some(input_val) = global_vars.get("_node_inputs").and_then(|v| v.get(node_id)) {
+        vars.insert("human_input".to_string(), input_val.clone());
+    }
+    if let Some(guide_val) = global_vars.get("_guidance").and_then(|v| v.get(node_id)) {
+        vars.insert("guidance".to_string(), guide_val.clone());
+    }
+    vars
+}
+
+/// 合并返工驳回明细与人工审批引导补充到节点提示词中。
+pub(crate) fn build_prompt_with_feedback(
+    node_id: &str,
+    base_prompt: &str,
+    scope_vars: &BTreeMap<String, Value>,
+) -> String {
+    let mut parts = vec![base_prompt.to_string()];
+    if let Some(rework_obj) = scope_vars.get("_rework").and_then(|v| v.get(node_id))
+        && let Some(reason) = rework_obj.get("reason").and_then(|r| r.as_str())
+    {
+        let findings = rework_obj
+            .get("findings")
+            .and_then(|f| serde_json::to_string_pretty(f).ok())
+            .unwrap_or_else(|| "[]".to_string());
+        parts.push(format!(
+            "# 返工要求（须优先修复）\n驳回原因: {reason}\n问题明细:\n{findings}"
+        ));
+    }
+    if let Some(guide) = scope_vars
+        .get("_guidance")
+        .and_then(|v| v.get(node_id))
+        .and_then(|v| v.as_str())
+    {
+        parts.push(format!("# 人工审批引导补充\n{guide}"));
+    }
+    parts.join("\n\n")
+}

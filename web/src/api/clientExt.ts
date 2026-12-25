@@ -121,10 +121,10 @@ export const flowExtApi = {
   deleteHostTrust: (id: string) =>
     apiFetch<{ deleted: boolean }>(`/platform/hosts/${id}`, { method: "DELETE" }),
   listPlatformUsers: () => apiFetch<{ items: PlatformUserItem[] }>("/users"),
-  resetAccountPassword: (uid: string, new_password: string) =>
+  resetAccountPassword: (uid: string, password: string) =>
     apiFetch<{ reset: boolean }>(`/platform/accounts/${uid}/reset-password`, {
       method: "POST",
-      body: JSON.stringify({ new_password }),
+      body: JSON.stringify({ password }),
     }),
   disableAccount: (uid: string) =>
     apiFetch<{ user_id: string; is_active: boolean }>(`/platform/accounts/${uid}/disable`, {
@@ -365,10 +365,10 @@ export const flowExtApi = {
     apiFetch<{ deleted: boolean }>(`/runners/${id}`, { method: "DELETE" }),
   listRunnerTasks: (id: string) =>
     apiFetch<{ items: RunnerTaskItem[] }>(`/runners/${id}/tasks`),
-  enqueueRunnerTask: (id: string, kind: string, payload: Record<string, unknown> = {}) =>
+  enqueueRunnerTask: (id: string, action: string, payload: Record<string, unknown> = {}) =>
     apiFetch<RunnerTaskItem>(`/runners/${id}/tasks`, {
       method: "POST",
-      body: JSON.stringify({ kind, payload }),
+      body: JSON.stringify({ action, payload }),
     }),
 
   // 扩展 AI 定时任务与共享市场

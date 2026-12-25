@@ -59,7 +59,11 @@ pub fn truncate_head_tail_utf8(raw: &str, max_bytes: usize) -> (String, bool) {
         tail_start += 1;
     }
     (
-        format!("{}{marker}{}", &sanitized[..head_end], &sanitized[tail_start..]),
+        format!(
+            "{}{marker}{}",
+            &sanitized[..head_end],
+            &sanitized[tail_start..]
+        ),
         true,
     )
 }

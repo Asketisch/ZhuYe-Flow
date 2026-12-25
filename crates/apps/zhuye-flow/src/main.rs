@@ -213,11 +213,49 @@ fn resolve_listen_addr(cli_val: Option<SocketAddr>) -> SocketAddr {
     SocketAddr::from(([0, 0, 0, 0], port))
 }
 
+/// 注册进程级 SIGINT / SIGTERM 监听并返回协作停机令牌。
+fn spawn_shutdown_signal() -> tokio_util::sync::CancellationToken {
+    let token = tokio_util::sync::CancellationToken::new();
+    let cancel = token.clone();
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let mut sigterm = signal(SignalKind::terminate()).ok();
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {
+                    tracing::info!("收到 SIGINT，启动协作优雅停机");
+                }
+                _ = async {
+                    if let Some(s) = sigterm.as_mut() {
+                        s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    tracing::info!("收到 SIGTERM，启动协作优雅停机");
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+            tracing::info!("收到 Ctrl+C，启动协作优雅停机");
+        }
+        cancel.cancel();
+    });
+    token
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    // 强制日志输出至 stderr，避免污染 `sandbox-exec` 与 `mcp` 子命令的 stdout 协议流。
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
 
     let cli = Cli::parse();
     match cli.command {
@@ -231,29 +269,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             dev,
         } => {
             let dev_mode = bootstrap::is_dev_mode(dev);
-            flow_api::serve(ApiConfig {
-                listen_addr: resolve_listen_addr(listen),
-                database_url: resolve_db_url(database_url),
-                artifact_root_dir: resolve_artifacts_dir(artifacts_dir),
-                static_dir: static_dir.or_else(|| {
-                    std::env::var("ZHUYE_FLOW_STATIC_DIR")
-                        .ok()
-                        .filter(|s| !s.is_empty())
-                        .map(PathBuf::from)
-                }),
-                jwt_secret: bootstrap::resolve_secret(
-                    jwt_secret,
-                    "ZHUYE_FLOW_JWT_SECRET",
-                    "zhuye-flow-dev-jwt-secret-change-me",
-                    dev_mode,
-                )?,
-                master_key: bootstrap::resolve_secret(
-                    master_key,
-                    "ZHUYE_FLOW_MASTER_KEY",
-                    "zhuye-flow-dev-master-key-change-me",
-                    dev_mode,
-                )?,
-            })
+            let shutdown = spawn_shutdown_signal();
+            flow_api::serve_with_shutdown(
+                ApiConfig {
+                    listen_addr: resolve_listen_addr(listen),
+                    database_url: resolve_db_url(database_url),
+                    artifact_root_dir: resolve_artifacts_dir(artifacts_dir),
+                    static_dir: static_dir.or_else(|| {
+                        std::env::var("ZHUYE_FLOW_STATIC_DIR")
+                            .ok()
+                            .filter(|s| !s.is_empty())
+                            .map(PathBuf::from)
+                    }),
+                    jwt_secret: bootstrap::resolve_secret(
+                        jwt_secret,
+                        "ZHUYE_FLOW_JWT_SECRET",
+                        "zhuye-flow-dev-jwt-secret-change-me",
+                        dev_mode,
+                    )?,
+                    master_key: bootstrap::resolve_secret(
+                        master_key,
+                        "ZHUYE_FLOW_MASTER_KEY",
+                        "zhuye-flow-dev-master-key-change-me",
+                        dev_mode,
+                    )?,
+                },
+                shutdown.cancelled_owned(),
+            )
             .await?;
         }
         Commands::Worker {
@@ -267,24 +309,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             dev,
         } => {
             let dev_mode = bootstrap::is_dev_mode(dev);
-            flow_worker::run_worker(WorkerConfig {
-                worker_id: env_str(
-                    worker_id,
-                    "ZHUYE_FLOW_WORKER_ID",
-                    &format!("worker-{}", std::process::id()),
-                ),
-                database_url: resolve_db_url(database_url),
-                artifact_root_dir: resolve_artifacts_dir(artifacts_dir),
-                workspace_base: resolve_workspace_dir(workspace_dir),
-                master_key: bootstrap::resolve_secret(
-                    master_key,
-                    "ZHUYE_FLOW_MASTER_KEY",
-                    "zhuye-flow-dev-master-key-change-me",
-                    dev_mode,
-                )?,
-                max_concurrent_runs,
-                lease_secs,
-            })
+            let shutdown = spawn_shutdown_signal();
+            flow_worker::run_worker_with_shutdown(
+                WorkerConfig {
+                    worker_id: env_str(
+                        worker_id,
+                        "ZHUYE_FLOW_WORKER_ID",
+                        &format!("worker-{}", std::process::id()),
+                    ),
+                    database_url: resolve_db_url(database_url),
+                    artifact_root_dir: resolve_artifacts_dir(artifacts_dir),
+                    workspace_base: resolve_workspace_dir(workspace_dir),
+                    master_key: bootstrap::resolve_secret(
+                        master_key,
+                        "ZHUYE_FLOW_MASTER_KEY",
+                        "zhuye-flow-dev-master-key-change-me",
+                        dev_mode,
+                    )?,
+                    max_concurrent_runs,
+                    lease_secs,
+                },
+                shutdown,
+            )
             .await?;
         }
         Commands::All {
@@ -334,9 +380,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 max_concurrent_runs,
                 lease_secs: 30,
             };
+            let shutdown = spawn_shutdown_signal();
             let (a, w) = tokio::join!(
-                flow_api::serve(api_cfg),
-                flow_worker::run_worker(worker_cfg)
+                flow_api::serve_with_shutdown(api_cfg, shutdown.clone().cancelled_owned()),
+                flow_worker::run_worker_with_shutdown(worker_cfg, shutdown)
             );
             a?;
             w?;

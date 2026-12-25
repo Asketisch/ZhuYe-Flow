@@ -14,6 +14,29 @@ pub struct EphemeralGitAuth {
     host_cleanup_paths: Vec<PathBuf>,
 }
 
+/// 对 POSIX sh 路径执行安全单引号转义，防止工作区路径含单引号导致命令注入。
+fn shell_single_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "'\\''"))
+}
+
+/// 原子创建限定权限文件并写入正文（消除创建与 `chmod` 之间的竞态窗口）。
+async fn write_file_with_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        opts.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut file = opts.open(path).await?;
+    file.write_all(bytes).await?;
+    file.flush().await?;
+    Ok(())
+}
+
 impl EphemeralGitAuth {
     /// 根据工作区上下文环境变量与可选参数准备非交互 Git 鉴权。
     pub async fn prepare(
@@ -66,20 +89,12 @@ impl EphemeralGitAuth {
             let runtime_script = format!("{runtime_base}/{askpass_name}");
             let runtime_tok = format!("{runtime_base}/{token_name}");
 
-            tokio::fs::write(&host_tok, tok.as_bytes()).await?;
+            write_file_with_mode(&host_tok, tok.as_bytes(), 0o600).await?;
+            let quoted_tok = shell_single_quote(&runtime_tok);
             let script_body = format!(
-                "#!/bin/sh\ncase \"$1\" in\n  *Username*|*username*) echo x-access-token ;;\n  *) cat '{runtime_tok}' ;;\nesac\n"
+                "#!/bin/sh\ncase \"$1\" in\n  *Username*|*username*) echo x-access-token ;;\n  *) cat {quoted_tok} ;;\nesac\n"
             );
-            tokio::fs::write(&host_script, script_body.as_bytes()).await?;
-
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                tokio::fs::set_permissions(&host_tok, std::fs::Permissions::from_mode(0o600))
-                    .await?;
-                tokio::fs::set_permissions(&host_script, std::fs::Permissions::from_mode(0o700))
-                    .await?;
-            }
+            write_file_with_mode(&host_script, script_body.as_bytes(), 0o700).await?;
 
             host_cleanup_paths.push(host_script);
             host_cleanup_paths.push(host_tok);
@@ -108,19 +123,13 @@ impl EphemeralGitAuth {
             if !normalized.ends_with('\n') {
                 normalized.push('\n');
             }
-            tokio::fs::write(&host_key, normalized.as_bytes()).await?;
-
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                tokio::fs::set_permissions(&host_key, std::fs::Permissions::from_mode(0o600))
-                    .await?;
-            }
+            write_file_with_mode(&host_key, normalized.as_bytes(), 0o600).await?;
             host_cleanup_paths.push(host_key);
+            let quoted_key = shell_single_quote(&runtime_key);
             env_pairs.push((
                 "GIT_SSH_COMMAND".to_string(),
                 format!(
-                    "ssh -i '{runtime_key}' -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
+                    "ssh -i {quoted_key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
                 ),
             ));
         }

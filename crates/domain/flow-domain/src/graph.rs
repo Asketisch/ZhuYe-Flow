@@ -69,6 +69,12 @@ pub fn validate_workflow_ir(ir: &WorkflowIr) -> Result<(), GraphValidationError>
 
     let mut ids = BTreeSet::new();
     for node in &ir.nodes {
+        if node.id == crate::manager_policy::MANAGER_NODE_ID {
+            return Err(GraphValidationError::InvalidManagerConfig(format!(
+                "节点标识 `{}` 为管理 Agent 保留名称，禁止用作工作流节点 ID",
+                node.id
+            )));
+        }
         if !ids.insert(node.id.as_str()) {
             return Err(GraphValidationError::DuplicateNodeId(node.id.clone()));
         }
@@ -76,7 +82,13 @@ pub fn validate_workflow_ir(ir: &WorkflowIr) -> Result<(), GraphValidationError>
 
     let mut finally_ids = BTreeSet::new();
     for node in &ir.finally_nodes {
-        if !finally_ids.insert(node.id.as_str()) {
+        if node.id == crate::manager_policy::MANAGER_NODE_ID {
+            return Err(GraphValidationError::InvalidManagerConfig(format!(
+                "节点标识 `{}` 为管理 Agent 保留名称，禁止用作 finally 节点 ID",
+                node.id
+            )));
+        }
+        if ids.contains(node.id.as_str()) || !finally_ids.insert(node.id.as_str()) {
             return Err(GraphValidationError::DuplicateNodeId(node.id.clone()));
         }
     }
@@ -259,6 +271,7 @@ pub fn evaluate_join_readiness(
     if upstream_states.is_empty() {
         return Some(true);
     }
+    // 返工重置中的上游节点（Reworked）尚未重新产出结果，必须继续等待。
     let any_pending = upstream_states.iter().any(|(st, _)| {
         matches!(
             st,
@@ -267,32 +280,38 @@ pub fn evaluate_join_readiness(
                 | NodeRunStatus::Paused
                 | NodeRunStatus::WaitingInput
                 | NodeRunStatus::WaitingApproval
+                | NodeRunStatus::Reworked
         )
     });
     if any_pending {
         return None;
     }
 
+    // 当上游成功或失败且对应边被激活（如 OnFailure / Always）时，视该入边已满足触发条件。
+    let edge_satisfied = |st: NodeRunStatus, active: bool| {
+        active && matches!(st, NodeRunStatus::Succeeded | NodeRunStatus::Failed)
+    };
+
     match join_rule {
         JoinRule::AllSuccess => {
             let all_ok = upstream_states
                 .iter()
-                .all(|(st, active)| *active && *st == NodeRunStatus::Succeeded);
+                .all(|(st, active)| edge_satisfied(*st, *active));
             Some(all_ok)
         }
         JoinRule::NoneFailedMinOneSuccess => {
-            let any_failed = upstream_states
-                .iter()
-                .any(|(st, _)| *st == NodeRunStatus::Failed || *st == NodeRunStatus::Cancelled);
+            let any_failed = upstream_states.iter().any(|(st, active)| {
+                (*st == NodeRunStatus::Failed && !*active) || *st == NodeRunStatus::Cancelled
+            });
             let min_one_ok = upstream_states
                 .iter()
-                .any(|(st, active)| *active && *st == NodeRunStatus::Succeeded);
+                .any(|(st, active)| edge_satisfied(*st, *active));
             Some(!any_failed && min_one_ok)
         }
         JoinRule::AnySuccess => {
             let any_ok = upstream_states
                 .iter()
-                .any(|(st, active)| *active && *st == NodeRunStatus::Succeeded);
+                .any(|(st, active)| edge_satisfied(*st, *active));
             Some(any_ok)
         }
     }
@@ -352,9 +371,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn linear_nodes_auto_derive_edges_and_validate() {
-        let ir = WorkflowIr {
+    fn base_ir(nodes: Vec<NodeSpec>, finally_nodes: Vec<NodeSpec>) -> WorkflowIr {
+        WorkflowIr {
             schema_version: "v1".to_string(),
             key: "demo".to_string(),
             name: "demo".to_string(),
@@ -364,18 +382,23 @@ mod tests {
             requirements: vec![],
             defaults: BTreeMap::new(),
             sandbox: Default::default(),
-            nodes: vec![dummy_task("a"), dummy_task("b")],
+            nodes,
             edges: vec![],
-            finally_nodes: vec![],
+            finally_nodes,
             manager: None,
-        };
+        }
+    }
+
+    #[test]
+    fn linear_nodes_auto_derive_edges_and_validate() {
+        let ir = base_ir(vec![dummy_task("a"), dummy_task("b")], vec![]);
         assert_eq!(resolve_effective_edges(&ir).len(), 1);
         assert!(validate_workflow_ir(&ir).is_ok());
         assert_eq!(compute_rework_reset_set(&ir, "a").len(), 2);
     }
 
     #[test]
-    fn conditional_route_and_join_none_failed_min_one_success() {
+    fn conditional_route_and_join_handles_on_failure_and_reworked() {
         let e1 = EdgeSpec {
             id: None,
             source: "a".to_string(),
@@ -394,39 +417,58 @@ mod tests {
             select_outgoing_edges(&[&e1, &e2], true, &["small".to_string()], &BTreeMap::new());
         assert_eq!(selected, vec![0]);
 
-        let ready = evaluate_join_readiness(
-            JoinRule::NoneFailedMinOneSuccess,
-            &[
-                (NodeRunStatus::Succeeded, true),
-                (NodeRunStatus::Skipped, false),
-            ],
+        assert_eq!(
+            evaluate_join_readiness(
+                JoinRule::NoneFailedMinOneSuccess,
+                &[
+                    (NodeRunStatus::Succeeded, true),
+                    (NodeRunStatus::Skipped, false),
+                ],
+            ),
+            Some(true)
         );
-        assert_eq!(ready, Some(true));
+        // 返工重置中的上游仍应等待
+        assert_eq!(
+            evaluate_join_readiness(JoinRule::AllSuccess, &[(NodeRunStatus::Reworked, false)]),
+            None
+        );
+        // OnFailure/Always 激活的失败上游应触发后续处置节点
+        assert_eq!(
+            evaluate_join_readiness(JoinRule::AllSuccess, &[(NodeRunStatus::Failed, true)]),
+            Some(true)
+        );
+        assert_eq!(
+            evaluate_join_readiness(
+                JoinRule::NoneFailedMinOneSuccess,
+                &[
+                    (NodeRunStatus::Failed, true),
+                    (NodeRunStatus::Skipped, false)
+                ],
+            ),
+            Some(true)
+        );
     }
 
     #[test]
-    fn reject_to_downstream_node_fails_validation() {
+    fn reject_to_downstream_reserved_and_finally_collision_fail_validation() {
         let mut a = dummy_task("a");
         a.policy.reject_to = Some("b".to_string());
-        let b = dummy_task("b");
-        let ir = WorkflowIr {
-            schema_version: "v1".to_string(),
-            key: "bad-jump".to_string(),
-            name: "bad-jump".to_string(),
-            description: String::new(),
-            extends: None,
-            metadata: WorkflowMetadata::default(),
-            requirements: vec![],
-            defaults: BTreeMap::new(),
-            sandbox: Default::default(),
-            nodes: vec![a, b],
-            edges: vec![],
-            finally_nodes: vec![],
-            manager: None,
-        };
+        let ir = base_ir(vec![a, dummy_task("b")], vec![]);
         assert!(matches!(
             validate_workflow_ir(&ir),
             Err(GraphValidationError::InvalidJumpTarget { .. })
+        ));
+
+        let reserved_ir = base_ir(vec![dummy_task("__manager__")], vec![]);
+        assert!(matches!(
+            validate_workflow_ir(&reserved_ir),
+            Err(GraphValidationError::InvalidManagerConfig(_))
+        ));
+
+        let collide_ir = base_ir(vec![dummy_task("cleanup")], vec![dummy_task("cleanup")]);
+        assert!(matches!(
+            validate_workflow_ir(&collide_ir),
+            Err(GraphValidationError::DuplicateNodeId(id)) if id == "cleanup"
         ));
     }
 }

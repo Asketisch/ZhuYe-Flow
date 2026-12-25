@@ -6,7 +6,7 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use flow_domain::{PlatformRole, RbacAction, compute_sandbox_spec_hash, validate_sandbox_spec};
+use flow_domain::{RbacAction, compute_sandbox_spec_hash, validate_sandbox_spec};
 use flow_protocol::{SandboxMode, SandboxSpec, SandboxStatus};
 use flow_storage::NewSandboxParams;
 use serde::Deserialize;
@@ -80,8 +80,8 @@ pub(crate) async fn authorize_sbx(
         .ok_or_else(|| ApiError::NotFound("沙箱实例不存在".to_string()))?;
     if let Some(pid) = row.project_id {
         require_project_permission(state, auth, pid, action).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅管理员可操作全局沙盒".to_string()));
+    } else {
+        crate::authz::require_platform_admin(auth)?;
     }
     Ok(row)
 }
@@ -91,15 +91,16 @@ pub async fn list_profiles(
     auth: AuthUser,
     Query(q): Query<ConsoleListQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if let Some(pid) = q.project_id {
+    let effective_pid = q.project_id.or(auth.token_project_id);
+    if let Some(pid) = effective_pid {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("请指定 project_id 查询模板".to_string()));
+    } else {
+        crate::authz::require_platform_admin(&auth)?;
     }
     let items = state
         .storage
         .sandbox_profiles()
-        .list_for_project(q.project_id, true)
+        .list_for_project(effective_pid, true)
         .await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
@@ -111,8 +112,8 @@ pub async fn create_profile(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     if let Some(pid) = req.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅平台管理员可创建全局模板".to_string()));
+    } else {
+        crate::authz::require_platform_admin(&auth)?;
     }
     validate_sandbox_spec(&req.spec, false).map_err(ApiError::BadRequest)?;
     let row = state
@@ -145,14 +146,20 @@ pub async fn update_profile(
         .ok_or_else(|| ApiError::NotFound("沙箱模板不存在".to_string()))?;
     if let Some(pid) = existing.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅平台管理员可修改全局模板".to_string()));
+    } else {
+        crate::authz::require_platform_admin(&auth)?;
     }
     validate_sandbox_spec(&req.spec, false).map_err(ApiError::BadRequest)?;
     let updated = state
         .storage
         .sandbox_profiles()
-        .update(id, req.name.trim(), req.description.trim(), &req.spec, req.is_default)
+        .update(
+            id,
+            req.name.trim(),
+            req.description.trim(),
+            &req.spec,
+            req.is_default,
+        )
         .await?
         .ok_or_else(|| ApiError::NotFound("沙箱模板不存在".to_string()))?;
     Ok(Json(serde_json::json!(updated)))
@@ -171,8 +178,8 @@ pub async fn delete_profile(
         .ok_or_else(|| ApiError::NotFound("沙箱模板不存在".to_string()))?;
     if let Some(pid) = existing.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅平台管理员可删除全局模板".to_string()));
+    } else {
+        crate::authz::require_platform_admin(&auth)?;
     }
     let deleted = state.storage.sandbox_profiles().delete(id).await?;
     Ok(Json(serde_json::json!({ "deleted": deleted })))
@@ -191,7 +198,13 @@ pub async fn patch_sandbox(
     let updated = state
         .storage
         .sandboxes()
-        .update_spec(id, req.name.as_deref(), &req.spec, &new_hash, req.profile_id)
+        .update_spec(
+            id,
+            req.name.as_deref(),
+            &req.spec,
+            &new_hash,
+            req.profile_id,
+        )
         .await?
         .ok_or_else(|| ApiError::NotFound("沙箱不存在或已销毁".to_string()))?;
     let meta = state.storage.sandboxes().get_runtime_meta(id).await?;
@@ -218,7 +231,9 @@ pub async fn transition_sandbox(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let existing = authorize_sbx(&state, &auth, id, RbacAction::TriggerAndOperateRun).await?;
     if existing.mode != "persistent" {
-        return Err(ApiError::BadRequest("仅常驻沙盒支持该生命周期操作".to_string()));
+        return Err(ApiError::BadRequest(
+            "仅常驻沙盒支持该生命周期操作".to_string(),
+        ));
     }
     let updated = state
         .storage
@@ -242,17 +257,61 @@ pub async fn transition_sandbox(
     Ok(Json(serde_json::json!(updated)))
 }
 
-pub async fn pause_sandbox(st: State<AppState>, auth: AuthUser, Path(id): Path<Uuid>) -> Result<Json<serde_json::Value>, ApiError> {
-    transition_sandbox(st.0, auth, id, SandboxStatus::PauseRequested, "sandbox.pause_requested").await
+pub async fn pause_sandbox(
+    st: State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    transition_sandbox(
+        st.0,
+        auth,
+        id,
+        SandboxStatus::PauseRequested,
+        "sandbox.pause_requested",
+    )
+    .await
 }
-pub async fn unpause_sandbox(st: State<AppState>, auth: AuthUser, Path(id): Path<Uuid>) -> Result<Json<serde_json::Value>, ApiError> {
-    transition_sandbox(st.0, auth, id, SandboxStatus::UnpauseRequested, "sandbox.unpause_requested").await
+pub async fn unpause_sandbox(
+    st: State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    transition_sandbox(
+        st.0,
+        auth,
+        id,
+        SandboxStatus::UnpauseRequested,
+        "sandbox.unpause_requested",
+    )
+    .await
 }
-pub async fn restart_sandbox(st: State<AppState>, auth: AuthUser, Path(id): Path<Uuid>) -> Result<Json<serde_json::Value>, ApiError> {
-    transition_sandbox(st.0, auth, id, SandboxStatus::RestartRequested, "sandbox.restart_requested").await
+pub async fn restart_sandbox(
+    st: State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    transition_sandbox(
+        st.0,
+        auth,
+        id,
+        SandboxStatus::RestartRequested,
+        "sandbox.restart_requested",
+    )
+    .await
 }
-pub async fn recreate_sandbox(st: State<AppState>, auth: AuthUser, Path(id): Path<Uuid>) -> Result<Json<serde_json::Value>, ApiError> {
-    transition_sandbox(st.0, auth, id, SandboxStatus::RecreateRequested, "sandbox.recreate_requested").await
+pub async fn recreate_sandbox(
+    st: State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    transition_sandbox(
+        st.0,
+        auth,
+        id,
+        SandboxStatus::RecreateRequested,
+        "sandbox.recreate_requested",
+    )
+    .await
 }
 
 /// 从现有常驻沙箱克隆新沙箱记录（保留源 ID 与配置）。
@@ -314,7 +373,7 @@ pub async fn list_sandbox_events(
     let items = state
         .storage
         .sandbox_events()
-        .list_recent(id, q.limit.unwrap_or(100))
+        .list_recent(id, q.limit.unwrap_or(100).clamp(1, 500))
         .await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
@@ -371,7 +430,7 @@ pub async fn get_sandbox_logs(
         id,
         "logs",
         serde_json::json!({
-            "tail": q.tail.unwrap_or(200),
+            "tail": q.tail.unwrap_or(200).clamp(1, 5000),
             "timestamps": q.timestamps,
         }),
         Some(auth.user_id),
@@ -387,13 +446,11 @@ pub async fn gc_sandboxes(
     auth: AuthUser,
     Json(req): Json<GcReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅平台管理员可执行沙箱 GC".to_string()));
-    }
+    crate::authz::require_platform_admin(&auth)?;
     let candidates = state
         .storage
         .sandboxes()
-        .list_gc_candidates(req.failed_ttl_hours)
+        .list_gc_candidates(req.failed_ttl_hours.clamp(1, 24 * 365))
         .await?;
     let mut items = Vec::new();
     for row in &candidates {

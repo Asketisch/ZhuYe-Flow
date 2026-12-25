@@ -36,6 +36,29 @@ pub async fn archive_run_preview_if_enabled(
     if !tokio::fs::try_exists(&source_dir).await.unwrap_or(false) {
         return;
     }
+    // 禁止经预览源路径内的符号链接逃逸到宿主机目录归档任意文件。
+    let mut cur = workspace_dir.to_path_buf();
+    for comp in source_rel.components() {
+        if let std::path::Component::Normal(seg) = comp {
+            cur.push(seg);
+            if let Ok(meta) = std::fs::symlink_metadata(&cur)
+                && meta.file_type().is_symlink()
+            {
+                tracing::warn!(run_id = %run.id, path = %preview.source_path, "静态预览源路径包含符号链接，已拒绝归档");
+                return;
+            }
+        }
+    }
+    let (Ok(canon_ws), Ok(canon_src)) = (
+        std::fs::canonicalize(workspace_dir),
+        std::fs::canonicalize(&source_dir),
+    ) else {
+        return;
+    };
+    if !canon_src.starts_with(&canon_ws) {
+        tracing::warn!(run_id = %run.id, path = %preview.source_path, "静态预览源路径逃逸出工作区边界，已拒绝归档");
+        return;
+    }
 
     let mut stack = vec![source_dir.clone()];
     let mut file_count: i32 = 0;

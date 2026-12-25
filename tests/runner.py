@@ -172,8 +172,8 @@ def write_reports(report_dir: Path, results: list[TaskResult], selection: str) -
     suite = ET.SubElement(root, "testsuite", name="zhuye-flow", tests=str(len(results)))
     for r in results:
         tc = ET.SubElement(suite, "testcase", name=r.task_id, time=f"{r.duration_s:.2f}")
-        if r.status == "fail":
-            ET.SubElement(tc, "failure", message=r.detail)
+        if r.status in ("fail", "timeout", "infra_error"):
+            ET.SubElement(tc, "failure", message=f"[{r.status}] {r.detail}")
         elif r.status in ("skip",):
             ET.SubElement(tc, "skipped", message=r.detail)
     ET.ElementTree(root).write(report_dir / "junit.xml", encoding="utf-8", xml_declaration=True)

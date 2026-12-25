@@ -69,7 +69,15 @@ export function AgentTraceTimeline({ dict, items }: Props) {
           const isOpen = !!expanded[it.seq] || it.kind === "message" || it.kind === "error" || it.kind === "gate";
           const findings =
             it.kind === "gate" && Array.isArray(it.payload?.findings)
-              ? (it.payload.findings as Array<{ severity?: string; code?: string; message?: string; file?: string; line?: number }>)
+              ? (it.payload.findings as Array<{
+                  severity?: string | null;
+                  title?: string;
+                  evidence?: string | null;
+                  code?: string;
+                  message?: string;
+                  file?: string;
+                  line?: number;
+                }>)
               : [];
           const stdout = typeof it.payload?.stdout === "string" ? it.payload.stdout : null;
           const stderr = typeof it.payload?.stderr === "string" ? it.payload.stderr : null;
@@ -139,7 +147,7 @@ export function AgentTraceTimeline({ dict, items }: Props) {
 
               {isOpen && (
                 <div style={{ display: "grid", gap: "0.3rem", fontSize: "0.78rem" }}>
-                  {it.kind === "message" ? (
+                  {it.kind === "message" && it.detail ? (
                     <RichMarkdown text={it.detail} />
                   ) : it.detail ? (
                     <pre
@@ -209,7 +217,9 @@ export function AgentTraceTimeline({ dict, items }: Props) {
                             color: "var(--status-danger)",
                           }}
                         >
-                          <strong>[{f.severity ?? "error"}{f.code ? `:${f.code}` : ""}]</strong> {f.message}
+                          <strong>[{f.severity ?? "error"}{f.code ? `:${f.code}` : ""}]</strong>{" "}
+                          {f.title || f.message || "-"}
+                          {f.evidence ? <span style={{ color: "var(--text-muted)" }}> — {f.evidence}</span> : null}
                           {f.file ? <span style={{ color: "var(--text-muted)" }}> ({f.file}{f.line ? `:${f.line}` : ""})</span> : null}
                         </div>
                       ))}

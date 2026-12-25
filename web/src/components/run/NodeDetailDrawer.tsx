@@ -200,7 +200,9 @@ export function NodeDetailDrawer({
                   <div style={{ display: "grid", gap: 4 }}>
                     {activeAttemptRecord.gate_result.findings.map((f, i) => (
                       <div key={i} style={{ padding: "0.35rem 0.5rem", borderRadius: 6, background: "var(--status-danger-soft)", color: "var(--status-danger)", fontSize: "0.78rem" }}>
-                        <strong>[{f.severity}:{f.code}]</strong> {f.message}
+                        <strong>[{f.severity ?? "error"}{f.code ? `:${f.code}` : ""}]</strong>{" "}
+                        {f.title || f.message || "-"}
+                        {f.evidence ? <div style={{ color: "var(--text-muted)", marginTop: 2, fontSize: "0.73rem" }}>{f.evidence}</div> : null}
                         {f.file ? ` (${f.file}${f.line ? `:${f.line}` : ""})` : ""}
                       </div>
                     ))}
@@ -222,9 +224,34 @@ export function NodeDetailDrawer({
         </div>
       ) : subTab === "receipt" ? (
         detail?.context_receipt ? (
-          <pre style={{ margin: 0, fontSize: "0.74rem", fontFamily: "var(--font-mono)", background: "var(--bg-canvas)", padding: "0.55rem", borderRadius: "var(--radius-sm)", overflowX: "auto", maxHeight: 340 }}>
-            {JSON.stringify(detail.context_receipt, null, 2)}
-          </pre>
+          <div style={{ display: "grid", gap: "0.5rem" }}>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", fontSize: "0.74rem" }}>
+              {detail.context_receipt.harness && <span className="zf-badge">Harness: {detail.context_receipt.harness}</span>}
+              {detail.context_receipt.model && <span className="zf-badge">Model: {detail.context_receipt.model}</span>}
+              {detail.context_receipt.role_ref && <span className="zf-badge">Role: {detail.context_receipt.role_ref}</span>}
+              {detail.context_receipt.sandbox_driver && (
+                <span className="zf-badge">
+                  Sandbox: {detail.context_receipt.sandbox_driver}
+                  {detail.context_receipt.network_mode ? ` (${detail.context_receipt.network_mode})` : ""}
+                </span>
+              )}
+              {(detail.context_receipt.rule_keys?.length ?? 0) > 0 && (
+                <span className="zf-badge">Rules: {detail.context_receipt.rule_keys!.join(", ")}</span>
+              )}
+              {(detail.context_receipt.skill_keys?.length ?? 0) > 0 && (
+                <span className="zf-badge">Skills: {detail.context_receipt.skill_keys!.join(", ")}</span>
+              )}
+              {(detail.context_receipt.mcp_keys?.length ?? 0) > 0 && (
+                <span className="zf-badge">MCP: {detail.context_receipt.mcp_keys!.join(", ")}</span>
+              )}
+              {(detail.context_receipt.injected_secret_names?.length ?? 0) > 0 && (
+                <span className="zf-badge">Secrets: {detail.context_receipt.injected_secret_names!.join(", ")}</span>
+              )}
+            </div>
+            <pre style={{ margin: 0, fontSize: "0.74rem", fontFamily: "var(--font-mono)", background: "var(--bg-canvas)", padding: "0.55rem", borderRadius: "var(--radius-sm)", overflowX: "auto", maxHeight: 300 }}>
+              {JSON.stringify(detail.context_receipt, null, 2)}
+            </pre>
+          </div>
         ) : (
           <div style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>该节点尚无上下文注入回执记录。</div>
         )

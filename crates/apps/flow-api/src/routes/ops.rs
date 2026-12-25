@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use chrono::{Duration, Utc};
-use flow_domain::{PlatformRole, RbacAction};
+use flow_domain::RbacAction;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -97,22 +97,21 @@ pub async fn trigger_webhook(
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let wh = state
-        .storage
-        .ops()
-        .get_webhook(webhook_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("Webhook 不存在".to_string()))?;
-    if !wh.enabled {
-        return Err(ApiError::Forbidden("Webhook 已禁用".to_string()));
-    }
+    let wh_key = webhook_id.to_string();
+    crate::auth_policy::enforce_public_rate_limit("webhook", &headers, &wh_key)?;
     let provided = headers
         .get("x-zhuye-flow-secret")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let got_hash = sha256_hex(provided.as_bytes());
-    if !flow_domain::constant_time_eq(got_hash.as_bytes(), wh.secret_hash.as_bytes()) {
-        return Err(ApiError::Unauthorized("Webhook 密钥校验失败".to_string()));
+    // 无论 Webhook 不存在、已禁用还是密钥不匹配，一律返回统一 401，防止枚举有效 Webhook ID。
+    let Some(wh) = state.storage.ops().get_webhook(webhook_id).await? else {
+        let _ = flow_domain::constant_time_eq(got_hash.as_bytes(), got_hash.as_bytes());
+        return Err(ApiError::Unauthorized("Webhook 校验失败".to_string()));
+    };
+    if !wh.enabled || !flow_domain::constant_time_eq(got_hash.as_bytes(), wh.secret_hash.as_bytes())
+    {
+        return Err(ApiError::Unauthorized("Webhook 校验失败".to_string()));
     }
 
     let wf = state
@@ -122,7 +121,9 @@ pub async fn trigger_webhook(
         .await?
         .ok_or_else(|| ApiError::NotFound("关联工作流不存在".to_string()))?;
     if wf.project_id != Some(wh.project_id) {
-        return Err(ApiError::Forbidden("Webhook 关联工作流归属异常".to_string()));
+        return Err(ApiError::Forbidden(
+            "Webhook 关联工作流归属异常".to_string(),
+        ));
     }
 
     let mut merged_inputs = wh.default_inputs.as_object().cloned().unwrap_or_default();
@@ -290,7 +291,11 @@ pub async fn delete_schedule(
         .await?
         .filter(|s| s.project_id == project_id)
         .ok_or_else(|| ApiError::NotFound("定时任务不存在".to_string()))?;
-    state.storage.schedules_ext().delete_schedule(sched.id).await?;
+    state
+        .storage
+        .schedules_ext()
+        .delete_schedule(sched.id)
+        .await?;
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
@@ -314,7 +319,9 @@ pub async fn trigger_schedule_now(
         .await?
         .ok_or_else(|| ApiError::NotFound("关联工作流不存在".to_string()))?;
     if wf.project_id != Some(project_id) {
-        return Err(ApiError::Forbidden("定时任务关联工作流归属异常".to_string()));
+        return Err(ApiError::Forbidden(
+            "定时任务关联工作流归属异常".to_string(),
+        ));
     }
 
     // 「立即跑」与手动触发同权：补齐预检与分支校验（此前该路径绕过两者）。
@@ -346,17 +353,24 @@ pub async fn list_audit_logs(
     auth: AuthUser,
     Query(q): Query<AuditQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if let Some(pid) = q.project_id {
+    let effective_pid = match (auth.token_project_id, q.project_id) {
+        (Some(bound), Some(req_pid)) if bound != req_pid => {
+            return Err(ApiError::Forbidden(
+                "当前 Token 仅绑定至指定项目".to_string(),
+            ));
+        }
+        (Some(bound), _) => Some(bound),
+        (None, req_pid) => req_pid,
+    };
+    if let Some(pid) = effective_pid {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden(
-            "仅管理员可查看全局审计日志".to_string(),
-        ));
+    } else {
+        crate::authz::require_platform_admin(&auth)?;
     }
     let items = state
         .storage
         .ops()
-        .list_audit_logs(q.project_id, q.limit.unwrap_or(100))
+        .list_audit_logs(effective_pid, q.limit.unwrap_or(100).clamp(1, 500))
         .await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }

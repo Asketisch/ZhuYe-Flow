@@ -67,23 +67,31 @@ async fn run_event_socket(
             return;
         }
     };
-    let mut pump = crate::routes::run_events_pump::RunEventPump::new(&storage, run_id, initial_after);
+    let mut pump =
+        crate::routes::run_events_pump::RunEventPump::new(&storage, run_id, initial_after);
     for ev in pump.replay_initial().await {
         if send_event(&mut socket, &ev).await.is_err() {
             return;
         }
     }
     let mut tick = tokio::time::interval(Duration::from_secs(15));
+    let mut last_reset: Option<tokio::time::Instant> = None;
+    let mut listener_closed = false;
     loop {
         tokio::select! {
-            // 客户端下行帧：支持游标重置（从指定序号重新回放）。
+            // 客户端下行帧：支持游标重置（限频防客户端反复全量回放打爆数据库）。
             frame = socket.recv() => {
                 let Some(Ok(msg)) = frame else { return };
                 if let Message::Text(text) = msg
                     && let Ok(parsed) = serde_json::from_str::<WsClientFrame>(&text)
                     && let Some(after) = parsed.after_seq
                 {
-                    pump.reset_cursor(after);
+                    let now = tokio::time::Instant::now();
+                    if last_reset.is_some_and(|t| now.duration_since(t) < Duration::from_millis(500)) {
+                        continue;
+                    }
+                    last_reset = Some(now);
+                    pump.reset_cursor(after.max(0));
                     for ev in pump.replay_initial().await {
                         if send_event(&mut socket, &ev).await.is_err() {
                             return;
@@ -91,11 +99,20 @@ async fn run_event_socket(
                     }
                 }
             }
-            _ = listener.recv() => {
-                // NOTIFY 只携带触发信号，拉取游标之后的事件批次。
-                for ev in pump.pump_increment().await {
-                    if send_event(&mut socket, &ev).await.is_err() {
-                        return;
+            recv_res = listener.recv(), if !listener_closed => {
+                match recv_res {
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // NOTIFY 或突发滞后均触发按游标补拉，不丢事件。
+                        for ev in pump.pump_increment().await {
+                            if send_event(&mut socket, &ev).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        // 修复原因：监听通道关闭后不能在 select! 中反复立即就绪造成 100% CPU 死循环；
+                        // 关闭该分支，改由定时 tick 继续兜底拉取直到终态或客户端断开。
+                        listener_closed = true;
                     }
                 }
             }
@@ -104,7 +121,12 @@ async fn run_event_socket(
                 if socket.send(Message::Ping(Bytes::new())).await.is_err() {
                     return;
                 }
-                // Run 已终态且无新增事件时结束推送，让客户端走全量接口兜底。
+                // 先补拉可能尚未送达的尾事件，再判定终态发送 run_finished，避免丢最后一批事件。
+                for ev in pump.pump_increment().await {
+                    if send_event(&mut socket, &ev).await.is_err() {
+                        return;
+                    }
+                }
                 if pump.is_terminal().await {
                     let _ = socket
                         .send(Message::Text(

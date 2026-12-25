@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use chrono::{Duration, Utc};
-use flow_domain::{PlatformRole, RbacAction};
+use flow_domain::RbacAction;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -89,12 +89,16 @@ async fn authenticate_runner(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ApiError::Unauthorized("缺少 X-Runner-Token".to_string()))?;
     let hash = sha256_hex(raw.as_bytes());
-    state
+    let runner = state
         .storage
         .runners()
         .find_by_token_hash(&hash)
         .await?
-        .ok_or_else(|| ApiError::Unauthorized("Runner Token 无效".to_string()))
+        .ok_or_else(|| ApiError::Unauthorized("Runner Token 无效".to_string()))?;
+    if runner.status == "disabled" {
+        return Err(ApiError::Forbidden("该 Runner 已被管理员禁用".to_string()));
+    }
+    Ok(runner)
 }
 
 pub async fn create_bind_code(
@@ -130,8 +134,14 @@ pub async fn create_bind_code(
 
 pub async fn register_runner(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<RegisterRunnerReq>,
 ) -> Result<Json<Value>, ApiError> {
+    crate::auth_policy::enforce_public_rate_limit(
+        "runner_register",
+        &headers,
+        req.bind_code.trim(),
+    )?;
     if req.bind_code.trim().is_empty() || req.name.trim().is_empty() {
         return Err(ApiError::BadRequest(
             "bind_code 与 name 不能为空".to_string(),
@@ -174,14 +184,23 @@ pub async fn list_runners(
     auth: AuthUser,
     Query(q): Query<ListRunnersQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    if let Some(pid) = q.project_id {
+    let effective_pid = match (auth.token_project_id, q.project_id) {
+        (Some(bound), Some(req_pid)) if bound != req_pid => {
+            return Err(ApiError::Forbidden(
+                "当前 Token 仅绑定至指定项目".to_string(),
+            ));
+        }
+        (Some(bound), _) => Some(bound),
+        (None, req_pid) => req_pid,
+    };
+    if let Some(pid) = effective_pid {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
     }
-    let is_admin = auth.platform_role == PlatformRole::PlatformAdmin;
+    let is_admin = crate::authz::require_platform_admin(&auth).is_ok();
     let items = state
         .storage
         .runners()
-        .list_runners_for_user(auth.user_id, is_admin, q.project_id)
+        .list_runners_for_user(auth.user_id, is_admin, effective_pid)
         .await?;
     Ok(Json(json!({ "items": items })))
 }
@@ -192,9 +211,7 @@ pub async fn update_runner(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateRunnerReq>,
 ) -> Result<Json<Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅平台管理员可修改 Runner 配置".to_string()));
-    }
+    crate::authz::require_platform_admin(&auth)?;
     let row = state
         .storage
         .runners()
@@ -215,9 +232,7 @@ pub async fn delete_runner(
     auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅平台管理员可删除 Runner".to_string()));
-    }
+    crate::authz::require_platform_admin(&auth)?;
     let ok = state.storage.runners().delete_runner(id).await?;
     if !ok {
         return Err(ApiError::NotFound("Runner 不存在".to_string()));
@@ -280,9 +295,7 @@ pub async fn enqueue_runner_task(
     Path(runner_id): Path<Uuid>,
     Json(req): Json<EnqueueRunnerTaskReq>,
 ) -> Result<Json<Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅平台管理员可手动下发 Runner 任务".to_string()));
-    }
+    crate::authz::require_platform_admin(&auth)?;
     let task = state
         .storage
         .runners()
@@ -305,9 +318,7 @@ pub async fn list_runner_tasks(
     auth: AuthUser,
     Path(runner_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅平台管理员可查看 Runner 任务队列".to_string()));
-    }
+    crate::authz::require_platform_admin(&auth)?;
     let items = state.storage.runners().list_tasks(runner_id).await?;
     Ok(Json(json!({ "items": items })))
 }

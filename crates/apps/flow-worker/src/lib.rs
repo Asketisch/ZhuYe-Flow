@@ -55,6 +55,7 @@ async fn execute_claimed_run(
     let hb_handle = tokio::spawn(async move {
         let mut lease_ticker = tokio::time::interval(Duration::from_secs(interval_secs));
         let mut ctrl_ticker = tokio::time::interval(Duration::from_millis(500));
+        let mut last_renew_ok = std::time::Instant::now();
         lease_ticker.tick().await;
         ctrl_ticker.tick().await;
         loop {
@@ -73,13 +74,25 @@ async fn execute_claimed_run(
                 }
                 _ = lease_ticker.tick() => {
                     match hb_storage.runs().renew_lease(hb_run_id, &worker_id, hb_gen, lease_secs).await {
-                        Ok(true) => {}
+                        Ok(true) => {
+                            last_renew_ok = std::time::Instant::now();
+                        }
                         Ok(false) => {
                             tracing::warn!(run_id = %hb_run_id, generation = hb_gen, "租约续期被围栏拒绝，取消本地任务");
                             hb_cancel.cancel();
                             break;
                         }
                         Err(err) => {
+                            // 若数据库持续不可达超过租约时长，另一 Worker 可能已接管，必须主动中止防脑裂。
+                            if last_renew_ok.elapsed() >= Duration::from_secs(lease_secs.max(1) as u64) {
+                                tracing::error!(
+                                    run_id = %hb_run_id,
+                                    error = %err,
+                                    "租约连续续期失败超过租约有效期，取消本地任务以防脑裂"
+                                );
+                                hb_cancel.cancel();
+                                break;
+                            }
                             tracing::warn!(run_id = %hb_run_id, error = %err, "租约续期遭遇短暂存储错误");
                         }
                     }
@@ -125,6 +138,18 @@ async fn execute_claimed_run(
         }
         Err(err) => {
             tracing::error!(run_id = %run.id, error = %err, "Run 执行异常终止");
+            // 读取最新持久化变量与用量，避免用认领时的陈旧快照覆盖运行期已写入的数据。
+            let fresh = engine
+                .storage()
+                .runs()
+                .get_by_id(run.id)
+                .await
+                .ok()
+                .flatten();
+            let vars = fresh.as_ref().map_or(&run.variables, |r| &r.variables);
+            let usage = fresh
+                .as_ref()
+                .map_or(&run.usage_totals, |r| &r.usage_totals);
             let _ = engine
                 .storage()
                 .runs()
@@ -133,8 +158,8 @@ async fn execute_claimed_run(
                     &engine.config().worker_id,
                     run.execution_generation,
                     flow_protocol::RunStatus::Failed,
-                    &run.variables,
-                    &run.usage_totals,
+                    vars,
+                    usage,
                     Some(&err.to_string()),
                 )
                 .await;
@@ -251,6 +276,15 @@ pub async fn run_worker_with_shutdown(
                     }
                 } => {}
             }
+            if let Ok(reclaimed) = sbx_engine
+                .storage()
+                .sandboxes()
+                .reclaim_expired_busy_sandboxes()
+                .await
+                && reclaimed > 0
+            {
+                tracing::warn!(reclaimed, "已自动回收租约过期的卡死持久化沙箱");
+            }
             if let Err(err) =
                 flow_engine::sandbox_reconcile::reconcile_pending_sandboxes(&sbx_engine).await
             {
@@ -301,6 +335,7 @@ pub async fn run_worker_with_shutdown(
 
     let sem = Arc::new(Semaphore::new(cfg.max_concurrent_runs.max(1)));
     let lease_secs = cfg.lease_secs.max(15);
+    let mut active_runs = tokio::task::JoinSet::new();
     tracing::info!(
         worker_id = %cfg.worker_id,
         max_concurrent_runs = cfg.max_concurrent_runs,
@@ -308,6 +343,7 @@ pub async fn run_worker_with_shutdown(
     );
 
     while !shutdown.is_cancelled() {
+        while active_runs.try_join_next().is_some() {}
         let permit = tokio::select! {
             _ = shutdown.cancelled() => break,
             p = sem.clone().acquire_owned() => match p {
@@ -325,7 +361,7 @@ pub async fn run_worker_with_shutdown(
                 let eng = engine.clone();
                 let wid = cfg.worker_id.clone();
                 let sd = shutdown.clone();
-                tokio::spawn(async move {
+                active_runs.spawn(async move {
                     let _permit = permit;
                     execute_claimed_run(eng, run, wid, lease_secs, sd).await;
                 });
@@ -351,6 +387,17 @@ pub async fn run_worker_with_shutdown(
                 }
             } => {}
         }
+    }
+
+    if !active_runs.is_empty() {
+        tracing::info!(
+            active = active_runs.len(),
+            "收到停机信号，等待在途 Run 协作收尾（最多 25 秒）"
+        );
+        let _ = tokio::time::timeout(Duration::from_secs(25), async {
+            while active_runs.join_next().await.is_some() {}
+        })
+        .await;
     }
 
     Ok(())

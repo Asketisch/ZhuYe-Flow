@@ -295,6 +295,8 @@ pub async fn prepare_run_repository(
         }
     }
 
+    flow_nodes::git::ensure_scratch_excluded(workspace_dir);
+
     let _ = run_git_in_sandbox(
         &["config", "user.name", "ZhuYe-Flow Bot"],
         workspace_dir,
@@ -434,4 +436,24 @@ async fn run_git_checked(
         )));
     }
     Ok(stdout)
+}
+
+/// 读取工作区当前 Git HEAD 提交 SHA（非 Git 仓库或无提交时安全返回 `None`）。
+pub async fn read_workspace_git_head(workspace_dir: &Path) -> Option<String> {
+    if !workspace_dir.join(".git").exists() {
+        return None;
+    }
+    let fut = tokio::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(workspace_dir)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(3), fut)
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if sha.is_empty() { None } else { Some(sha) }
 }

@@ -1,113 +1,218 @@
 #![deny(warnings)]
-//! `ZhuYeNativeHarness` 自定义模型端点与配置装配辅助。
+//! `ZhuYeNativeHarness` 模型注册池与自定义端点装配辅助。
 //!
-//! 解决上游 `Zhuye::builder(model).build()` 仅读取默认内置端点 Env 的限制：
-//! 在构造 `Zhuye` 实例后，进一步加载 `$ZHUYE_HOME/config.toml` 模型组配置，
-//! 并按 Run 级 `inv.env` 与进程级环境变量（`OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL` /
-//! `OLLAMA_HOST`）刷新模型注册池，从而兼容自建 OpenAI 兼容网关、局部测试服务与加密凭据。
+//! 通过 `ZhuyeBuilder::with_model_registry(...)` 在 `build()` 前即完成模型池装配：
+//! 优先合并 `$ZHUYE_HOME/config.toml` 配置、Run 级 Vault 注入的 `inv.env`
+//! 以及进程级环境变量（`OPENAI_*` / `ANTHROPIC_*` / `GEMINI_*` / `GOOGLE_*` / `OLLAMA_*`），
+//! 彻底解决凭据仅存在于 Run Vault 而非 Worker 进程环境时 `Zhuye::builder().build()`
+//! 提前报 `NoProvider` 的问题。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use zhuye::{
-    AnthropicClient, AnthropicConfig, CredentialPool, ModelRegistry, OllamaClient, OllamaConfig,
-    OpenAIClient, OpenAIConfig, PoolEntry,
+    AnthropicClient, AnthropicConfig, CredentialPool, GoogleClient, GoogleConfig, ModelRegistry,
+    OllamaClient, OllamaConfig, OpenAIClient, OpenAIConfig, PoolEntry, SharedModelRegistry,
+    providers::MockClient,
 };
 
 use crate::HarnessError;
 
-fn lookup_env(inv_env: &BTreeMap<String, String>, key: &str) -> Option<String> {
-    inv_env
-        .get(key)
-        .cloned()
-        .or_else(|| std::env::var(key).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+fn trim_nonempty(val: Option<String>) -> Option<String> {
+    val.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// 将 `$ZHUYE_HOME/config.toml` 模型组及 `OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL` /
-/// `OLLAMA_HOST` 覆盖注册到活跃线程的 `ModelRegistry`。
-pub(crate) fn apply_custom_endpoints(
-    registry: &ModelRegistry,
+fn lookup_inv_only(inv_env: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    trim_nonempty(inv_env.get(key).cloned())
+}
+
+fn lookup_env(inv_env: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    lookup_inv_only(inv_env, key).or_else(|| trim_nonempty(std::env::var(key).ok()))
+}
+
+fn is_mock_model(model_spec: &str, inv_env: &BTreeMap<String, String>) -> bool {
+    if let Some(p) = lookup_env(inv_env, "ZHUYE_PROVIDER") {
+        let lower = p.to_ascii_lowercase();
+        if lower == "mock" || lower == "fake" {
+            return true;
+        }
+    }
+    for candidate in [
+        Some(model_spec.trim().to_string()),
+        lookup_env(inv_env, "ZHUYE_MODEL"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if candidate == "mock" || candidate.starts_with("mock/") {
+            return true;
+        }
+    }
+    false
+}
+
+/// 基于 `$ZHUYE_HOME/config.toml`、Run 级 `inv.env`（Vault 注入）与进程级环境变量
+/// 构造 `SharedModelRegistry`，供 `Zhuye::builder(...).with_model_registry(...)` 使用。
+pub(crate) fn build_native_registry(
     model_spec: &str,
     inv_env: &BTreeMap<String, String>,
-) -> Result<(), HarnessError> {
-    let trimmed = model_spec.trim();
-    if trimmed == "mock" || trimmed.starts_with("mock/") {
-        return Ok(());
-    }
-
+) -> Result<SharedModelRegistry, HarnessError> {
+    let registry = Arc::new(ModelRegistry::new());
     if let Ok(cfg) = zhuye_config::load_default_for_runtime() {
-        let _ = cfg.apply_to_registry(registry);
+        let _ = cfg.apply_to_registry(&registry);
     }
 
-    if let Some(base_url) = lookup_env(inv_env, "OPENAI_BASE_URL") {
-        let api_key =
-            lookup_env(inv_env, "OPENAI_API_KEY").unwrap_or_else(|| "sk-custom-endpoint".into());
-        let client = OpenAIClient::new(OpenAIConfig {
-            api_key,
-            base_url: Some(base_url),
-            ..Default::default()
-        })
-        .map_err(|e| HarnessError::Init(format!("初始化自定义 OpenAI 端点失败: {e}")))?;
+    let existing: HashSet<String> = registry.list().into_iter().collect();
+
+    if is_mock_model(model_spec, inv_env) && !existing.contains("mock") {
         registry.register_pool(
-            "openai",
+            "mock",
             CredentialPool {
                 entries: vec![PoolEntry {
-                    client: Arc::new(client),
-                    label: "custom-openai".to_string(),
+                    client: Arc::new(MockClient::from_env()),
+                    label: "default".to_string(),
                     weight: 1,
                 }],
             },
         );
     }
 
-    if let Some(base_url) = lookup_env(inv_env, "ANTHROPIC_BASE_URL") {
-        let api_key =
-            lookup_env(inv_env, "ANTHROPIC_API_KEY").unwrap_or_else(|| "sk-ant-custom".into());
-        let client = AnthropicClient::new(AnthropicConfig {
-            api_key,
-            base_url: Some(base_url),
-            ..Default::default()
-        })
-        .map_err(|e| HarnessError::Init(format!("初始化自定义 Anthropic 端点失败: {e}")))?;
-        registry.register_pool(
-            "anthropic",
-            CredentialPool {
-                entries: vec![PoolEntry {
-                    client: Arc::new(client),
-                    label: "custom-anthropic".to_string(),
-                    weight: 1,
-                }],
-            },
-        );
-    }
-
-    if let Some(host) = inv_env
-        .get("OLLAMA_HOST")
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    // OpenAI：inv.env 显式提供 key/base_url 时覆盖配置；否则仅在尚未注册时按进程 env 补齐。
+    let inv_openai_key = lookup_inv_only(inv_env, "OPENAI_API_KEY");
+    let inv_openai_url = lookup_inv_only(inv_env, "OPENAI_BASE_URL");
+    let proc_openai_url = trim_nonempty(std::env::var("OPENAI_BASE_URL").ok());
+    if inv_openai_key.is_some()
+        || inv_openai_url.is_some()
+        || proc_openai_url.is_some()
+        || (!existing.contains("openai") && lookup_env(inv_env, "OPENAI_API_KEY").is_some())
     {
-        let api_key = lookup_env(inv_env, "OLLAMA_API_KEY");
+        let base_url = inv_openai_url.or(proc_openai_url);
+        if let Some(api_key) = lookup_env(inv_env, "OPENAI_API_KEY")
+            .or_else(|| base_url.as_ref().map(|_| "sk-custom-endpoint".to_string()))
+        {
+            let client = OpenAIClient::new(OpenAIConfig {
+                api_key,
+                base_url,
+                ..Default::default()
+            })
+            .map_err(|e| HarnessError::Init(format!("初始化 OpenAI 客户端失败: {e}")))?;
+            registry.register_pool(
+                "openai",
+                CredentialPool {
+                    entries: vec![PoolEntry {
+                        client: Arc::new(client),
+                        label: "flow-openai".to_string(),
+                        weight: 1,
+                    }],
+                },
+            );
+        }
+    }
+
+    // Anthropic：同 OpenAI，支持仅凭 Vault 注入的 ANTHROPIC_API_KEY 初始化。
+    let inv_ant_key = lookup_inv_only(inv_env, "ANTHROPIC_API_KEY");
+    let inv_ant_url = lookup_inv_only(inv_env, "ANTHROPIC_BASE_URL");
+    let proc_ant_url = trim_nonempty(std::env::var("ANTHROPIC_BASE_URL").ok());
+    if inv_ant_key.is_some()
+        || inv_ant_url.is_some()
+        || proc_ant_url.is_some()
+        || (!existing.contains("anthropic") && lookup_env(inv_env, "ANTHROPIC_API_KEY").is_some())
+    {
+        let base_url = inv_ant_url.or(proc_ant_url);
+        if let Some(api_key) = lookup_env(inv_env, "ANTHROPIC_API_KEY")
+            .or_else(|| base_url.as_ref().map(|_| "sk-ant-custom".to_string()))
+        {
+            let client = AnthropicClient::new(AnthropicConfig {
+                api_key,
+                base_url,
+                ..Default::default()
+            })
+            .map_err(|e| HarnessError::Init(format!("初始化 Anthropic 客户端失败: {e}")))?;
+            registry.register_pool(
+                "anthropic",
+                CredentialPool {
+                    entries: vec![PoolEntry {
+                        client: Arc::new(client),
+                        label: "flow-anthropic".to_string(),
+                        weight: 1,
+                    }],
+                },
+            );
+        }
+    }
+
+    // Google / Gemini：支持 GEMINI_API_KEY / GOOGLE_API_KEY 与可选 GEMINI_BASE_URL。
+    let inv_google_key = lookup_inv_only(inv_env, "GEMINI_API_KEY")
+        .or_else(|| lookup_inv_only(inv_env, "GOOGLE_API_KEY"));
+    let inv_google_url = lookup_inv_only(inv_env, "GEMINI_BASE_URL");
+    let proc_google_url = trim_nonempty(std::env::var("GEMINI_BASE_URL").ok());
+    let resolved_google_key =
+        lookup_env(inv_env, "GEMINI_API_KEY").or_else(|| lookup_env(inv_env, "GOOGLE_API_KEY"));
+    if inv_google_key.is_some()
+        || inv_google_url.is_some()
+        || proc_google_url.is_some()
+        || (!existing.contains("google") && resolved_google_key.is_some())
+    {
+        let base_url = inv_google_url.or(proc_google_url);
+        if let Some(api_key) = resolved_google_key.or_else(|| {
+            base_url
+                .as_ref()
+                .map(|_| "gemini-custom-endpoint".to_string())
+        }) {
+            let client = GoogleClient::new(GoogleConfig {
+                api_key,
+                base_url,
+                ..Default::default()
+            })
+            .map_err(|e| HarnessError::Init(format!("初始化 Google/Gemini 客户端失败: {e}")))?;
+            registry.register_pool(
+                "google",
+                CredentialPool {
+                    entries: vec![PoolEntry {
+                        client: Arc::new(client),
+                        label: "flow-google".to_string(),
+                        weight: 1,
+                    }],
+                },
+            );
+        }
+    }
+
+    // Ollama：支持 OLLAMA_HOST 与 OLLAMA_API_KEY。
+    let inv_ollama_host = lookup_inv_only(inv_env, "OLLAMA_HOST");
+    let inv_ollama_key = lookup_inv_only(inv_env, "OLLAMA_API_KEY");
+    let resolved_ollama_host = lookup_env(inv_env, "OLLAMA_HOST");
+    let resolved_ollama_key = lookup_env(inv_env, "OLLAMA_API_KEY");
+    if inv_ollama_host.is_some()
+        || inv_ollama_key.is_some()
+        || (!existing.contains("ollama")
+            && (resolved_ollama_host.is_some() || resolved_ollama_key.is_some()))
+    {
         let client = OllamaClient::new(OllamaConfig {
-            base_url: Some(host),
-            api_key,
+            base_url: resolved_ollama_host,
+            api_key: resolved_ollama_key,
             ..Default::default()
         })
-        .map_err(|e| HarnessError::Init(format!("初始化自定义 Ollama 端点失败: {e}")))?;
+        .map_err(|e| HarnessError::Init(format!("初始化 Ollama 客户端失败: {e}")))?;
         registry.register_pool(
             "ollama",
             CredentialPool {
                 entries: vec![PoolEntry {
                     client: Arc::new(client),
-                    label: "custom-ollama".to_string(),
+                    label: "flow-ollama".to_string(),
                     weight: 1,
                 }],
             },
         );
     }
 
-    Ok(())
+    if registry.list().is_empty() {
+        return Err(HarnessError::Init(
+            "未配置任何可用模型凭据或 Provider（请通过 Vault 注入 OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY / OLLAMA_HOST，或显式使用 mock 模型）".to_string(),
+        ));
+    }
+
+    Ok(registry)
 }
 
 #[cfg(test)]
@@ -115,35 +220,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn apply_custom_endpoints_registers_pools_from_inv_env() {
-        let reg = ModelRegistry::new();
+    fn build_native_registry_registers_vault_only_keys_without_base_url() {
         let inv_env = BTreeMap::from([
+            ("OPENAI_API_KEY".to_string(), "sk-vault-only".to_string()),
             (
-                "OPENAI_BASE_URL".to_string(),
-                "http://127.0.0.1:19999/v1".to_string(),
+                "ANTHROPIC_API_KEY".to_string(),
+                "sk-ant-vault-only".to_string(),
             ),
-            ("OPENAI_API_KEY".to_string(), "sk-test".to_string()),
-            (
-                "ANTHROPIC_BASE_URL".to_string(),
-                "http://127.0.0.1:19999/v1".to_string(),
-            ),
-            ("ANTHROPIC_API_KEY".to_string(), "sk-ant-test".to_string()),
+            ("GEMINI_API_KEY".to_string(), "AIza-vault-only".to_string()),
             (
                 "OLLAMA_HOST".to_string(),
                 "http://127.0.0.1:19999".to_string(),
             ),
         ]);
 
-        apply_custom_endpoints(&reg, "mock/mock-1", &inv_env).unwrap();
-        assert!(reg.list().is_empty());
-
-        apply_custom_endpoints(&reg, "openai/fake-gpt-4o", &inv_env).unwrap();
+        let reg = build_native_registry("openai/gpt-4o", &inv_env).unwrap();
         let providers = reg.list();
         assert!(providers.iter().any(|p| p == "openai"));
         assert!(providers.iter().any(|p| p == "anthropic"));
+        assert!(providers.iter().any(|p| p == "google"));
         assert!(providers.iter().any(|p| p == "ollama"));
+        assert!(reg.resolve("openai/gpt-4o").is_some());
+        assert!(reg.resolve("anthropic/claude-sonnet-4-6").is_some());
+        assert!(reg.resolve("google/gemini-2.5-pro").is_some());
+        assert!(reg.resolve("ollama/qwen3").is_some());
+    }
+
+    #[test]
+    fn build_native_registry_supports_mock_without_any_api_keys() {
+        let reg = build_native_registry("mock/mock-1", &BTreeMap::new()).unwrap();
+        assert!(reg.resolve("mock/mock-1").is_some());
+    }
+
+    #[test]
+    fn build_native_registry_supports_custom_base_urls() {
+        let inv_env = BTreeMap::from([
+            (
+                "OPENAI_BASE_URL".to_string(),
+                "http://127.0.0.1:19999/v1".to_string(),
+            ),
+            (
+                "ANTHROPIC_BASE_URL".to_string(),
+                "http://127.0.0.1:19999/v1".to_string(),
+            ),
+        ]);
+        let reg = build_native_registry("openai/fake-gpt-4o", &inv_env).unwrap();
         assert!(reg.resolve("openai/fake-gpt-4o").is_some());
         assert!(reg.resolve("anthropic/fake-claude").is_some());
-        assert!(reg.resolve("ollama/fake-ollama").is_some());
     }
 }

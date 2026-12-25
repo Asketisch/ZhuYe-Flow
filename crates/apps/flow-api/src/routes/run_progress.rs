@@ -7,17 +7,17 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use flow_domain::RbacAction;
 use flow_protocol::{
-    AgentTraceItem, AgentTraceKind, ChildRunSummary, FlowEventCategory, GateResult, GateSummary,
-    MacroNodeProgress, NodeContextReceipt, NodeKind, NodePhaseTiming, NodeRunStatus, NodeSpec,
-    RunProgressOverview, RunSandboxSummary, RunStatus, TokenUsage, WorkflowSnapshot,
+    AgentTraceItem, ChildRunSummary, FlowEventCategory, GateResult, GateSummary, MacroNodeProgress,
+    NodeContextReceipt, NodeKind, NodePhaseTiming, NodeRunStatus, NodeSpec, RunProgressOverview,
+    RunSandboxSummary, RunStatus, TokenUsage, WorkflowSnapshot,
 };
-use flow_storage::RunEventRow;
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::error::ApiError;
+use crate::routes::run_progress_trace::event_to_trace_item;
 use crate::routes::runs::load_authorized_run;
 
 #[derive(Deserialize)]
@@ -62,7 +62,12 @@ fn parse_run_status(raw: &str) -> RunStatus {
 fn node_kind_labels(node: &NodeSpec) -> (&'static str, Option<String>) {
     match &node.kind {
         NodeKind::Task { executor } => ("task", Some(executor.clone())),
-        NodeKind::Agent { role_ref, harness, model, .. } => {
+        NodeKind::Agent {
+            role_ref,
+            harness,
+            model,
+            ..
+        } => {
             let sub = model
                 .clone()
                 .or_else(|| role_ref.clone())
@@ -85,7 +90,11 @@ pub async fn get_run_progress(
     let snapshot: WorkflowSnapshot = serde_json::from_value(run.workflow_snapshot.clone())
         .map_err(|e| ApiError::Internal(format!("解析工作流快照失败: {e}")))?;
     let node_runs = state.storage.runs().list_node_runs(run_id).await?;
-    let artifacts = state.storage.artifacts().list_for_run(run_id, false).await?;
+    let artifacts = state
+        .storage
+        .artifacts()
+        .list_for_run(run_id, false)
+        .await?;
     let event_counts = state.storage.runs().count_events_by_node(run_id).await?;
     let steer_counts = state.storage.node_steers().count_for_run(run_id).await?;
     let child_runs = state.storage.runs().list_child_runs(run_id).await?;
@@ -131,8 +140,7 @@ pub async fn get_run_progress(
                 total_dur += d as u64;
             }
         }
-        let status = latest
-            .map_or(NodeRunStatus::Pending, |l| parse_node_status(&l.status));
+        let status = latest.map_or(NodeRunStatus::Pending, |l| parse_node_status(&l.status));
         let phase_timings: Vec<NodePhaseTiming> = latest
             .and_then(|l| serde_json::from_value(l.phase_timings.clone()).ok())
             .unwrap_or_default();
@@ -172,7 +180,11 @@ pub async fn get_run_progress(
             attempt_count: attempts.len() as i32,
             latest_attempt: latest.map_or(0, |l| l.attempt),
             rework_count: max_rework,
-            duration_ms: if total_dur > 0 { Some(total_dur) } else { latest.and_then(|l| l.duration_ms.map(|d| d.max(0) as u64)) },
+            duration_ms: if total_dur > 0 {
+                Some(total_dur)
+            } else {
+                latest.and_then(|l| l.duration_ms.map(|d| d.max(0) as u64))
+            },
             phase_timings,
             usage: node_usage,
             current_activity: latest.and_then(|l| l.current_activity.clone()),
@@ -207,19 +219,45 @@ pub async fn get_run_progress(
     let total_nodes = nodes.iter().filter(|n| n.enabled).count();
     let completed_nodes = nodes
         .iter()
-        .filter(|n| n.enabled && matches!(n.status, NodeRunStatus::Succeeded | NodeRunStatus::Skipped))
+        .filter(|n| {
+            n.enabled && matches!(n.status, NodeRunStatus::Succeeded | NodeRunStatus::Skipped)
+        })
         .count();
-    let running_nodes = nodes.iter().filter(|n| n.status == NodeRunStatus::Running).count();
+    let running_nodes = nodes
+        .iter()
+        .filter(|n| n.status == NodeRunStatus::Running)
+        .count();
     let waiting_nodes = nodes
         .iter()
-        .filter(|n| matches!(n.status, NodeRunStatus::Paused | NodeRunStatus::WaitingInput | NodeRunStatus::WaitingApproval))
+        .filter(|n| {
+            matches!(
+                n.status,
+                NodeRunStatus::Paused
+                    | NodeRunStatus::WaitingInput
+                    | NodeRunStatus::WaitingApproval
+            )
+        })
         .count();
-    let failed_nodes = nodes.iter().filter(|n| n.status == NodeRunStatus::Failed).count();
-    let skipped_nodes = nodes.iter().filter(|n| n.status == NodeRunStatus::Skipped).count();
+    let failed_nodes = nodes
+        .iter()
+        .filter(|n| n.status == NodeRunStatus::Failed)
+        .count();
+    let skipped_nodes = nodes
+        .iter()
+        .filter(|n| n.status == NodeRunStatus::Skipped)
+        .count();
     let active_node_ids: Vec<String> = nodes
         .iter()
         .chain(finally_nodes.iter())
-        .filter(|n| matches!(n.status, NodeRunStatus::Running | NodeRunStatus::WaitingApproval | NodeRunStatus::WaitingInput | NodeRunStatus::Paused))
+        .filter(|n| {
+            matches!(
+                n.status,
+                NodeRunStatus::Running
+                    | NodeRunStatus::WaitingApproval
+                    | NodeRunStatus::WaitingInput
+                    | NodeRunStatus::Paused
+            )
+        })
         .map(|n| n.node_id.clone())
         .collect();
     let progress_pct = (completed_nodes * 100)
@@ -297,7 +335,11 @@ pub async fn get_node_detail(
         .list_events_tail(run_id, Some(&node_id), q.attempt, q.limit.unwrap_or(400))
         .await?;
     let trace: Vec<AgentTraceItem> = events.iter().map(event_to_trace_item).collect();
-    let steers = state.storage.node_steers().list_for_node(run_id, &node_id).await?;
+    let steers = state
+        .storage
+        .node_steers()
+        .list_for_node(run_id, &node_id)
+        .await?;
     let receipt: Option<NodeContextReceipt> = all_attempts
         .iter()
         .rev()
@@ -339,9 +381,19 @@ pub async fn steer_run_node(
     let record = state
         .storage
         .node_steers()
-        .enqueue(run_id, &node_id, latest_attempt, content, Some(auth.user_id))
+        .enqueue(
+            run_id,
+            &node_id,
+            latest_attempt,
+            content,
+            Some(auth.user_id),
+        )
         .await?;
-    let _ = state.storage.event_bus().notify_node_steer(run_id, &node_id).await;
+    let _ = state
+        .storage
+        .event_bus()
+        .notify_node_steer(run_id, &node_id)
+        .await;
     let mut ev = flow_protocol::FlowEvent::new(
         run_id,
         Some(node_id),
@@ -353,110 +405,4 @@ pub async fn steer_run_node(
     use flow_storage::EventBus;
     let _ = state.storage.event_bus().publish(&ev).await;
     Ok(Json(serde_json::json!(record)))
-}
-
-fn event_to_trace_item(ev: &RunEventRow) -> AgentTraceItem {
-    let (kind, title, detail) = match ev.category.as_str() {
-        "model" if ev.stream.as_deref() == Some("thinking") => (
-            AgentTraceKind::Thinking,
-            "模型推理".to_string(),
-            ev.payload
-                .get("delta")
-                .or_else(|| ev.payload.get("text"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string),
-        ),
-        "model" => (
-            AgentTraceKind::Message,
-            "Agent 输出".to_string(),
-            ev.payload
-                .get("delta")
-                .or_else(|| ev.payload.get("text"))
-                .or_else(|| ev.payload.get("result"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string),
-        ),
-        "tool" if ev.event_type.contains("result") || ev.event_type.contains("end") => (
-            AgentTraceKind::ToolResult,
-            format!("工具结果 · {}", ev.event_type),
-            ev.payload
-                .get("output")
-                .or_else(|| ev.payload.get("body_preview"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string),
-        ),
-        "tool" => (
-            AgentTraceKind::ToolCall,
-            ev.payload
-                .get("tool_name")
-                .or_else(|| ev.payload.get("name"))
-                .and_then(|v| v.as_str())
-                .map_or_else(
-                    || format!("工具调用 · {}", ev.event_type),
-                    |n| format!("工具调用 · {n}"),
-                ),
-            ev.payload
-                .get("command")
-                .or_else(|| ev.payload.get("url"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string),
-        ),
-        "control" if ev.event_type == "agent.verification_gate" => (
-            AgentTraceKind::Gate,
-            format!(
-                "验证门禁 · {}",
-                ev.payload.get("gate").and_then(|v| v.as_str()).unwrap_or("gate")
-            ),
-            ev.payload
-                .get("stdout")
-                .or_else(|| ev.payload.get("stderr"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string),
-        ),
-        "control" if ev.event_type == "node.steered" => (
-            AgentTraceKind::Steer,
-            "运行中引导".to_string(),
-            ev.payload.get("content").and_then(|v| v.as_str()).map(ToString::to_string),
-        ),
-        "log" if ev.event_type == "shell.command_finished" => (
-            AgentTraceKind::Command,
-            ev.payload
-                .get("command")
-                .and_then(|v| v.as_str())
-                .map_or_else(|| "Shell 命令".to_string(), |c| format!("$ {c}")),
-            ev.payload
-                .get("stdout")
-                .or_else(|| ev.payload.get("stderr"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string),
-        ),
-        "log" if ev.stream.as_deref() == Some("stderr") => (
-            AgentTraceKind::Error,
-            ev.event_type.clone(),
-            ev.payload
-                .get("line")
-                .or_else(|| ev.payload.get("message"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string),
-        ),
-        "lifecycle" => (AgentTraceKind::Phase, ev.event_type.clone(), None),
-        _ => (
-            AgentTraceKind::Log,
-            ev.event_type.clone(),
-            ev.payload.get("line").and_then(|v| v.as_str()).map(ToString::to_string),
-        ),
-    };
-    AgentTraceItem {
-        seq: ev.seq,
-        attempt: ev.attempt,
-        kind,
-        event_type: ev.event_type.clone(),
-        title,
-        detail,
-        stream: ev.stream.clone(),
-        truncated: ev.truncated,
-        full_output_uri: ev.full_output_uri.clone(),
-        payload: ev.payload.clone(),
-        created_at: ev.created_at,
-    }
 }

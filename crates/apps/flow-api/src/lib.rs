@@ -83,6 +83,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         // 目录资产与工作流编排
         .route("/harnesses", get(routes::catalog::list_harnesses))
+        .route("/harnesses/probe", post(routes::catalog::probe_harness))
         .route(
             "/roles",
             get(routes::catalog::list_roles).post(routes::catalog::upsert_role),
@@ -345,40 +346,34 @@ pub fn build_router(state: AppState) -> Router {
     let api = router_ext::mount_extended_routes(api);
 
     let allowed_origins = auth_policy::parse_allowed_cors_origins();
-    let cors = if allowed_origins.is_empty() {
+    let cors_methods = [
+        axum::http::Method::GET,
+        axum::http::Method::POST,
+        axum::http::Method::PUT,
+        axum::http::Method::PATCH,
+        axum::http::Method::DELETE,
+        axum::http::Method::OPTIONS,
+    ];
+    let cors_headers = [
+        axum::http::header::AUTHORIZATION,
+        axum::http::header::CONTENT_TYPE,
+        axum::http::header::ACCEPT,
+    ];
+    let explicit_origins: Vec<axum::http::HeaderValue> = allowed_origins
+        .iter()
+        .filter(|o| o.trim() != "*")
+        .filter_map(|o| o.parse().ok())
+        .collect();
+    let cors = if explicit_origins.is_empty() {
         CorsLayer::new()
-            .allow_methods([
-                axum::http::Method::GET,
-                axum::http::Method::POST,
-                axum::http::Method::PUT,
-                axum::http::Method::DELETE,
-                axum::http::Method::OPTIONS,
-            ])
-            .allow_headers([
-                axum::http::header::AUTHORIZATION,
-                axum::http::header::CONTENT_TYPE,
-                axum::http::header::ACCEPT,
-            ])
+            .allow_methods(cors_methods)
+            .allow_headers(cors_headers)
     } else {
-        let origins: Vec<axum::http::HeaderValue> = allowed_origins
-            .iter()
-            .filter_map(|o| o.parse().ok())
-            .collect();
         CorsLayer::new()
-            .allow_origin(origins)
+            .allow_origin(explicit_origins)
             .allow_credentials(true)
-            .allow_methods([
-                axum::http::Method::GET,
-                axum::http::Method::POST,
-                axum::http::Method::PUT,
-                axum::http::Method::DELETE,
-                axum::http::Method::OPTIONS,
-            ])
-            .allow_headers([
-                axum::http::header::AUTHORIZATION,
-                axum::http::header::CONTENT_TYPE,
-                axum::http::header::ACCEPT,
-            ])
+            .allow_methods(cors_methods)
+            .allow_headers(cors_headers)
     };
 
     let mut router = Router::new()
@@ -400,8 +395,14 @@ pub fn build_router(state: AppState) -> Router {
     router
 }
 
-/// 启动控制面 HTTP 服务器。
-pub async fn serve(cfg: ApiConfig) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+/// 启动控制面 HTTP 服务器（支持协作优雅停机）。
+pub async fn serve_with_shutdown<F>(
+    cfg: ApiConfig,
+    shutdown: F,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
     let storage = PgStorage::connect(&StorageConfig {
         database_url: cfg.database_url.clone(),
         artifact_root_dir: cfg.artifact_root_dir.clone(),
@@ -416,6 +417,13 @@ pub async fn serve(cfg: ApiConfig) -> Result<(), Box<dyn std::error::Error + Sen
         vault,
         config: cfg,
     });
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await?;
     Ok(())
+}
+
+/// 启动控制面 HTTP 服务器。
+pub async fn serve(cfg: ApiConfig) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    serve_with_shutdown(cfg, std::future::pending::<()>()).await
 }

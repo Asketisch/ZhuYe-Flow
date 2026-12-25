@@ -23,7 +23,9 @@ pub fn parse_http_url_authority(raw_url: &str) -> Result<(&str, String, u16), St
     } else if let Some(r) = trimmed.strip_prefix("https://") {
         ("https", r, 443u16)
     } else {
-        return Err(format!("出站 URL 仅允许 http:// 或 https:// 协议: `{raw_url}`"));
+        return Err(format!(
+            "出站 URL 仅允许 http:// 或 https:// 协议: `{raw_url}`"
+        ));
     };
 
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
@@ -66,23 +68,42 @@ pub fn parse_http_url_authority(raw_url: &str) -> Result<(&str, String, u16), St
     Ok((scheme, host, port))
 }
 
+/// 仅基于语法、保留域名与 IP 字面量执行静态 SSRF 校验（不触发外部 DNS，适用于注册期写前校验）。
+pub fn validate_outbound_url_static(raw_url: &str, allow_private: bool) -> Result<(), String> {
+    let (_scheme, host, _port) = parse_http_url_authority(raw_url)?;
+    let normalized_host = host.trim_end_matches('.');
+    if !allow_private
+        && (normalized_host == "localhost"
+            || normalized_host.ends_with(".localhost")
+            || normalized_host.ends_with(".local")
+            || normalized_host == "metadata.google.internal")
+    {
+        return Err(format!("出站请求拒绝访问本地或云元数据主机 `{host}`"));
+    }
+    if let Ok(ip) = normalized_host.parse::<IpAddr>()
+        && !allow_private
+        && is_blocked_ip(ip)
+    {
+        return Err(format!("出站请求拒绝访问私网/回环/元数据地址 `{ip}`"));
+    }
+    Ok(())
+}
+
 /// 校验出站 URL 语法、主机名与全部 DNS 解析结果（防私网、回环、链路本地与云元数据 SSRF）。
 ///
 /// 返回通过校验的目标 `SocketAddr` 列表，调用方可在支持时直接钉住解析结果避免 DNS 重绑定。
-pub fn validate_outbound_url(raw_url: &str, allow_private: bool) -> Result<Vec<SocketAddr>, String> {
+pub fn validate_outbound_url(
+    raw_url: &str,
+    allow_private: bool,
+) -> Result<Vec<SocketAddr>, String> {
+    validate_outbound_url_static(raw_url, allow_private)?;
     let (_scheme, host, port) = parse_http_url_authority(raw_url)?;
-    if !allow_private && (host == "localhost" || host.ends_with(".localhost") || host == "metadata.google.internal") {
-        return Err(format!("出站请求拒绝访问本地或云元数据主机 `{host}`"));
-    }
-
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if !allow_private && is_blocked_ip(ip) {
-            return Err(format!("出站请求拒绝访问私网/回环/元数据地址 `{ip}`"));
-        }
+    let normalized_host = host.trim_end_matches('.');
+    if let Ok(ip) = normalized_host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
 
-    let addrs: Vec<SocketAddr> = (host.as_str(), port)
+    let addrs: Vec<SocketAddr> = (normalized_host, port)
         .to_socket_addrs()
         .map_err(|e| format!("无法解析出站主机 `{host}:{port}`: {e}"))?
         .collect();
@@ -112,7 +133,13 @@ mod tests {
         assert!(validate_outbound_url("http://127.0.0.1:8080/x", false).is_err());
         assert!(validate_outbound_url("http://169.254.169.254/latest/meta-data/", false).is_err());
         assert!(validate_outbound_url("http://localhost:5432/", false).is_err());
+        assert!(validate_outbound_url("http://localhost.:5432/", false).is_err());
+        assert!(validate_outbound_url("http://metadata.google.internal./", false).is_err());
         assert!(validate_outbound_url("http://[::1]:8090/", false).is_err());
+        assert!(validate_outbound_url("http://[::ffff:127.0.0.1]:8080/", false).is_err());
+        assert!(validate_outbound_url("http://[::ffff:169.254.169.254]/", false).is_err());
+        assert!(validate_outbound_url("http://100.100.100.200/latest/meta-data/", false).is_err());
+        assert!(validate_outbound_url("http://0.0.0.1/", false).is_err());
         assert!(validate_outbound_url("http://10.0.0.1/secret", false).is_err());
         assert!(validate_outbound_url("http://user:pass@example.com/", false).is_err());
     }

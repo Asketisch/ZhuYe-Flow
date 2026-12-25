@@ -16,6 +16,14 @@ export interface ExecutorCatalogItem {
   default_effort: string;
   effort_levels: string[];
   models: ExecutorModelOption[];
+  supports_streaming?: boolean;
+  supports_mcp?: boolean;
+  supports_hooks?: boolean;
+  supports_effort?: boolean;
+  supports_resume?: boolean;
+  supports_readonly?: boolean;
+  supports_tool_policy?: boolean;
+  required_env_keys?: string[];
 }
 
 export interface AssistantRefItem {
@@ -326,11 +334,14 @@ export interface RunnerTaskItem {
   id: string;
   runner_id: string;
   run_id?: string | null;
-  kind: string;
+  action: string;
+  kind?: string;
   status: string;
   payload: Record<string, unknown>;
   result: Record<string, unknown>;
+  error?: string | null;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface KnowledgeUsageItem {
@@ -364,6 +375,7 @@ export interface DomainAssignmentItem {
 
 // ── 模型费率卡与成本核算投影 ─────────────────────────────────────────────
 export interface ModelPricingItem {
+  id?: string;
   provider: string;
   model: string;
   input_per_m_usd: number;
@@ -481,24 +493,24 @@ export interface SandboxProfileItem {
 }
 
 export interface SandboxRuntimeSnapshot {
-  state?: string;
-  running?: boolean;
-  paused?: boolean;
+  container_id?: string | null;
+  container_name?: string | null;
+  state?: string | null;
+  health_status?: string | null;
   oom_killed?: boolean;
-  exit_code?: number;
   restart_count?: number;
-  health_status?: string;
-  image?: string;
-  image_id?: string;
-  spec_hash?: string;
+  exit_code?: number | null;
+  image_digest?: string | null;
+  spec_hash?: string | null;
   drifted?: boolean;
-  started_at?: string | null;
-  user?: string | null;
   network_mode?: string | null;
+  user?: string | null;
   read_only_rootfs?: boolean;
-  mounts?: Array<{ source?: string; target?: string; read_only?: boolean }>;
-  ports?: string[];
+  mounts?: import("./flow").SandboxMountSpec[];
   env_keys?: string[];
+  labels?: Record<string, string>;
+  started_at?: string | null;
+  probed_at?: string | null;
 }
 
 export interface SandboxStatsSample {
@@ -551,13 +563,18 @@ export interface SandboxRuntimeMeta {
 export interface SandboxGcReport {
   dry_run: boolean;
   total_items: number;
+  total_bytes_reclaimed?: number;
+  skipped_active?: number;
   items: Array<{
     sandbox_id?: string | null;
     target: string;
     action: string;
+    reason?: string;
+    bytes?: number;
     status?: string;
     bound_run_id?: string | null;
   }>;
+  errors?: string[];
 }
 
 export interface DockerRuntimeInfo {
@@ -581,16 +598,21 @@ export interface NodePhaseTiming {
 }
 
 export interface NodeContextReceipt {
-  role_key?: string | null;
-  rules?: string[];
-  skills?: string[];
-  mcp_servers?: string[];
-  env_keys?: string[];
+  harness?: string | null;
+  model?: string | null;
+  role_ref?: string | null;
+  rule_keys?: string[];
+  skill_keys?: string[];
+  mcp_keys?: string[];
   sandbox_driver?: string | null;
   sandbox_image?: string | null;
+  sandbox_image_digest?: string | null;
   network_mode?: string | null;
-  allowed_domains?: string[];
-  repo_instruction_files?: string[];
+  injected_env_keys?: string[];
+  injected_secret_names?: string[];
+  repo_instructions_file?: string | null;
+  repo_instructions_sha256?: string | null;
+  spec_hash?: string | null;
   [key: string]: unknown;
 }
 
@@ -614,7 +636,7 @@ export interface MacroNodeProgress {
   node_id: string;
   title: string;
   kind: string;
-  subtitle: string;
+  subtitle?: string | null;
   is_finally: boolean;
   enabled: boolean;
   status: string;
@@ -672,8 +694,9 @@ export interface RunProgressOverview {
 export interface AgentTraceItem {
   seq: number;
   kind: string;
+  event_type?: string;
   title: string;
-  detail: string;
+  detail?: string | null;
   attempt?: number | null;
   span_id?: string | null;
   parent_span_id?: string | null;

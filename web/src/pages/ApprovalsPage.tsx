@@ -61,13 +61,37 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
     app: ApprovalRecord,
     decision: "approve" | "guide" | "reject" | "submit" | "continue" | "jump",
   ) {
+    let normalizedInputs: Record<string, unknown> | undefined = inputMap[app.id];
+    const schema = app.input_schema || [];
+    if (schema.length > 0 && decision !== "reject") {
+      const merged: Record<string, unknown> = { ...(inputMap[app.id] || {}) };
+      for (const field of schema) {
+        const raw = merged[field.name] ?? field.default;
+        if (field.field_type === "json" && typeof raw === "string") {
+          const trimmed = raw.trim();
+          if (trimmed) {
+            try {
+              merged[field.name] = JSON.parse(trimmed);
+            } catch {
+              ui.error(`字段 ${field.label || field.name} 不是合法 JSON`);
+              return;
+            }
+          } else {
+            delete merged[field.name];
+          }
+        } else if (raw !== undefined) {
+          merged[field.name] = raw;
+        }
+      }
+      normalizedInputs = merged;
+    }
     setBusyId(app.id);
     try {
       await flowApi.decideApproval(app.id, {
         decision,
         feedback: feedbackMap[app.id] || undefined,
         reject_to: rejectMap[app.id] || app.reject_to || undefined,
-        input_values: inputMap[app.id],
+        input_values: normalizedInputs,
         lock_version: app.lock_version,
       });
       ui.success(`已提交 ${decision} 决策`);
@@ -181,7 +205,14 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
                 <div style={{ display: "grid", gap: "0.45rem", padding: "0.6rem", borderRadius: 8, border: "1px solid var(--border-subtle)" }}>
                   {schema.map((field) => {
                     const rowVals = inputMap[app.id] || {};
-                    const val = rowVals[field.name] ?? field.default ?? (field.field_type === "boolean" ? false : "");
+                    const val =
+                      rowVals[field.name] ??
+                      field.default ??
+                      (field.field_type === "boolean"
+                        ? false
+                        : field.field_type === "multi_select"
+                          ? []
+                          : "");
                     const setVal = (v: unknown) =>
                       setInputMap((m) => ({ ...m, [app.id]: { ...(m[app.id] || {}), [field.name]: v } }));
                     return (
@@ -190,7 +221,16 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
                           {field.label || field.name}{" "}
                           {field.required && <span style={{ color: "var(--status-danger)" }}>*</span>}
                         </span>
-                        {field.field_type === "boolean" ? (
+                        {field.field_type === "textarea" || field.field_type === "json" ? (
+                          <textarea
+                            className="zf-textarea"
+                            rows={3}
+                            style={field.field_type === "json" ? { fontFamily: "var(--font-mono)" } : undefined}
+                            placeholder={field.placeholder || (field.field_type === "json" ? '{"key":"value"}' : "")}
+                            value={typeof val === "string" ? val : JSON.stringify(val ?? "", null, 2)}
+                            onChange={(e) => setVal(e.target.value)}
+                          />
+                        ) : field.field_type === "boolean" ? (
                           <input type="checkbox" checked={Boolean(val)} onChange={(e) => setVal(e.target.checked)} />
                         ) : field.field_type === "select" ? (
                           <select className="zf-select" value={String(val)} onChange={(e) => setVal(e.target.value)}>
@@ -199,6 +239,25 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
                               <option key={opt} value={opt}>{opt}</option>
                             ))}
                           </select>
+                        ) : field.field_type === "multi_select" ? (
+                          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                            {(field.options || []).map((opt) => {
+                              const arr = Array.isArray(val) ? (val as string[]) : [];
+                              const checked = arr.includes(opt);
+                              return (
+                                <label key={opt} style={{ display: "flex", alignItems: "center", gap: 4, fontSize: "0.76rem" }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) =>
+                                      setVal(e.target.checked ? [...arr, opt] : arr.filter((x) => x !== opt))
+                                    }
+                                  />
+                                  {opt}
+                                </label>
+                              );
+                            })}
+                          </div>
                         ) : (
                           <input
                             className="zf-input"

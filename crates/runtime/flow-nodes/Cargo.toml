@@ -10,8 +10,8 @@ description = "ZhuYe-Flow L3 节点执行器抽象与内置 Task/Agent/Control �
 flow-protocol  = { workspace = true }
 flow-domain    = { workspace = true }
 flow-harness   = { workspace = true }
-zhuye-sandbox  = { workspace = true }
-zhuye-sanitize = { workspace = true }
+sandbox        = { workspace = true }
+sanitize       = { workspace = true }
 async-trait    = { workspace = true }
 chrono         = { workspace = true }
 reqwest        = { workspace = true }

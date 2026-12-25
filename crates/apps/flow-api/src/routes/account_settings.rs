@@ -3,7 +3,7 @@
 
 use axum::Json;
 use axum::extract::{Path, State};
-use flow_domain::{PlatformRole, builtin_executor_catalog, mask_secret_preview};
+use flow_domain::{builtin_executor_catalog, mask_secret_preview};
 use flow_protocol::CredentialScope;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -74,6 +74,7 @@ pub async fn update_my_preferences(
     auth: AuthUser,
     Json(prefs): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
+    crate::authz::require_jwt_session(&auth)?;
     if !prefs.is_object() {
         return Err(ApiError::BadRequest(
             "preferences 必须为 JSON 对象".to_string(),
@@ -91,6 +92,7 @@ pub async fn list_my_git_credentials(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Value>, ApiError> {
+    crate::authz::require_jwt_session(&auth)?;
     let items = state
         .storage
         .tokens_creds()
@@ -104,11 +106,13 @@ pub async fn add_my_git_credential(
     auth: AuthUser,
     Json(req): Json<SaveGitCredReq>,
 ) -> Result<Json<Value>, ApiError> {
+    crate::authz::require_jwt_session(&auth)?;
     if !matches!(req.kind.as_str(), "ssh_key" | "http_token" | "github") {
         return Err(ApiError::BadRequest(
             "kind 仅支持 ssh_key / http_token / github".to_string(),
         ));
     }
+    // 修复原因：先生成固定主键 ID 并以同一 ID 作为 AES-GCM AAD 与表主键，彻底消除解密 AAD 错配。
     let id = Uuid::new_v4();
     let sealed = state
         .vault
@@ -116,7 +120,8 @@ pub async fn add_my_git_credential(
     let row = state
         .storage
         .tokens_creds()
-        .upsert_git_credential(
+        .upsert_git_credential_with_id(
+            id,
             auth.user_id,
             &req.kind,
             req.label.trim(),
@@ -135,6 +140,7 @@ pub async fn delete_my_git_credential(
     auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    crate::authz::require_jwt_session(&auth)?;
     let ok = state
         .storage
         .tokens_creds()
@@ -151,6 +157,7 @@ pub async fn connect_github(
     auth: AuthUser,
     Json(req): Json<SaveGithubReq>,
 ) -> Result<Json<Value>, ApiError> {
+    crate::authz::require_jwt_session(&auth)?;
     if req.token.trim().is_empty() {
         return Err(ApiError::BadRequest("GitHub Token 不能为空".to_string()));
     }
@@ -183,6 +190,7 @@ pub async fn disconnect_github(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Value>, ApiError> {
+    crate::authz::require_jwt_session(&auth)?;
     state
         .storage
         .tokens_creds()
@@ -201,6 +209,8 @@ pub async fn reveal_api_token(
     auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    // 禁止使用低权限 PAT 反查并提取其他高权限 PAT 明文（仅允许交互式 JWT 会话）。
+    crate::authz::require_jwt_session(&auth)?;
     let sealed = state
         .storage
         .tokens_creds()
@@ -221,9 +231,7 @@ pub async fn disable_platform_account(
     auth: AuthUser,
     Path(uid): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅平台管理员可禁用账号".to_string()));
-    }
+    crate::authz::require_platform_admin(&auth)?;
     if uid == auth.user_id {
         return Err(ApiError::BadRequest(
             "禁止禁用当前登录管理员账号".to_string(),
@@ -238,7 +246,11 @@ pub async fn disable_platform_account(
         return Err(ApiError::NotFound("用户不存在".to_string()));
     }
     let revoked_sessions = state.storage.users().revoke_all_user_sessions(uid).await?;
-    let revoked_tokens = state.storage.users().revoke_all_user_api_tokens(uid).await?;
+    let revoked_tokens = state
+        .storage
+        .users()
+        .revoke_all_user_api_tokens(uid)
+        .await?;
     Ok(Json(json!({
         "user_id": uid,
         "is_active": false,
@@ -252,9 +264,7 @@ pub async fn enable_platform_account(
     auth: AuthUser,
     Path(uid): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅平台管理员可启用账号".to_string()));
-    }
+    crate::authz::require_platform_admin(&auth)?;
     let ok = state
         .storage
         .tokens_creds()
@@ -272,8 +282,9 @@ pub async fn reset_account_password(
     Path(uid): Path<Uuid>,
     Json(req): Json<ResetPasswordReq>,
 ) -> Result<Json<Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin && uid != auth.user_id {
-        return Err(ApiError::Forbidden("无权重置其他账号密码".to_string()));
+    crate::authz::require_jwt_session(&auth)?;
+    if uid != auth.user_id {
+        crate::authz::require_platform_admin(&auth)?;
     }
     flow_domain::validate_password_strength(&req.password).map_err(ApiError::BadRequest)?;
     let hash = hash_password(&req.password)?;
@@ -286,6 +297,11 @@ pub async fn reset_account_password(
         return Err(ApiError::NotFound("用户不存在".to_string()));
     }
     let _ = state.storage.users().revoke_all_user_sessions(uid).await?;
+    let _ = state
+        .storage
+        .users()
+        .revoke_all_user_api_tokens(uid)
+        .await?;
     Ok(Json(json!({ "reset": true, "user_id": uid })))
 }
 
@@ -303,11 +319,7 @@ pub async fn save_host_trust(
     auth: AuthUser,
     Json(req): Json<SaveHostTrustReq>,
 ) -> Result<Json<Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden(
-            "仅平台管理员可维护受信任主机".to_string(),
-        ));
-    }
+    crate::authz::require_platform_admin(&auth)?;
     if !matches!(req.kind.as_str(), "ssh" | "https") {
         return Err(ApiError::BadRequest("kind 仅支持 ssh / https".to_string()));
     }
@@ -332,11 +344,7 @@ pub async fn delete_host_trust(
     auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden(
-            "仅平台管理员可删除主机信任策略".to_string(),
-        ));
-    }
+    crate::authz::require_platform_admin(&auth)?;
     let ok = state.storage.tokens_creds().delete_host_trust(id).await?;
     if !ok {
         return Err(ApiError::NotFound("主机记录不存在".to_string()));
@@ -366,12 +374,21 @@ pub async fn list_executor_models(
             item.configured = true;
             continue;
         }
-        let has_personal = creds.iter().any(|c| {
-            c.name.eq_ignore_ascii_case(&item.id) || c.kind.eq_ignore_ascii_case(&item.id)
+        let matches_vault = creds.iter().find(|c| {
+            c.name.eq_ignore_ascii_case(&item.id)
+                || c.kind.eq_ignore_ascii_case(&item.id)
+                || item
+                    .required_env_keys
+                    .iter()
+                    .any(|ek| c.name.eq_ignore_ascii_case(ek))
         });
-        if has_personal {
+        if let Some(matched) = matches_vault {
             item.configured = true;
-            item.credential_source = "personal".to_string();
+            item.credential_source = match matched.scope.as_str() {
+                "user_personal" => "personal".to_string(),
+                "project_shared" => "project_vault".to_string(),
+                _ => "global_vault".to_string(),
+            };
         } else if prefs
             .get("executor_models")
             .and_then(|v| v.get(&item.id))
@@ -379,6 +396,13 @@ pub async fn list_executor_models(
         {
             item.configured = true;
             item.credential_source = "user_preferences".to_string();
+        } else if item
+            .required_env_keys
+            .iter()
+            .any(|ek| std::env::var(ek).ok().is_some_and(|v| !v.trim().is_empty()))
+        {
+            item.configured = true;
+            item.credential_source = "runtime_env".to_string();
         }
     }
     Ok(Json(json!({ "items": catalog })))

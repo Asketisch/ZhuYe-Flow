@@ -83,7 +83,7 @@ impl WorkspaceOpsRepo {
         Ok(WorkspaceOpRow::from_row(&row))
     }
 
-    /// Worker 原子认领下一条待处理的工作区操作（基于 `FOR UPDATE SKIP LOCKED`）。
+    /// Worker 原子认领下一条待处理（或租约超时遗留）的工作区操作（基于 `FOR UPDATE SKIP LOCKED`）。
     pub async fn claim_next_pending(&self) -> Result<Option<WorkspaceOpRow>, StorageError> {
         let mut client = self
             .pool
@@ -96,7 +96,9 @@ impl WorkspaceOpsRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let pick = tx
             .query_opt(
-                "SELECT id FROM workspace_ops WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED",
+                "SELECT id FROM workspace_ops \
+                 WHERE status = 'pending' OR (status = 'running' AND lease_until IS NOT NULL AND lease_until < NOW()) \
+                 ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED",
                 &[],
             )
             .await
@@ -109,7 +111,7 @@ impl WorkspaceOpsRepo {
         };
         let id: Uuid = id_row.get("id");
         let sql = format!(
-            "UPDATE workspace_ops SET status = 'running' WHERE id = $1 RETURNING {OP_COLS}"
+            "UPDATE workspace_ops SET status = 'running', lease_until = NOW() + INTERVAL '2 minutes' WHERE id = $1 RETURNING {OP_COLS}"
         );
         let row = tx
             .query_one(&sql, &[&id])
@@ -121,7 +123,7 @@ impl WorkspaceOpsRepo {
         Ok(Some(WorkspaceOpRow::from_row(&row)))
     }
 
-    /// 写入操作结果（成功或失败）。
+    /// 写入操作结果（成功或失败）并释放租约。
     pub async fn finish(
         &self,
         id: Uuid,
@@ -137,7 +139,7 @@ impl WorkspaceOpsRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         client
             .execute(
-                "UPDATE workspace_ops SET status = $2, result = $3, error = $4, finished_at = NOW() WHERE id = $1",
+                "UPDATE workspace_ops SET status = $2, result = $3, error = $4, lease_until = NULL, finished_at = NOW() WHERE id = $1",
                 &[&id, &status, &result, &error],
             )
             .await

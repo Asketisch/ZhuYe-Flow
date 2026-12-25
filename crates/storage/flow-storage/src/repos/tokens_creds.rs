@@ -236,7 +236,34 @@ impl TokensCredsRepo {
         secret_sealed: &str,
         key_version: i32,
     ) -> Result<UserGitCredRow, StorageError> {
-        let id = Uuid::new_v4();
+        self.upsert_git_credential_with_id(
+            Uuid::new_v4(),
+            user_id,
+            kind,
+            label,
+            host,
+            username,
+            public_key,
+            secret_sealed,
+            key_version,
+        )
+        .await
+    }
+
+    /// 使用调用方预生成的固定 UUID 写入个人 Git 凭据，确保与 AES-GCM 加密 AAD 严格一致。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_git_credential_with_id(
+        &self,
+        id: Uuid,
+        user_id: Uuid,
+        kind: &str,
+        label: &str,
+        host: &str,
+        username: &str,
+        public_key: &str,
+        secret_sealed: &str,
+        key_version: i32,
+    ) -> Result<UserGitCredRow, StorageError> {
         let client = self
             .pool
             .get()

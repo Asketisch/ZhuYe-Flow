@@ -288,24 +288,22 @@ pub fn parse_manager_decision(raw: &str) -> Result<ManagerDecision, String> {
         return Ok(dec);
     }
 
-    if let Some(start) = trimmed.find("```json") {
-        let rest = &trimmed[start + 7..];
-        if let Some(end) = rest.find("```") {
-            let candidate = rest[..end].trim();
-            if let Ok(dec) = serde_json::from_str::<ManagerDecision>(candidate) {
-                return Ok(dec);
-            }
+    // 扫描所有 Markdown 代码围栏块（支持 ```json / ```JSON / 无语言标记），避免仅看首个块而遗漏后续 JSON 决策。
+    let mut cursor = trimmed;
+    while let Some(open_pos) = cursor.find("```") {
+        let after_open = &cursor[open_pos + 3..];
+        let body_start = match after_open.find('\n') {
+            Some(nl) => &after_open[nl + 1..],
+            None => break,
+        };
+        let Some(close_pos) = body_start.find("```") else {
+            break;
+        };
+        let candidate = body_start[..close_pos].trim();
+        if let Ok(dec) = serde_json::from_str::<ManagerDecision>(candidate) {
+            return Ok(dec);
         }
-    }
-
-    if let Some(start) = trimmed.find("```") {
-        let rest = &trimmed[start + 3..];
-        if let Some(end) = rest.find("```") {
-            let candidate = rest[..end].trim();
-            if let Ok(dec) = serde_json::from_str::<ManagerDecision>(candidate) {
-                return Ok(dec);
-            }
-        }
+        cursor = &body_start[close_pos + 3..];
     }
 
     if let (Some(l), Some(r)) = (trimmed.find('{'), trimmed.rfind('}'))
@@ -328,7 +326,22 @@ pub fn validate_manager_decision(
     failed_node_id: Option<&str>,
     decision: &ManagerDecision,
 ) -> Result<(), String> {
-    let valid_ids: BTreeSet<&str> = ir.nodes.iter().map(|n| n.id.as_str()).collect();
+    let enabled_ids: BTreeSet<&str> = ir
+        .nodes
+        .iter()
+        .filter(|n| n.enabled)
+        .map(|n| n.id.as_str())
+        .collect();
+    let all_ids: BTreeSet<&str> = ir.nodes.iter().map(|n| n.id.as_str()).collect();
+    let check_enabled_target = |target: &str| -> Result<(), String> {
+        if !all_ids.contains(target) {
+            return Err(format!("目标节点 `{target}` 不存在"));
+        }
+        if !enabled_ids.contains(target) {
+            return Err(format!("目标节点 `{target}` 已禁用，禁止跳转或重试"));
+        }
+        Ok(())
+    };
 
     match trigger {
         ManagerTrigger::NodeFailed => {
@@ -352,23 +365,24 @@ pub fn validate_manager_decision(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "jump_to 决策缺少 target_node_id".to_string())?;
+                check_enabled_target(target)?;
                 if let Some(src) = failed_node_id {
-                    validate_jump_target(ir, src, target, false).map_err(|e| e.to_string())?;
-                } else if !valid_ids.contains(target) {
-                    return Err(format!("跳转目标节点 `{target}` 不存在"));
+                    // 强制校验节点配置的 allowed_jump_targets 白名单与 DAG 前置关系。
+                    validate_jump_target(ir, src, target, true).map_err(|e| e.to_string())?;
                 }
             }
             if matches!(
                 decision.action,
                 ManagerDecisionAction::RetryNode | ManagerDecisionAction::PassNode
-            ) && let Some(target) = decision
-                .target_node_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                && !valid_ids.contains(target)
-            {
-                return Err(format!("目标节点 `{target}` 不存在"));
+            ) {
+                let target = decision
+                    .target_node_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or(failed_node_id)
+                    .ok_or_else(|| "retry_node / pass_node 缺少目标节点标识".to_string())?;
+                check_enabled_target(target)?;
             }
         }
         ManagerTrigger::WorkflowCompleted => match decision.action {
@@ -404,9 +418,7 @@ pub fn validate_manager_decision(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "终态 jump_to 决策缺少 target_node_id".to_string())?;
-                if !valid_ids.contains(target) {
-                    return Err(format!("跳转目标节点 `{target}` 不存在"));
-                }
+                check_enabled_target(target)?;
             }
             other => {
                 return Err(format!("工作流结束场景不支持决策动作 `{}`", other.as_str()));

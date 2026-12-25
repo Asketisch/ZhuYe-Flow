@@ -149,7 +149,9 @@ async fn resolve_workflow_ir(
 /// 把领域链解析错误映射为仓储错误。
 fn map_chain_error(e: flow_domain::ChainResolveError) -> StorageError {
     match e {
-        flow_domain::ChainResolveError::Parse(m) => StorageError::InvalidInput(m),
+        flow_domain::ChainResolveError::Parse(m) | flow_domain::ChainResolveError::Merge(m) => {
+            StorageError::InvalidInput(m)
+        }
         flow_domain::ChainResolveError::ParentMissing(m) => {
             StorageError::NotFound(format!("缺失父蓝图 `{m}`"))
         }
@@ -159,13 +161,25 @@ fn map_chain_error(e: flow_domain::ChainResolveError) -> StorageError {
     }
 }
 
-/// 冻结工作流快照（Delta 链感知 + 目录装配，全库唯一实现）。
+/// 冻结工作流快照（已发布工作流优先取 published_revision 快照 + Delta 链感知 + 目录装配）。
 pub async fn freeze_snapshot(
     storage: &PgStorage,
     wf: &WorkflowRow,
 ) -> Result<WorkflowSnapshot, StorageError> {
-    let ir = resolve_workflow_ir(storage, wf.project_id, wf).await?;
-    let specs = load_catalog_specs(&storage.catalog(), wf.project_id).await?;
+    let effective_wf = if let Some(pub_rev) = wf.published_revision
+        && pub_rev != wf.current_revision
+        && let Some(rev_row) = storage.workflows().get_revision(wf.id, pub_rev).await?
+    {
+        WorkflowRow {
+            source_toml: rev_row.source_toml,
+            resolved_ir: rev_row.resolved_ir,
+            ..wf.clone()
+        }
+    } else {
+        wf.clone()
+    };
+    let ir = resolve_workflow_ir(storage, effective_wf.project_id, &effective_wf).await?;
+    let specs = load_catalog_specs(&storage.catalog(), effective_wf.project_id).await?;
     Ok(assemble_snapshot(ir, specs, Utc::now()))
 }
 
@@ -185,11 +199,20 @@ pub async fn extended_preflight(
     let mut role_skills = BTreeMap::new();
     let mut role_mcps = BTreeMap::new();
     let mut role_rules = BTreeMap::new();
+    let mut role_default_harnesses = BTreeMap::new();
     for (key, spec) in &specs.roles {
         available_roles.insert(key.clone());
         role_skills.insert(key.clone(), spec.skills.clone());
         role_mcps.insert(key.clone(), spec.mcp_servers.clone());
         role_rules.insert(key.clone(), spec.rules.clone());
+        if let Some(h) = spec
+            .default_harness
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            role_default_harnesses.insert(key.clone(), h.to_string());
+        }
     }
     let available_skills: BTreeSet<String> = specs.skills.keys().cloned().collect();
     let available_mcps: BTreeSet<String> = specs.mcp_servers.keys().cloned().collect();
@@ -204,13 +227,10 @@ pub async fn extended_preflight(
             .collect(),
         None => BTreeSet::new(),
     };
-    let available_sandboxes: BTreeSet<String> = storage
+    let available_sandboxes = storage
         .sandboxes()
-        .list_for_project(project_id, Some("persistent"), false, 200)
-        .await?
-        .into_iter()
-        .map(|s| s.key)
-        .collect();
+        .list_visible_persistent_keys(project_id)
+        .await?;
     let available_repos = if let Some(pid) = project_id {
         let mut set = BTreeSet::new();
         for repo in storage.repositories().list_for_project(pid).await? {
@@ -229,6 +249,7 @@ pub async fn extended_preflight(
             role_skills: &role_skills,
             role_mcps: &role_mcps,
             role_rules: &role_rules,
+            role_default_harnesses: Some(&role_default_harnesses),
             available_skills: &available_skills,
             available_mcps: &available_mcps,
             available_rules: &available_rules,
@@ -259,7 +280,7 @@ pub struct LaunchRequest {
     pub sandbox_overrides: Option<serde_json::Value>,
 }
 
-/// 统一启动入口：冻结 → 预检 → 分支校验 → 落库 → 关联 → 广播 → 审计。
+/// 统一启动入口：冻结 → 预检 → 分支校验 → 原子落库 → 广播 → 审计。
 pub async fn launch_run(
     storage: &PgStorage,
     req: LaunchRequest,
@@ -301,9 +322,10 @@ pub async fn launch_run(
     let snap_json = serde_json::to_value(&snapshot)
         .map_err(|e| StorageError::Backend(format!("序列化快照失败: {e}")))?;
 
-    let run = storage
+    // 单语句原子落库 Run 与 Git/Issue/沙箱覆写字段，消除 Worker 认领半初始化 Run 的竞态窗口。
+    let final_run = storage
         .runs()
-        .create_run(
+        .create_run_complete(
             wf.project_id,
             wf.id,
             rev,
@@ -312,29 +334,14 @@ pub async fn launch_run(
             snap_json,
             inputs,
             req.variables,
+            req.repository_id,
+            req.base_branch.as_deref(),
+            req.work_branch.as_deref(),
+            req.issue_id,
+            req.sandbox_overrides.as_ref(),
         )
         .await?;
 
-    if req.repository_id.is_some() || req.base_branch.is_some() || req.work_branch.is_some() {
-        storage
-            .runs()
-            .set_git_context(
-                run.id,
-                req.repository_id,
-                req.base_branch.as_deref(),
-                req.work_branch.as_deref(),
-                None,
-            )
-            .await?;
-    }
-    if let Some(iid) = req.issue_id {
-        storage.runs().set_issue_id(run.id, iid).await?;
-    }
-    if let Some(ref patch) = req.sandbox_overrides {
-        storage.runs().set_sandbox_overrides(run.id, patch).await?;
-    }
-
-    let final_run = storage.runs().get_by_id(run.id).await?.unwrap_or(run);
     let _ = storage.event_bus().notify_run_queued().await;
     let _ = storage
         .ops()

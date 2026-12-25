@@ -180,6 +180,56 @@ pub struct AgentRoleSpec {
     pub hooks: Vec<AgentHookSpec>,
 }
 
+/// 自定义外部 CLI Harness 配置规格（支持零改代码接入团队自研或新兴 Agent CLI）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomHarnessSpec {
+    /// 执行器唯一标识（如 `aider` / `my-agent`）。
+    pub id: String,
+    /// 前端展示名称。
+    pub display_name: String,
+    /// 可执行文件名或绝对路径。
+    pub binary: String,
+    /// 参数模板列表（支持 `{{prompt}}`、`{{model}}`、`{{effort}}`、`{{mcp_config}}`、`{{workspace}}`、`{{resume_session_id}}`）。
+    #[serde(default)]
+    pub args_template: Vec<String>,
+    /// 提示词投递方式：`arg`（默认）| `stdin` | `file`。
+    #[serde(default = "default_prompt_mode")]
+    pub prompt_mode: String,
+    /// MCP 配置文件物化格式：`claude_json`（默认）| `codex_toml` | `opencode_json` | `none`。
+    #[serde(default = "default_mcp_config_mode")]
+    pub mcp_config_mode: String,
+    /// 输出流解析格式：`generic_jsonl`（默认）| `claude_stream_json` | `codex_jsonl` | `plain_text`。
+    #[serde(default = "default_stream_parser")]
+    pub stream_parser: String,
+    /// 可选：只读模式追加参数（如 `--read-only`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readonly_flag: Option<String>,
+    /// 可选：模型参数标志（如 `--model`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_flag: Option<String>,
+    /// 可选：推理强度参数标志（如 `--effort`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_flag: Option<String>,
+    /// 所需 API Key / 凭据环境变量名提示列表。
+    #[serde(default)]
+    pub required_env_keys: Vec<String>,
+    /// 推荐默认模型清单。
+    #[serde(default)]
+    pub default_models: Vec<String>,
+}
+
+fn default_prompt_mode() -> String {
+    "arg".to_string()
+}
+
+fn default_mcp_config_mode() -> String {
+    "claude_json".to_string()
+}
+
+fn default_stream_parser() -> String {
+    "generic_jsonl".to_string()
+}
+
 /// 平台支持的执行器（Harness）目录——单一事实源。
 ///
 /// `(id, 展示名, 是否进程内)`。flow-harness 的 `HarnessRegistry::with_defaults`
@@ -192,12 +242,14 @@ pub const SUPPORTED_HARNESSES: &[(&str, &str, bool)] = &[
     ("codex", "Codex CLI", false),
     ("cursor", "Cursor Agent CLI", false),
     ("opencode", "OpenCode CLI", false),
+    ("gemini-cli", "Gemini CLI", false),
     ("codebuddy", "CodeBuddy CLI", false),
     ("kimi-code", "Kimi Code CLI", false),
     ("deepseek", "DeepSeek CLI", false),
     ("pi", "Pi Coding Agent CLI", false),
     ("antigravity", "Antigravity CLI", false),
     ("zcode", "ZCode CLI", false),
+    ("acp", "ACP 通用协议 Agent", false),
 ];
 
 /// 支持的执行器标识集合（预检与目录派生用）。

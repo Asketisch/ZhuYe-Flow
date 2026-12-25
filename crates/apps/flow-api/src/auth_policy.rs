@@ -42,9 +42,15 @@ impl RateLimiter {
         if map.len() > 8192 {
             let w = self.window;
             map.retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) <= w));
+            if map.len() > 16_384 && !map.contains_key(key) {
+                return false;
+            }
         }
         let q = map.entry(key.to_string()).or_default();
-        while q.front().is_some_and(|t| now.duration_since(*t) > self.window) {
+        while q
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > self.window)
+        {
             q.pop_front();
         }
         if q.len() >= self.max_hits {
@@ -65,17 +71,31 @@ fn login_limiter() -> &'static RateLimiter {
     L.get_or_init(|| RateLimiter::new(60, max_hits))
 }
 
+fn public_endpoint_limiter() -> &'static RateLimiter {
+    static L: OnceLock<RateLimiter> = OnceLock::new();
+    L.get_or_init(|| RateLimiter::new(60, 60))
+}
+
+fn trust_proxy_headers() -> bool {
+    matches!(
+        std::env::var("ZHUYE_FLOW_TRUST_PROXY").as_deref(),
+        Ok("1") | Ok("true") | Ok("TRUE")
+    )
+}
+
 fn extract_client_key(headers: &HeaderMap, peer: Option<IpAddr>) -> String {
-    if let Some(xff) = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    // 仅在显式配置受信任反向代理时采信 X-Forwarded-For，防止伪造头绕过限流。
+    if trust_proxy_headers()
+        && let Some(xff) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     {
         return xff.to_string();
     }
-    peer.map_or_else(|| "unknown".to_string(), |ip| ip.to_string())
+    peer.map_or_else(|| "direct".to_string(), |ip| ip.to_string())
 }
 
 /// 对登录 / 注册 / 刷新接口执行滑窗限流，超限时返回 `429 Too Many Requests`。
@@ -98,6 +118,22 @@ pub(crate) fn enforce_auth_rate_limit(
                 "该账号认证尝试过于频繁，请稍后再试".to_string(),
             ));
         }
+    }
+    Ok(())
+}
+
+/// 对 Webhook 触发与 Runner 注册等公开接口执行滑窗限流。
+pub(crate) fn enforce_public_rate_limit(
+    action: &str,
+    headers: &HeaderMap,
+    resource_key: &str,
+) -> Result<(), ApiError> {
+    let client_ip = extract_client_key(headers, None);
+    let key = format!("{action}:{client_ip}:{resource_key}");
+    if !public_endpoint_limiter().check_and_record(&key) {
+        return Err(ApiError::TooManyRequests(
+            "请求过于频繁，请稍后再试".to_string(),
+        ));
     }
     Ok(())
 }

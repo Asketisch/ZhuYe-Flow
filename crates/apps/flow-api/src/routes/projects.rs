@@ -3,7 +3,7 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use flow_domain::{PlatformRole, RbacAction};
+use flow_domain::RbacAction;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -39,12 +39,32 @@ pub async fn list_projects(
     auth: AuthUser,
     Query(q): Query<ListProjectsQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let is_admin = auth.platform_role == PlatformRole::PlatformAdmin;
-    let items = state
+    let is_admin = crate::authz::require_platform_admin(&auth).is_ok();
+    let discover = q.discover && auth.token_project_id.is_none();
+    let mut items = state
         .storage
         .projects()
-        .list_for_user_filtered(auth.user_id, is_admin, q.include_archived, q.discover)
+        .list_for_user_filtered(auth.user_id, is_admin, q.include_archived, discover)
         .await?;
+    if let Some(bound_pid) = auth.token_project_id {
+        items.retain(|p| p.id == bound_pid);
+    }
+    // 发现模式下对非成员项目剥离敏感 settings，避免跨项目泄露自定义配置。
+    if discover && !is_admin {
+        let mine: std::collections::HashSet<Uuid> = state
+            .storage
+            .projects()
+            .list_for_user(auth.user_id, false)
+            .await?
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        for p in &mut items {
+            if !mine.contains(&p.id) {
+                p.settings = serde_json::json!({});
+            }
+        }
+    }
     Ok(Json(serde_json::json!({ "items": items })))
 }
 
@@ -53,6 +73,18 @@ pub async fn create_project(
     auth: AuthUser,
     Json(req): Json<CreateProjectReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    if auth.token_project_id.is_some() {
+        return Err(ApiError::Forbidden(
+            "项目限定 Token 不允许创建新项目".to_string(),
+        ));
+    }
+    if let Some(scopes) = &auth.token_scopes
+        && !flow_domain::pat_scope_allows(Some(scopes.as_slice()), "admin")
+    {
+        return Err(ApiError::Forbidden(
+            "当前 PAT 缺少创建项目所需的 admin 权限范围".to_string(),
+        ));
+    }
     if req.slug.trim().is_empty() || req.name.trim().is_empty() {
         return Err(ApiError::BadRequest("slug 与 name 不能为空".to_string()));
     }
@@ -170,11 +202,7 @@ pub async fn list_platform_users(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden(
-            "仅平台管理员可查看用户目录".to_string(),
-        ));
-    }
+    crate::authz::require_platform_admin(&auth)?;
     let users = state.storage.users().list_users().await?;
     Ok(Json(serde_json::json!({ "items": users })))
 }

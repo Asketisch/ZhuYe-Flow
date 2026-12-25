@@ -1,14 +1,10 @@
 //! Run 精细控制与导出接口（长轮询等待、手动放行、单节点重试、指定节点重跑、直接审批/驳回、删除、日志导出与产物预览）。
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::time::Duration;
 
 use axum::Json;
-use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, header};
-use axum::response::Response;
 use flow_domain::{
     RbacAction, compute_rework_reset_set, validate_and_normalize_inputs, validate_jump_target,
 };
@@ -20,6 +16,9 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::error::ApiError;
+pub use crate::routes::run_exports::{
+    LogsExportQuery, download_artifact, download_run_logs_txt, preview_artifact,
+};
 use crate::routes::runs::load_authorized_run;
 
 #[derive(Deserialize)]
@@ -52,11 +51,6 @@ pub struct RunApprovalReq {
     pub node_id: Option<String>,
     #[serde(default)]
     pub values: Option<BTreeMap<String, serde_json::Value>>,
-}
-
-#[derive(Deserialize)]
-pub struct LogsExportQuery {
-    pub node_id: Option<String>,
 }
 
 /// 长轮询等待 Run 离开纯执行状态（达到终态或停在审批/暂停），单次最多等待 25 秒。
@@ -277,14 +271,19 @@ pub async fn decide_run_approval(
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     }
 
-    let input_json = if let Some(vals) = req.values.as_ref() {
-        let schema: Vec<InputFieldSpec> =
-            serde_json::from_value(pending.input_schema.clone()).unwrap_or_default();
+    let schema: Vec<InputFieldSpec> =
+        serde_json::from_value(pending.input_schema.clone()).unwrap_or_default();
+    let input_json = if matches!(decision, "approve" | "submit" | "continue")
+        && (!schema.is_empty() || req.values.is_some())
+    {
+        // 修复原因：即使未传 `values` 也必须针对必填 `input_schema` 执行校验，防空载荷绕过表单必填约束。
+        let empty = BTreeMap::new();
+        let vals = req.values.as_ref().unwrap_or(&empty);
         let validated =
             validate_and_normalize_inputs(&schema, vals).map_err(ApiError::BadRequest)?;
         Some(serde_json::json!(validated.values))
     } else {
-        None
+        req.values.as_ref().map(|vals| serde_json::json!(vals))
     };
 
     let updated = state
@@ -348,143 +347,4 @@ pub async fn delete_run(
     load_authorized_run(&state, &auth, run_id, RbacAction::TriggerAndOperateRun).await?;
     state.storage.runs().delete_terminal_run(run_id).await?;
     Ok(Json(serde_json::json!({ "deleted": true })))
-}
-
-/// 导出格式化纯文本完整运行日志（`logs.txt`）。
-pub async fn download_run_logs_txt(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(run_id): Path<Uuid>,
-    Query(q): Query<LogsExportQuery>,
-) -> Result<Response, ApiError> {
-    let run = load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject).await?;
-    let events = state
-        .storage
-        .runs()
-        .list_events_filtered(run_id, q.node_id.as_deref(), None, 0, 5000)
-        .await?;
-
-    let mut out = String::new();
-    let _ = writeln!(out, "# ZhuYe-Flow Run {run_id} ({})", run.status);
-    let _ = writeln!(out, "# Created: {}\n", run.created_at.to_rfc3339());
-    for ev in events {
-        let node = ev.node_id.as_deref().unwrap_or("-");
-        let stream_tag = ev.stream.as_deref().unwrap_or("-");
-        let trunc_tag = if ev.truncated { " [TRUNCATED]" } else { "" };
-        let body = ev
-            .payload
-            .get("line")
-            .or_else(|| ev.payload.get("text"))
-            .or_else(|| ev.payload.get("delta"))
-            .or_else(|| ev.payload.get("stdout"))
-            .or_else(|| ev.payload.get("stderr"))
-            .or_else(|| ev.payload.get("reason"))
-            .and_then(|v| v.as_str())
-            .map_or_else(
-                || serde_json::to_string(&ev.payload).unwrap_or_default(),
-                ToString::to_string,
-            );
-        let _ = writeln!(
-            out,
-            "[{}] [{}] [{}] [{}]{trunc_tag} {}: {}",
-            ev.created_at.to_rfc3339(),
-            ev.category,
-            node,
-            stream_tag,
-            ev.event_type,
-            body
-        );
-    }
-
-    let mut resp = Response::new(Body::from(out.into_bytes()));
-    *resp.status_mut() = StatusCode::OK;
-    resp.headers_mut().insert(
-        header::CONTENT_TYPE,
-        "text/plain; charset=utf-8".parse().unwrap(),
-    );
-    resp.headers_mut().insert(
-        header::CONTENT_DISPOSITION,
-        format!("attachment; filename=\"run-{run_id}-logs.txt\"")
-            .parse()
-            .unwrap(),
-    );
-    Ok(resp)
-}
-
-/// 在线安全预览产物文件内容（带 inline disposition、Content-Type 与防 XSS CSP）。
-pub async fn preview_artifact(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(artifact_id): Path<Uuid>,
-) -> Result<Response, ApiError> {
-    let row = state
-        .storage
-        .artifacts()
-        .get_by_id(artifact_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("产物不存在".to_string()))?;
-    load_authorized_run(&state, &auth, row.run_id, RbacAction::ReadProject).await?;
-    let bytes = state
-        .storage
-        .blob_store()
-        .read_uri(&row.storage_uri)
-        .await?;
-
-    let content_type = if row.relative_path.ends_with(".html") {
-        "text/html; charset=utf-8"
-    } else if row.relative_path.ends_with(".svg") {
-        "image/svg+xml; charset=utf-8"
-    } else if row.relative_path.ends_with(".json") {
-        "application/json; charset=utf-8"
-    } else if row.media_type.contains("charset") {
-        row.media_type.as_str()
-    } else if row.media_type.starts_with("text/") {
-        "text/plain; charset=utf-8"
-    } else {
-        row.media_type.as_str()
-    };
-
-    let mut resp = Response::new(Body::from(bytes));
-    *resp.status_mut() = StatusCode::OK;
-    if let Ok(ct) = content_type.parse() {
-        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
-    }
-    resp.headers_mut()
-        .insert(header::CONTENT_DISPOSITION, "inline".parse().unwrap());
-    resp.headers_mut()
-        .insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
-    resp.headers_mut().insert(
-        header::CONTENT_SECURITY_POLICY,
-        "sandbox allow-same-origin; default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:;"
-            .parse()
-            .unwrap(),
-    );
-    Ok(resp)
-}
-
-/// 下载运行产物原始字节流。
-pub async fn download_artifact(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(artifact_id): Path<Uuid>,
-) -> Result<Response, ApiError> {
-    let row = state
-        .storage
-        .artifacts()
-        .get_by_id(artifact_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("产物不存在".to_string()))?;
-    load_authorized_run(&state, &auth, row.run_id, RbacAction::ReadProject).await?;
-    let bytes = state
-        .storage
-        .blob_store()
-        .read_uri(&row.storage_uri)
-        .await?;
-
-    let mut resp = Response::new(Body::from(bytes));
-    *resp.status_mut() = StatusCode::OK;
-    if let Ok(ct) = row.media_type.parse() {
-        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
-    }
-    Ok(resp)
 }

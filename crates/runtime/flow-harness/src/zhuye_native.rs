@@ -8,16 +8,28 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use flow_protocol::{AgentRoleSpec, SkillSpec, TokenUsage, from_zhuye_event};
 use zhuye::{Submission, Zhuye};
 use zhuye_hooks::builtins::PlanModeGate;
-use zhuye_protocol::EventMsg;
+use zhuye_protocol::{AbortReason, EventMsg, ReasoningEffortMirror, ThreadId};
 use zhuye_sanitize::redact_string;
 
 use crate::zhuye_tools::{SubmitGateResultTool, SubmitManagerDecisionTool, WorkflowGetVarTool};
 use crate::{AgentHarness, HarnessCapabilities, HarnessError, HarnessInvocation, HarnessOutcome};
+
+/// 工作流节点执行期间默认禁用的上游交互/自驱后台插件（保留 `plan-mode` 以支撑只读模式拦截）。
+const NON_NODE_DISABLED_PLUGINS: &[&str] = &[
+    "goal-mode",
+    "goal-queue",
+    "workflow-dag",
+    "arena",
+    "btw",
+    "skill-curator",
+    "notes-recall",
+];
 
 /// 基于 `zhuye` crate 的进程内原生 Harness。
 #[derive(Debug, Default)]
@@ -121,7 +133,11 @@ async fn materialize_skills(skills: &[SkillSpec], dir: &Path) -> Result<bool, Ha
     Ok(true)
 }
 
-fn apply_tool_policy(agent: &Zhuye, role: Option<&AgentRoleSpec>, readonly: bool) -> Vec<String> {
+pub(crate) fn apply_tool_policy(
+    agent: &Zhuye,
+    role: Option<&AgentRoleSpec>,
+    readonly: bool,
+) -> Vec<String> {
     let tools = agent.thread().tools();
     let protected: HashSet<&'static str> = [
         "submit_gate_result",
@@ -130,6 +146,10 @@ fn apply_tool_policy(agent: &Zhuye, role: Option<&AgentRoleSpec>, readonly: bool
     ]
     .into_iter()
     .collect();
+    // 只读节点下禁止 Agent 调用 Plan 切换/写入工具，避免自行退出 PlanMode 解除写拦截。
+    let readonly_blocked: HashSet<&'static str> = ["EnterPlanMode", "ExitPlanMode", "PlanWrite"]
+        .into_iter()
+        .collect();
     let allowed: HashSet<&str> = role
         .map(|r| r.allowed_tools.iter().map(String::as_str).collect())
         .unwrap_or_default();
@@ -150,7 +170,8 @@ fn apply_tool_policy(agent: &Zhuye, role: Option<&AgentRoleSpec>, readonly: bool
             remove = true;
         }
         if !remove && effective_readonly {
-            let is_ro = tools.get(&name).is_some_and(|t| t.is_read_only());
+            let is_ro = !readonly_blocked.contains(name.as_str())
+                && tools.get(&name).is_some_and(|t| t.is_read_only());
             if !is_ro {
                 remove = true;
             }
@@ -174,6 +195,17 @@ impl AgentHarness for ZhuYeNativeHarness {
             supports_streaming: true,
             supports_mcp: true,
             supports_hooks: true,
+            supports_effort: true,
+            supports_resume: true,
+            supports_readonly: true,
+            supports_tool_policy: true,
+            required_env_keys: vec![
+                "OPENAI_API_KEY".to_string(),
+                "ANTHROPIC_API_KEY".to_string(),
+                "GEMINI_API_KEY".to_string(),
+                "GOOGLE_API_KEY".to_string(),
+                "OLLAMA_HOST".to_string(),
+            ],
         }
     }
 
@@ -199,6 +231,9 @@ impl AgentHarness for ZhuYeNativeHarness {
 /// 在当前进程内直接运行 `ZhuYe` 原生 Agent（亦供容器内 `flow-sandbox-exec agent` 复用）。
 pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutcome, HarnessError> {
     let started = std::time::Instant::now();
+    // 执行角色级 session_start 生命周期钩子
+    crate::hook_runner::run_role_hooks(&inv, "session_start", &[]).await?;
+
     let model = inv
         .model
         .clone()
@@ -213,20 +248,52 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
     let effective_readonly = inv.readonly || inv.role.as_ref().is_some_and(|r| r.readonly);
     let prompt = compose_system_prompt(&inv);
 
+    // 在 ZhuyeBuilder::build() 前构建模型注册表，避免仅凭 Vault 注入 API Key 时报 NoProvider。
+    let registry = crate::native_endpoints::build_native_registry(&model, &inv.env)?;
+
+    let disabled_plugins: Vec<String> = NON_NODE_DISABLED_PLUGINS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     let mut builder = Zhuye::builder(model.clone())
         .workspace(&inv.workspace_dir)
         .approvals(false)
+        .plan_mode(effective_readonly)
+        .with_disabled_plugins(disabled_plugins)
+        .with_model_registry(registry)
         .cancel_token(inv.cancel.clone())
-        .with_rollout_dir(rollout_dir)
+        .with_rollout_dir(&rollout_dir)
         .with_traces_dir(traces_dir);
     if has_skills {
         builder = builder.with_skills_dir(&skills_dir);
+    }
+    if let Some(raw_sid) = inv
+        .resume_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Ok(uuid) = uuid::Uuid::parse_str(raw_sid)
+    {
+        builder = builder.resume(ThreadId(uuid));
     }
     let agent = builder
         .build()
         .map_err(|e| HarnessError::Init(e.to_string()))?;
 
-    crate::native_endpoints::apply_custom_endpoints(agent.thread().registry(), &model, &inv.env)?;
+    // 将节点级推理强度（low/medium/high/xhigh/max/ultra）透传至原生 AgentConfig。
+    if let Some(raw_effort) = inv
+        .effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match raw_effort.parse::<ReasoningEffortMirror>() {
+            Ok(effort) => agent.thread().config().set_effort(effort),
+            Err(err) => {
+                tracing::warn!(effort = %raw_effort, error = %err, "忽略非法推理强度 effort 参数");
+            }
+        }
+    }
 
     let tools_reg = agent.thread().tools();
     tools_reg.register_with_source(
@@ -244,7 +311,9 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
     {
         tools_reg.register_with_source(
             zhuye_tools::ToolSource::Runtime,
-            Arc::new(SubmitManagerDecisionTool::new(std::path::PathBuf::from(dec_path))),
+            Arc::new(SubmitManagerDecisionTool::new(std::path::PathBuf::from(
+                dec_path,
+            ))),
         );
     }
     if !inv.mcp_servers.is_empty() {
@@ -255,31 +324,41 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
 
     let retained_tools = apply_tool_policy(&agent, inv.role.as_ref(), effective_readonly);
     if effective_readonly {
+        // 先卸载 plan-mode 插件挂载的默认 PlanModeGate，再替换为包含工作流宿主工具的白名单实例，
+        // 避免默认白名单误拦 submit_gate_result / workflow_get_var / submit_manager_decision。
+        agent.thread().hook_engine().unregister("plan_mode_gate");
         agent
             .thread()
             .register_hook(PlanModeGate::with_allowlist(retained_tools));
     }
 
-    let mut stream = agent.submit(Submission::user_input(prompt)).await;
+    let mut stream = agent
+        .submit_with_session(Submission::user_input(prompt))
+        .await;
     let mut final_output = String::new();
     let mut streamed_buffer = String::new();
     let mut per_call_usage = TokenUsage::default();
     let mut turn_total_usage = TokenUsage::default();
     let mut tool_call_count = 0u64;
     let mut turn_count = 0u64;
+    let mut session_tid: Option<ThreadId> = agent.thread().config().session_id;
+    let mut abort_err: Option<HarnessError> = None;
 
     while let Some(ev) = stream.next().await {
         if inv.cancel.is_cancelled() {
-            return Err(HarnessError::Cancelled);
+            abort_err = Some(HarnessError::Cancelled);
+            break;
         }
         match &ev.msg {
+            EventMsg::SessionConfigured(sc) => {
+                session_tid = Some(sc.session_id);
+            }
             EventMsg::AgentMessage(msg) => final_output = msg.text.clone(),
             EventMsg::AgentMessageDelta(delta) => streamed_buffer.push_str(&delta.delta),
             EventMsg::AgentMessageReset(_) => streamed_buffer.clear(),
             EventMsg::ToolCallBegin(_) => tool_call_count += 1,
             EventMsg::TurnStarted(_) => turn_count += 1,
             EventMsg::TokenCount(tc) => {
-                // 注：上游 zhuye-protocol::TokenCountEvent 暂未暴露 reasoning_tokens 字段。
                 let delta = TokenUsage {
                     input_tokens: u64::from(tc.input_tokens),
                     output_tokens: u64::from(tc.output_tokens),
@@ -287,8 +366,8 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
                     cache_write_tokens: u64::from(tc.cache_write_tokens),
                     reasoning_tokens: 0,
                     cost_usd: tc.cost_usd.unwrap_or(0.0),
-                    provider: String::new(),
-                    model: String::new(),
+                    provider: tc.provider.clone().unwrap_or_default(),
+                    model: tc.model.clone().unwrap_or_default(),
                 };
                 if tc.turn_total {
                     turn_total_usage.add_assign(&delta);
@@ -296,14 +375,57 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
                     per_call_usage.add_assign(&delta);
                 }
             }
+            EventMsg::TurnAborted(ab) => {
+                let _ = inv
+                    .event_tx
+                    .send(from_zhuye_event(inv.run_id, &inv.node_id, &ev))
+                    .await;
+                abort_err = Some(match &ab.reason {
+                    AbortReason::UserInterrupt | AbortReason::Shutdown => HarnessError::Cancelled,
+                    AbortReason::Error { code, message } => {
+                        HarnessError::Execution(format!("Turn 中止 [{code}]: {message}"))
+                    }
+                });
+                break;
+            }
             EventMsg::Error(err) => {
-                let _ = inv.event_tx.send(from_zhuye_event(inv.run_id, &inv.node_id, &ev)).await;
-                return Err(HarnessError::Execution(err.message.clone()));
+                let _ = inv
+                    .event_tx
+                    .send(from_zhuye_event(inv.run_id, &inv.node_id, &ev))
+                    .await;
+                abort_err = Some(HarnessError::Execution(err.message.clone()));
+                break;
             }
             _ => {}
         }
-        let _ = inv.event_tx.send(from_zhuye_event(inv.run_id, &inv.node_id, &ev)).await;
+        let _ = inv
+            .event_tx
+            .send(from_zhuye_event(inv.run_id, &inv.node_id, &ev))
+            .await;
     }
+
+    // 显式关闭 AgentThread，确保后台任务/子代理收尾且 JSONL rollout 刷盘完毕。
+    let _ = agent
+        .thread()
+        .shutdown_and_wait(Duration::from_secs(5))
+        .await;
+
+    if let Some(err) = abort_err {
+        let _ = crate::hook_runner::run_role_hooks(
+            &inv,
+            "stop",
+            &[("ZHUYE_FLOW_STOP_STATUS", "failed")],
+        )
+        .await;
+        return Err(err);
+    }
+
+    let _ = crate::hook_runner::run_role_hooks(
+        &inv,
+        "stop",
+        &[("ZHUYE_FLOW_STOP_STATUS", "succeeded")],
+    )
+    .await;
 
     if final_output.is_empty() {
         final_output = streamed_buffer;
@@ -313,6 +435,15 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
     } else {
         turn_total_usage
     };
+
+    let rollout_uri = session_tid
+        .and_then(|sid| {
+            zhuye::find_file_by_session_id(&rollout_dir, &sid)
+                .ok()
+                .flatten()
+        })
+        .map(|p| p.to_string_lossy().into_owned());
+
     Ok(HarnessOutcome {
         final_output: redact_string(&final_output),
         usage,
@@ -320,127 +451,11 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
         tool_call_count,
         turn_count,
         duration_ms: started.elapsed().as_millis() as u64,
-        session_id: None,
-        rollout_uri: None,
+        session_id: session_tid.map(|id| id.to_string()),
+        rollout_uri,
     })
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-
-    use flow_protocol::GateDecision;
-    use tokio::sync::mpsc;
-    use tokio_util::sync::CancellationToken;
-    use uuid::Uuid;
-
-    use super::*;
-    use crate::MemoryGateSink;
-
-    #[tokio::test]
-    async fn readonly_role_prunes_write_tools_and_keeps_workflow_tools() {
-        let dir = tempfile::tempdir().unwrap();
-        let agent = Zhuye::builder("mock")
-            .workspace(dir.path())
-            .approvals(false)
-            .build()
-            .unwrap();
-        let sink = Arc::new(MemoryGateSink::new());
-        agent
-            .thread()
-            .tools()
-            .register(Arc::new(SubmitGateResultTool::new(sink)));
-        agent
-            .thread()
-            .tools()
-            .register(Arc::new(WorkflowGetVarTool::new(BTreeMap::new())));
-        agent
-            .thread()
-            .tools()
-            .register(Arc::new(SubmitManagerDecisionTool::new(
-                dir.path().join("manager_decision.json"),
-            )));
-
-        let retained = apply_tool_policy(&agent, None, true);
-        assert!(retained.contains(&"submit_gate_result".to_string()));
-        assert!(retained.contains(&"workflow_get_var".to_string()));
-        assert!(retained.contains(&"submit_manager_decision".to_string()));
-        assert!(!retained.contains(&"write".to_string()));
-        assert!(!retained.contains(&"edit".to_string()));
-        assert!(agent.thread().tools().get("write").is_none());
-    }
-
-    #[tokio::test]
-    async fn zhuye_native_executes_offline_with_mock_model() {
-        let dir = tempfile::tempdir().unwrap();
-        let sink = Arc::new(MemoryGateSink::new());
-        let (tx, mut rx) = mpsc::channel(64);
-
-        let inv = HarnessInvocation {
-            run_id: Uuid::new_v4(),
-            node_id: "n_zhuye".to_string(),
-            prompt: "请分析当前目录结构".to_string(),
-            workspace_dir: dir.path().to_path_buf(),
-            scratch_dir: dir.path().join(".scratch"),
-            model: Some("mock".to_string()),
-            effort: None,
-            role: Some(AgentRoleSpec {
-                key: "reviewer".to_string(),
-                name: "只读审校员".to_string(),
-                readonly: true,
-                prompt: "仅负责审校，禁止修改文件。".to_string(),
-                ..AgentRoleSpec::default()
-            }),
-            readonly: true,
-            skills: vec![SkillSpec {
-                key: "audit-skill".to_string(),
-                name: "Audit Skill".to_string(),
-                content: "Always report evidence.".to_string(),
-                files: Default::default(),
-            }],
-            mcp_servers: vec![],
-            rules: vec![],
-            docker_container: None,
-            workflow_vars: BTreeMap::from([("branch".to_string(), serde_json::json!("develop"))]),
-            env: BTreeMap::new(),
-            gate_sink: sink.clone(),
-            event_tx: tx,
-            cancel: CancellationToken::new(),
-        };
-
-        let out = ZhuYeNativeHarness::new().execute(inv).await.unwrap();
-        assert!(!out.final_output.is_empty());
-
-        let mut events = Vec::new();
-        while let Ok(ev) = rx.try_recv() {
-            events.push(ev);
-        }
-        assert!(!events.is_empty());
-
-        // 直接验证 SubmitGateResultTool 本身结构化上报链路
-        let ctx_agent = Zhuye::builder("mock")
-            .workspace(dir.path())
-            .build()
-            .unwrap();
-        let submit_tool = ctx_agent.thread().tools();
-        submit_tool.register(Arc::new(SubmitGateResultTool::new(sink.clone())));
-        let t = submit_tool.get("submit_gate_result").unwrap();
-        let mut tctx = ctx_agent.thread().config().shared_tool_context();
-        tctx.timeout = std::time::Duration::from_secs(5);
-        tctx.call_id = "c1".to_string();
-        t.execute(
-            tctx,
-            serde_json::json!({
-                "decision": "rework",
-                "reason": "发现缺少单测",
-                "route": ["fix"]
-            }),
-        )
-        .await
-        .unwrap();
-        let gate = sink.take().unwrap();
-        assert_eq!(gate.decision, GateDecision::Rework);
-        assert_eq!(gate.route, vec!["fix"]);
-    }
-}
+#[path = "zhuye_native_tests.rs"]
+mod tests;

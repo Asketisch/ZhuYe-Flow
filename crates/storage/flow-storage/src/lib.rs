@@ -108,6 +108,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "015_observability_and_steering",
         include_str!("../../../../migrations/015_observability_and_steering.sql"),
     ),
+    (
+        "016_integrity_and_leases",
+        include_str!("../../../../migrations/016_integrity_and_leases.sql"),
+    ),
 ];
 
 /// 存储层统一错误类型。

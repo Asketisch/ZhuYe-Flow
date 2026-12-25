@@ -115,7 +115,40 @@ impl KnowledgeRepo {
         credentials_sealed: Option<&str>,
         key_version: i32,
     ) -> Result<KnowledgeConnectorRow, StorageError> {
-        let id = Uuid::new_v4();
+        self.create_connector_with_id(
+            Uuid::new_v4(),
+            scope,
+            project_id,
+            owner_user_id,
+            provider,
+            name,
+            description,
+            base_url,
+            kb_id,
+            config_json,
+            credentials_sealed,
+            key_version,
+        )
+        .await
+    }
+
+    /// 使用调用方预生成的固定主键写入连接器（确保 AES-GCM AAD 与主键 UUID 一致）。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_connector_with_id(
+        &self,
+        id: Uuid,
+        scope: &str,
+        project_id: Option<Uuid>,
+        owner_user_id: Option<Uuid>,
+        provider: &str,
+        name: &str,
+        description: &str,
+        base_url: &str,
+        kb_id: &str,
+        config_json: serde_json::Value,
+        credentials_sealed: Option<&str>,
+        key_version: i32,
+    ) -> Result<KnowledgeConnectorRow, StorageError> {
         let client = self
             .pool
             .get()
@@ -275,6 +308,16 @@ impl KnowledgeRepo {
         connector_id: Option<Uuid>,
         limit: i64,
     ) -> Result<Vec<KnowledgeUsageRow>, StorageError> {
+        self.list_usage_filtered(None, connector_id, limit).await
+    }
+
+    /// 按项目与可选连接器过滤知识库使用审计记录（修复原接口将 `project_id` 错传入 `connector_id` 的缺陷）。
+    pub async fn list_usage_filtered(
+        &self,
+        project_id: Option<Uuid>,
+        connector_id: Option<Uuid>,
+        limit: i64,
+    ) -> Result<Vec<KnowledgeUsageRow>, StorageError> {
         let client = self
             .pool
             .get()
@@ -282,8 +325,14 @@ impl KnowledgeRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let rows = client
             .query(
-                "SELECT * FROM knowledge_usage_events WHERE ($1::uuid IS NULL OR connector_id = $1) ORDER BY created_at DESC LIMIT $2",
-                &[&connector_id, &limit.clamp(1, 200)],
+                r#"
+                SELECT * FROM knowledge_usage_events
+                WHERE ($1::uuid IS NULL OR project_id = $1)
+                  AND ($2::uuid IS NULL OR connector_id = $2)
+                ORDER BY created_at DESC
+                LIMIT $3
+                "#,
+                &[&project_id, &connector_id, &limit.clamp(1, 200)],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;

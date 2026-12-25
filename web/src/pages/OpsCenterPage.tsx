@@ -336,9 +336,14 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
                   runnerTasks.map((t) => (
                     <div key={t.id} style={{ padding: "0.45rem", borderRadius: 6, background: "var(--bg-subtle)", fontSize: "0.78rem" }}>
                       <div style={{ display: "flex", justifyContent: "space-between" }}>
-                        <strong>{t.kind}</strong>
+                        <strong>{t.action || t.kind || "-"}</strong>
                         <span className="zf-badge">{t.status}</span>
                       </div>
+                      {t.error && (
+                        <div style={{ fontSize: "0.72rem", color: "var(--status-danger)", marginTop: 2 }}>
+                          {t.error}
+                        </div>
+                      )}
                       <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: 2 }}>
                         {new Date(t.created_at).toLocaleString()}
                       </div>
@@ -856,8 +861,12 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
                 {p.patch_content && <DiffViewer diffText={p.patch_content} />}
 
                 <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
-                  <button className="zf-btn" onClick={() => void flowExtApi.replayProposal(p.id).then(loadAll).then(() => ui.success("历史回放完成")).catch((e) => ui.error(String(e)))}>
-                    历史回放 Replay
+                  <button
+                    className="zf-btn"
+                    disabled
+                    title="RSI 提案真实回放引擎尚未接入（后端返回 501 Not Implemented）"
+                  >
+                    历史回放 Replay（后端尚未实现）
                   </button>
                   <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
                     <input

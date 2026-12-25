@@ -133,10 +133,10 @@ pub async fn resolve_docker_image(explicit: Option<&str>) -> String {
     }
     if docker_image_exists(DEFAULT_SANDBOX_IMAGE).await {
         DEFAULT_SANDBOX_IMAGE.to_string()
-    } else if docker_image_exists(FALLBACK_SANDBOX_IMAGE).await {
-        FALLBACK_SANDBOX_IMAGE.to_string()
     } else {
-        DEFAULT_SANDBOX_IMAGE.to_string()
+        // 修复原因：`zhuye-flow-sandbox:latest` 为本地定制镜像，未发布至公网仓库；
+        // 当本机尚未构建该镜像时统一回退至可公网拉取的轻量兜底镜像 `debian:bookworm-slim`。
+        FALLBACK_SANDBOX_IMAGE.to_string()
     }
 }
 
@@ -249,6 +249,7 @@ async fn resolve_docker_mount_spec(
 /// 确保目标 Docker 沙盒容器已创建并处于运行中，返回容器 ID。
 pub async fn ensure_docker_container(
     container_name: &str,
+    sandbox_id: Option<uuid::Uuid>,
     image: &str,
     workspace_base: &Path,
     workspace_dir: &Path,
@@ -260,8 +261,15 @@ pub async fn ensure_docker_container(
     if let Some((cid, running, drifted)) =
         crate::sandbox_docker_spec::check_container_drift(container_name, &expected_hash).await
     {
-        let recreate =
+        let mut recreate =
             crate::sandbox_docker_spec::should_recreate_on_drift(spec.drift_policy, drifted)?;
+        // Allowlist 容器重启或 Worker 重启后若宿主机出口代理已失效，须重建容器以刷新代理端口与环境变量。
+        if !running
+            && spec.effective_network_mode() == flow_protocol::SandboxNetworkMode::Allowlist
+            && !crate::sandbox_egress::is_proxy_active(container_name)
+        {
+            recreate = true;
+        }
         if !recreate {
             if !running {
                 let start_out = Command::new("docker")
@@ -297,7 +305,9 @@ pub async fn ensure_docker_container(
             effective_spec.security.user = Some(format!("{uid}:{gid}"));
         }
     }
-    let egress_pair = if effective_spec.effective_network_mode() == flow_protocol::SandboxNetworkMode::Allowlist {
+    let egress_pair = if effective_spec.effective_network_mode()
+        == flow_protocol::SandboxNetworkMode::Allowlist
+    {
         crate::sandbox_egress::ensure_egress_network_and_proxy(
             container_name,
             &effective_spec.allowed_domains,
@@ -310,12 +320,14 @@ pub async fn ensure_docker_container(
     let egress_ref = egress_pair
         .as_ref()
         .map(|(net, url)| (net.as_str(), url.as_str()));
+    let sid_str = sandbox_id.map(|id| id.to_string());
     let run_args = crate::sandbox_docker_spec::build_docker_run_args(
         container_name,
         image,
         &mount_spec,
         &effective_spec,
-        None,
+        sid_str.as_deref(),
+        Some(&expected_hash),
         egress_ref,
     )?;
 
@@ -325,6 +337,9 @@ pub async fn ensure_docker_container(
         .output()
         .await?;
     if !out.status.success() {
+        if egress_pair.is_some() {
+            crate::sandbox_egress::cleanup_egress_for_container(container_name).await;
+        }
         return Err(EngineError::Execution(format!(
             "创建沙盒容器 `{container_name}` (image={image}) 失败: {}",
             String::from_utf8_lossy(&out.stderr).trim()

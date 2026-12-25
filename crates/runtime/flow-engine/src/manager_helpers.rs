@@ -334,3 +334,131 @@ pub async fn record_decision_completed(
         })
         .await;
 }
+
+/// 执行管理 Agent 发起的回跳（`trigger_jump_back` + 可选 `RollbackGit` 及汇报缓存镜像同步）。
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_manager_jump_back(
+    engine: &WorkflowEngine,
+    run_id: Uuid,
+    workflow: &flow_protocol::WorkflowIr,
+    edges: &[flow_protocol::EdgeSpec],
+    state: &mut RunRuntimeState,
+    from_node_id: &str,
+    target_id: &str,
+    decision: &ManagerDecision,
+    workspace_dir: &std::path::Path,
+    sandbox: &flow_nodes::ActiveSandbox,
+    decrypted_env: &BTreeMap<String, String>,
+    cancel: &tokio_util::sync::CancellationToken,
+    report_cache: &mut crate::report_cache::RunReportCache,
+) -> Result<(), EngineError> {
+    let _ = crate::rework::trigger_jump_back(
+        engine.storage(),
+        run_id,
+        workflow,
+        edges,
+        state,
+        from_node_id,
+        target_id,
+        &decision.reason,
+        json!([]),
+        crate::rework::JumpRequestOptions {
+            source: Some(crate::rework::JumpTriggerSource::Manager),
+            feedback: decision
+                .guidance
+                .clone()
+                .or_else(|| Some(decision.reason.clone())),
+            variables_patch: decision.variables_patch.clone(),
+            workspace_policy: decision.workspace_policy,
+            ..Default::default()
+        },
+    )
+    .await?;
+    if decision.workspace_policy != flow_protocol::WorkspaceJumpPolicy::RollbackGit {
+        return Ok(());
+    }
+    if let Some(sha) = find_git_head_sha(engine, run_id, state, target_id).await {
+        state.variables.insert(
+            "_pending_git_rollback".to_string(),
+            json!({ "target_node_id": target_id, "git_head_sha": sha }),
+        );
+    }
+    crate::rework::apply_pending_git_rollback_if_needed(
+        engine.storage(),
+        run_id,
+        state,
+        workspace_dir,
+        sandbox,
+        decrypted_env,
+        cancel,
+    )
+    .await?;
+    report_cache.resync_workspace_mirror().await;
+    Ok(())
+}
+
+/// 持久化管理 Agent 决策并广播 `manager.decided` 控制事件。
+#[allow(clippy::too_many_arguments)]
+pub async fn finalize_and_emit_manager_decision(
+    engine: &WorkflowEngine,
+    run_id: Uuid,
+    intervention_id: Uuid,
+    trigger_kind: &str,
+    decision: &ManagerDecision,
+    target_node_id: Option<&str>,
+    triggered_run_id: Option<Uuid>,
+    usage: &TokenUsage,
+) {
+    record_decision_completed(engine, intervention_id, decision, triggered_run_id, usage).await;
+    let mut payload = json!({
+        "intervention_id": intervention_id,
+        "trigger_kind": trigger_kind,
+        "action": decision.action.as_str(),
+        "reason": decision.reason,
+    });
+    if let Some(tid) = target_node_id {
+        payload["target_node_id"] = json!(tid);
+    }
+    if trigger_kind == "workflow_completed" {
+        payload["triggered_run_id"] = json!(triggered_run_id);
+    }
+    emit_flow_event(
+        engine.storage(),
+        run_id,
+        Some(MANAGER_NODE_ID),
+        FlowEventCategory::Control,
+        "manager.decided",
+        payload,
+    )
+    .await;
+}
+
+/// 若兜底策略为 `human`，创建管理 Agent 人工介入请求并返回应挂起的 `RunStatus`；否则返回 `None`。
+#[allow(clippy::too_many_arguments)]
+pub async fn maybe_create_fallback_human_request(
+    engine: &WorkflowEngine,
+    run: &RunRow,
+    node_id: &str,
+    phase: InteractionPhase,
+    attempt: i32,
+    fallback: &str,
+    reason: &str,
+    state: &mut RunRuntimeState,
+) -> Result<Option<RunStatus>, EngineError> {
+    if fallback != "human" {
+        return Ok(None);
+    }
+    let status = create_manager_human_request(
+        engine,
+        run,
+        node_id,
+        phase,
+        attempt,
+        reason,
+        &[],
+        None,
+        state,
+    )
+    .await?;
+    Ok(Some(status))
+}

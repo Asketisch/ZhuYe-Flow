@@ -190,13 +190,20 @@ export function StudioPage({
   const ui = useUiFeedback();
   const [viewMode, setViewMode] = useState<"split" | "canvas" | "toml" | "preflight">("split");
   const [selectedWfId, setSelectedWfId] = useState<string>("");
-  const [ir, setIr] = useState<WorkflowIr>(STARTER_PRESETS[0].ir);
+  const [history, setHistory] = useState<{
+    present: WorkflowIr;
+    past: WorkflowIr[];
+    future: WorkflowIr[];
+  }>({ present: STARTER_PRESETS[0].ir, past: [], future: [] });
+  const ir = history.present;
+  const past = history.past;
+  const future = history.future;
+  const setIrDirect = useCallback((next: WorkflowIr, resetHistory = false) => {
+    setHistory((h) => (resetHistory ? { present: next, past: [], future: [] } : { ...h, present: next }));
+  }, []);
   const [tomlSrc, setTomlSrc] = useState<string>("");
   const [lastEditSource, setLastEditSource] = useState<"canvas" | "toml">("canvas");
   const [dirty, setDirty] = useState(false);
-
-  const [past, setPast] = useState<WorkflowIr[]>([]);
-  const [future, setFuture] = useState<WorkflowIr[]>([]);
 
   const [revisions, setRevisions] = useState<WorkflowRevisionRecord[]>([]);
   const [compareRev, setCompareRev] = useState<WorkflowRevisionRecord | null>(null);
@@ -217,46 +224,50 @@ export function StudioPage({
   const selectedWfRecord = workflows.find((w) => w.id === selectedWfId) ?? null;
 
   const commitIr = useCallback((updater: WorkflowIr | ((prev: WorkflowIr) => WorkflowIr)) => {
-    setIr((prev) => {
-      const next = typeof updater === "function" ? updater(prev) : updater;
-      setPast((p) => [...p.slice(-24), prev]);
-      setFuture([]);
-      return next;
+    setHistory((h) => {
+      const next = typeof updater === "function" ? updater(h.present) : updater;
+      return {
+        present: next,
+        past: [...h.past.slice(-24), h.present],
+        future: [],
+      };
     });
     setLastEditSource("canvas");
     setDirty(true);
   }, []);
 
   const handleUndo = useCallback(() => {
-    setPast((p) => {
-      if (p.length === 0) return p;
-      const previous = p[p.length - 1];
-      setFuture((f) => [ir, ...f.slice(0, 24)]);
-      setIr(previous);
-      setDirty(true);
-      return p.slice(0, -1);
+    setHistory((h) => {
+      if (h.past.length === 0) return h;
+      const previous = h.past[h.past.length - 1];
+      return {
+        present: previous,
+        past: h.past.slice(0, -1),
+        future: [h.present, ...h.future.slice(0, 24)],
+      };
     });
-  }, [ir]);
+    setDirty(true);
+  }, []);
 
   const handleRedo = useCallback(() => {
-    setFuture((f) => {
-      if (f.length === 0) return f;
-      const next = f[0];
-      setPast((p) => [...p.slice(-24), ir]);
-      setIr(next);
-      setDirty(true);
-      return f.slice(1);
+    setHistory((h) => {
+      if (h.future.length === 0) return h;
+      const next = h.future[0];
+      return {
+        present: next,
+        past: [...h.past.slice(-24), h.present],
+        future: h.future.slice(1),
+      };
     });
-  }, [ir]);
+    setDirty(true);
+  }, []);
 
   function selectWorkflow(wf: WorkflowRecord) {
     setSelectedWfId(wf.id);
-    setIr(wf.resolved_ir);
+    setIrDirect(wf.resolved_ir, true);
     setTomlSrc(wf.source_toml);
-    setLastEditSource("canvas");
+    setLastEditSource(wf.extends_ref ? "toml" : "canvas");
     setDirty(false);
-    setPast([]);
-    setFuture([]);
     setSelectedNodeId(null);
     setSelectedEdgeId(null);
     setPreflight(null);
@@ -284,7 +295,7 @@ export function StudioPage({
     void flowApi
       .validateWorkflow({ project_id: activeProjectId, source_toml: importedToml.toml })
       .then((res) => {
-        setIr(res.resolved_ir);
+        setIrDirect(res.resolved_ir, true);
         setPreflight(res.preflight);
         ui.success("已从对话工作台导入 TOML 草案到 Studio 画布");
       })
@@ -292,14 +303,21 @@ export function StudioPage({
   }, [importedToml?.nonce]);
 
   const syncFromCanvas = useCallback(async (targetIr: WorkflowIr) => {
+    // 保护 extends 增量 TOML 源码：若当前未从画布修改，切换视图时不要用展开后的规范 TOML 覆写源码。
+    if (lastEditSource === "toml" && tomlSrc.trim()) {
+      return;
+    }
+    if (!dirty && tomlSrc.trim() && /^\s*extends\s*=/m.test(tomlSrc)) {
+      return;
+    }
     try {
       const res = await flowApi.validateWorkflow({ project_id: activeProjectId, ir: targetIr });
       setTomlSrc(res.canonical_toml);
       setPreflight(res.preflight);
-    } catch {
-      // 保留草稿编辑流，正式保存或点击校验时给出提示
+    } catch (e) {
+      ui.error(e instanceof Error ? e.message : String(e));
     }
-  }, [activeProjectId]);
+  }, [activeProjectId, dirty, lastEditSource, tomlSrc, ui]);
 
   async function validateCurrent() {
     try {
@@ -309,8 +327,10 @@ export function StudioPage({
           ? { project_id: activeProjectId, source_toml: tomlSrc }
           : { project_id: activeProjectId, ir },
       );
-      setIr(res.resolved_ir);
-      setTomlSrc(res.canonical_toml);
+      setIrDirect(res.resolved_ir);
+      if (!useToml || !/^\s*extends\s*=/m.test(tomlSrc)) {
+        setTomlSrc(res.canonical_toml);
+      }
       const extPref = await flowApi
         .preflightInline({ project_id: activeProjectId, source_toml: res.canonical_toml })
         .catch(() => res.preflight);
@@ -334,15 +354,16 @@ export function StudioPage({
     setBusy(true);
     try {
       const useToml = (lastEditSource === "toml" || viewMode === "toml") && tomlSrc.trim();
+      const expected_updated_at = selectedWfRecord?.updated_at;
       const payload = useToml
-        ? { project_id: activeProjectId, source_toml: tomlSrc, publish }
-        : { project_id: activeProjectId, ir, publish };
+        ? { project_id: activeProjectId, source_toml: tomlSrc, publish, expected_updated_at }
+        : { project_id: activeProjectId, ir, publish, expected_updated_at };
       const saved = await flowApi.saveWorkflow(payload);
       setSelectedWfId(saved.id);
-      setIr(saved.resolved_ir);
+      setIrDirect(saved.resolved_ir, true);
       setTomlSrc(saved.source_toml);
       setDirty(false);
-      setLastEditSource("canvas");
+      setLastEditSource(saved.extends_ref ? "toml" : "canvas");
       ui.success(publish ? `已发布修订 v${saved.current_revision}` : `已保存草稿 v${saved.current_revision}`);
       onRefresh();
       void flowApi.getWorkflowDetail(saved.id).then((d) => setRevisions(d.revisions)).catch(() => {});
@@ -392,7 +413,7 @@ export function StudioPage({
     try {
       await flowApi.deleteWorkflow(selectedWfId);
       setSelectedWfId("");
-      setIr(STARTER_PRESETS[0].ir);
+      setIrDirect(STARTER_PRESETS[0].ir, true);
       setTomlSrc("");
       setDirty(false);
       ui.success("工作流已删除");
@@ -460,13 +481,28 @@ export function StudioPage({
         ...n,
         id: swap(n.id),
         reject_to: n.reject_to ? swap(n.reject_to) : n.reject_to,
-        policy: n.policy?.reject_to ? { ...n.policy, reject_to: swap(n.policy.reject_to) } : n.policy,
+        policy: n.policy
+          ? {
+              ...n.policy,
+              reject_to: n.policy.reject_to ? swap(n.policy.reject_to) : n.policy.reject_to,
+              allowed_jump_targets: n.policy.allowed_jump_targets?.map(swap),
+            }
+          : n.policy,
       });
       return {
         ...prev,
         nodes: prev.nodes.map(mapNode),
         finally_nodes: prev.finally_nodes.map(mapNode),
         edges: prev.edges.map((e) => ({ ...e, source: swap(e.source), target: swap(e.target) })),
+        requirements: prev.requirements?.map((r) =>
+          r.node_id ? { ...r, node_id: swap(r.node_id) } : r,
+        ),
+        metadata: prev.metadata?.preview?.node_id
+          ? {
+              ...prev.metadata,
+              preview: { ...prev.metadata.preview, node_id: swap(prev.metadata.preview.node_id) },
+            }
+          : prev.metadata,
       };
     });
     setSelectedNodeId(isFinallySelected ? `finally::${newId}` : newId);
@@ -485,8 +521,13 @@ export function StudioPage({
   }
 
   function addNode(kind: NodeSpec["kind"], executor?: string) {
-    const idx = ir.nodes.length + 1;
-    const id = `${executor || kind}_${idx}`;
+    const existingIds = new Set([...ir.nodes, ...ir.finally_nodes].map((n) => n.id));
+    let idx = ir.nodes.length + 1;
+    let id = `${executor || kind}_${idx}`;
+    while (existingIds.has(id)) {
+      idx += 1;
+      id = `${executor || kind}_${idx}`;
+    }
     const nextNode: NodeSpec =
       kind === "agent"
         ? {
@@ -646,7 +687,7 @@ export function StudioPage({
             if (wf) selectWorkflow(wf);
             else {
               setSelectedWfId("");
-              setIr(STARTER_PRESETS[0].ir);
+              setIrDirect(STARTER_PRESETS[0].ir, true);
               setTomlSrc("");
               setDirty(false);
             }

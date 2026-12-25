@@ -8,7 +8,8 @@ description = "ZhuYe-Flow L1 领域内核：图校验、extends 继承、TOML �
 
 [dependencies]
 flow-protocol  = { workspace = true }
-zhuye-sanitize = { workspace = true }
+sanitize       = { workspace = true }
+zeroize        = { workspace = true }
 aes-gcm        = { workspace = true }
 chrono         = { workspace = true }
 hkdf           = { workspace = true }

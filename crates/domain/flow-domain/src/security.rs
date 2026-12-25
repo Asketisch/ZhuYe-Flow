@@ -3,10 +3,17 @@
 /// 全平台统一最小口令长度。
 pub const MIN_PASSWORD_LEN: usize = 8;
 
+/// 全平台统一最大口令长度（防止超长输入造成 Argon2 CPU DoS）。
+pub const MAX_PASSWORD_LEN: usize = 256;
+
 /// 校验口令强度（统一注册与重置入口）。
 pub fn validate_password_strength(password: &str) -> Result<(), String> {
-    if password.chars().count() < MIN_PASSWORD_LEN {
-        return Err(format!("密码长度至少 {MIN_PASSWORD_LEN} 位"));
+    let char_len = password.chars().count();
+    if password.trim().is_empty() || char_len < MIN_PASSWORD_LEN {
+        return Err(format!("密码长度至少 {MIN_PASSWORD_LEN} 位且不能为纯空白"));
+    }
+    if char_len > MAX_PASSWORD_LEN {
+        return Err(format!("密码长度不能超过 {MAX_PASSWORD_LEN} 位"));
     }
     Ok(())
 }
@@ -51,8 +58,8 @@ pub fn is_weak_or_placeholder_secret(val: &str) -> bool {
 /// 约定：
 /// - `scopes` 为 `None` 表示会话 JWT（拥有用户完整权限）；
 /// - `scopes` 含 `"*"` 或 `"admin"` 时允许全部动作；
-/// - 细分 scope：`"read"` / `"runs:read"` / `"runs:write"` / `"workflows:write"` /
-///   `"members:write"` / `"credentials:write"` / `"projects:write"` / `"project:manage"`。
+/// - 细分 scope 遵循最小权限原则：`"runs:read"`/`"workflows:write"` 等窄权限不再隐式授予全项目 `"read"`；
+/// - `"write"` 允许 `*:write` 与 `"read"`，`"read"` 允许 `*:read` 与 `"read"`。
 pub fn pat_scope_allows(scopes: Option<&[String]>, required: &str) -> bool {
     let Some(list) = scopes else {
         return true;
@@ -65,7 +72,8 @@ pub fn pat_scope_allows(scopes: Option<&[String]>, required: &str) -> bool {
         norm == "*"
             || norm == "admin"
             || norm == required
-            || (required == "read" && matches!(norm.as_str(), "read" | "runs:read" | "write" | "runs:write" | "workflows:write"))
+            || (required == "read" && matches!(norm.as_str(), "read" | "write"))
+            || (required.ends_with(":read") && matches!(norm.as_str(), "read" | "write"))
             || (required.ends_with(":write") && norm == "write")
     })
 }
@@ -77,14 +85,19 @@ mod tests {
     #[test]
     fn password_and_constant_time_and_weak_secret() {
         assert!(validate_password_strength("1234567").is_err());
+        assert!(validate_password_strength("        ").is_err());
         assert!(validate_password_strength("12345678").is_ok());
         assert!(constant_time_eq(b"abcdef", b"abcdef"));
         assert!(!constant_time_eq(b"abcdef", b"abcdeg"));
         assert!(!constant_time_eq(b"abc", b"abcd"));
         assert!(is_weak_or_placeholder_secret("dev-jwt-secret"));
-        assert!(is_weak_or_placeholder_secret("zhuye-flow-dev-master-key-change-me"));
+        assert!(is_weak_or_placeholder_secret(
+            "zhuye-flow-dev-master-key-change-me"
+        ));
         assert!(is_weak_or_placeholder_secret("short"));
-        assert!(!is_weak_or_placeholder_secret("9f4a8c12e7b53d06a1f2c8e4b7d93012"));
+        assert!(!is_weak_or_placeholder_secret(
+            "9f4a8c12e7b53d06a1f2c8e4b7d93012"
+        ));
     }
 
     #[test]
@@ -92,8 +105,12 @@ mod tests {
         assert!(pat_scope_allows(None, "admin"));
         let read_only = vec!["read".to_string()];
         assert!(pat_scope_allows(Some(&read_only), "read"));
+        assert!(pat_scope_allows(Some(&read_only), "runs:read"));
         assert!(!pat_scope_allows(Some(&read_only), "runs:write"));
         assert!(!pat_scope_allows(Some(&read_only), "workflows:write"));
+        let narrow = vec!["runs:read".to_string()];
+        assert!(!pat_scope_allows(Some(&narrow), "read"));
+        assert!(pat_scope_allows(Some(&narrow), "runs:read"));
         let empty: Vec<String> = vec![];
         assert!(!pat_scope_allows(Some(&empty), "read"));
     }

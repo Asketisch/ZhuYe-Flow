@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use flow_domain::{PlatformRole, RbacAction};
+use flow_domain::RbacAction;
 use flow_protocol::{McpServerSpec, McpTransport, RuleSpec, WorkflowIr};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -12,7 +12,9 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::{AuthUser, require_project_permission};
 use crate::error::ApiError;
-use crate::routes::catalog::{ProjectScopeQuery, resolve_workflow_input};
+use crate::routes::catalog::{
+    ProjectScopeQuery, resolve_workflow_input, validate_mcp_transport_policy,
+};
 use crate::routes::workspace::dispatch_workspace_op;
 
 #[derive(Deserialize)]
@@ -44,10 +46,7 @@ async fn require_catalog_write(
         Some(pid) => {
             require_project_permission(state, auth, pid, RbacAction::EditWorkflowAndCatalog).await
         }
-        None if auth.platform_role != PlatformRole::PlatformAdmin => Err(ApiError::Forbidden(
-            "仅平台管理员可修改全局资产".to_string(),
-        )),
-        None => Ok(()),
+        None => crate::authz::require_platform_admin(auth),
     }
 }
 
@@ -56,10 +55,11 @@ pub async fn list_rules(
     auth: AuthUser,
     Query(q): Query<ProjectScopeQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if let Some(pid) = q.project_id {
+    let effective_pid = q.project_id.or(auth.token_project_id);
+    if let Some(pid) = effective_pid {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
     }
-    let items = state.storage.catalog().list_rules(q.project_id).await?;
+    let items = state.storage.catalog().list_rules(effective_pid).await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
 
@@ -235,6 +235,7 @@ pub async fn import_mcps(
             )));
         };
 
+        validate_mcp_transport_policy(&auth, &transport)?;
         let spec = McpServerSpec {
             key,
             name,
@@ -268,7 +269,7 @@ pub async fn probe_mcp(
         "mcp",
         id,
         "probe",
-        serde_json::json!({}),
+        serde_json::json!({ "project_id": mcp.project_id }),
         Some(auth.user_id),
         20,
     )
@@ -374,13 +375,8 @@ pub async fn preflight_inline(
     auth: AuthUser,
     Json(req): Json<PreflightReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    crate::authz::require_project_or_admin(
-        &state,
-        &auth,
-        req.project_id,
-        RbacAction::ReadProject,
-    )
-    .await?;
+    crate::authz::require_project_or_admin(&state, &auth, req.project_id, RbacAction::ReadProject)
+        .await?;
     let (_, _, ir) =
         resolve_workflow_input(&state, req.project_id, req.source_toml.as_deref(), req.ir).await?;
     let report = flow_storage::run_launch::extended_preflight(

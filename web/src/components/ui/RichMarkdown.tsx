@@ -2,13 +2,16 @@ import React, { useState } from "react";
 import { IconCheck, IconCopy } from "./Icons";
 
 interface RichMarkdownProps {
-  text: string;
+  text?: string | null;
   onImportWorkflowToml?: (toml: string) => void;
   importLabel?: string;
 }
 
 function safeHref(raw: string): string | null {
   const trimmed = raw.trim();
+  if (trimmed.startsWith("//")) {
+    return null;
+  }
   if (
     trimmed.startsWith("http://") ||
     trimmed.startsWith("https://") ||
@@ -52,7 +55,7 @@ function renderInline(line: string): React.ReactNode[] {
             key={i}
             href={href}
             target={href.startsWith("http") ? "_blank" : undefined}
-            rel="noreferrer"
+            rel="noopener noreferrer"
             style={{ color: "var(--accent-amber)", textDecoration: "underline" }}
           >
             {linkMatch[1]}
@@ -147,7 +150,9 @@ function CodeFenceBlock({
 }
 
 export function RichMarkdown({ text, onImportWorkflowToml, importLabel }: RichMarkdownProps) {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const safeText = typeof text === "string" ? text : "";
+  if (!safeText) return null;
+  const lines = safeText.replace(/\r\n/g, "\n").split("\n");
   const blocks: React.ReactNode[] = [];
   let i = 0;
 

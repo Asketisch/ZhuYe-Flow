@@ -262,12 +262,16 @@ impl AssistantRepo {
         cost_usd: f64,
     ) -> Result<AssistantMessageRow, StorageError> {
         let id = Uuid::new_v4();
-        let client = self
+        let mut client = self
             .pool
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let r = client
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let r = tx
             .query_one(
                 r#"
                 INSERT INTO assistant_messages (
@@ -292,19 +296,22 @@ impl AssistantRepo {
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let _ = client
-            .execute(
-                r#"
-                UPDATE assistant_sessions
-                SET total_input_tokens = total_input_tokens + $2,
-                    total_output_tokens = total_output_tokens + $3,
-                    total_cost_usd = total_cost_usd + $4,
-                    updated_at = NOW()
-                WHERE id = $1
-                "#,
-                &[&session_id, &in_tok, &out_tok, &cost_usd],
-            )
-            .await;
+        tx.execute(
+            r#"
+            UPDATE assistant_sessions
+            SET total_input_tokens = total_input_tokens + $2,
+                total_output_tokens = total_output_tokens + $3,
+                total_cost_usd = total_cost_usd + $4,
+                updated_at = NOW()
+            WHERE id = $1
+            "#,
+            &[&session_id, &in_tok, &out_tok, &cost_usd],
+        )
+        .await
+        .map_err(|e| StorageError::Backend(e.to_string()))?;
+        tx.commit()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(AssistantMessageRow::from_row(&r))
     }
 
@@ -368,6 +375,7 @@ impl AssistantRepo {
     pub async fn steer_or_decide_generation(
         &self,
         gen_id: Uuid,
+        user_id: Uuid,
         status: &str,
         steer_text: Option<&str>,
         approved_decision: Option<&str>,
@@ -377,18 +385,20 @@ impl AssistantRepo {
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
+        // 通过所属 session 校验操作者归属，防止跨用户操控他人生成任务。
         let n = client
             .execute(
                 r#"
-                UPDATE assistant_generations
-                SET status = $2,
-                    steer_text = COALESCE($3, steer_text),
-                    approved_decision = COALESCE($4, approved_decision),
-                    finished_at = CASE WHEN $2 IN ('completed','cancelled','failed') THEN NOW() ELSE finished_at END,
+                UPDATE assistant_generations g
+                SET status = $3,
+                    steer_text = COALESCE($4, g.steer_text),
+                    approved_decision = COALESCE($5, g.approved_decision),
+                    finished_at = CASE WHEN $3 IN ('completed','cancelled','failed') THEN NOW() ELSE g.finished_at END,
                     updated_at = NOW()
-                WHERE id = $1
+                FROM assistant_sessions s
+                WHERE g.id = $1 AND g.session_id = s.id AND s.user_id = $2
                 "#,
-                &[&gen_id, &status, &steer_text, &approved_decision],
+                &[&gen_id, &user_id, &status, &steer_text, &approved_decision],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;

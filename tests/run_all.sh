@@ -32,6 +32,7 @@ run_security() {
   cargo test -p flow-nodes --lib http
   cargo test -p flow-harness --test external_harness_e2e
   cargo test -p zhuye-flow --test security_rbac_matrix_e2e
+  cargo test -p zhuye-flow --test security_rbac_matrix_ext_e2e
 }
 
 run_frontend() {

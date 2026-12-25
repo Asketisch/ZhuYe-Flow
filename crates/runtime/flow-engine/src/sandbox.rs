@@ -122,7 +122,8 @@ pub async fn prepare_run_sandbox(
 ) -> Result<PreparedRunSandbox, EngineError> {
     let mut spec = snapshot.workflow.sandbox.clone();
     if let Some(ref ov_val) = run.sandbox_overrides
-        && let Ok(patch) = serde_json::from_value::<flow_protocol::SandboxOverridePatch>(ov_val.clone())
+        && let Ok(patch) =
+            serde_json::from_value::<flow_protocol::SandboxOverridePatch>(ov_val.clone())
     {
         spec = flow_domain::apply_sandbox_patch(&spec, &patch);
     }
@@ -210,15 +211,9 @@ async fn prepare_persistent_sandbox(
     })?;
 
     let ws = persistent_workspace_path(engine, &locked);
-    if row.status == "reset_requested" {
-        if let Some(cname) = locked.container_name.as_deref() {
-            remove_docker_container(cname).await;
-        }
-        remove_workspace_dir(&ws).await;
-    }
     let need_init = !ws.exists()
         || locked.workspace_path.is_none()
-        || matches!(row.status.as_str(), "provisioning" | "reset_requested");
+        || (locked.driver == "docker" && locked.container_id.is_none());
     let effective_spec: SandboxSpec =
         serde_json::from_value(locked.spec_json.clone()).unwrap_or_else(|_| spec.clone());
 

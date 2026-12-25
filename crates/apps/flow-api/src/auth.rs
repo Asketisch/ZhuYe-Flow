@@ -168,7 +168,7 @@ impl FromRequestParts<AppState> for AuthUser {
             crate::authz::read_cookie(&parts.headers, crate::authz::ACCESS_COOKIE_NAME)
         {
             cookie_tok
-        } else if crate::authz::is_ws_handshake_path(parts.uri.path()) {
+        } else if crate::authz::is_ws_handshake_path(parts.uri.path(), &parts.headers) {
             let Query(q) = Query::<TokenQuery>::from_request_parts(parts, state)
                 .await
                 .unwrap_or(Query(TokenQuery { token: None }));
@@ -338,18 +338,25 @@ pub async fn register(
     issue_session_pair_resp(&state, &user).await
 }
 
+/// 账号不存在时用于恒定时间占位验密的固定 Argon2id 哈希（消除邮箱枚举时间侧信道）。
+const DUMMY_PASSWORD_HASH: &str =
+    "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHR2YWx1ZQ$4m5h4lR9eH1y0jB7dL1N4xM3J9vM2qF7W0P5v6y9E8A";
+
 pub async fn login(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
     Json(req): Json<LoginReq>,
 ) -> Result<(axum::http::HeaderMap, Json<serde_json::Value>), ApiError> {
     crate::auth_policy::enforce_auth_rate_limit("login", &headers, Some(&req.email))?;
-    let user = state
+    let Some(user) = state
         .storage
         .users()
         .find_by_email(req.email.trim())
         .await?
-        .ok_or_else(|| ApiError::Unauthorized("邮箱或密码错误".to_string()))?;
+    else {
+        let _ = verify_password(&req.password, DUMMY_PASSWORD_HASH);
+        return Err(ApiError::Unauthorized("邮箱或密码错误".to_string()));
+    };
     if !user.is_active || !verify_password(&req.password, &user.password_hash) {
         return Err(ApiError::Unauthorized("邮箱或密码错误".to_string()));
     }
@@ -368,13 +375,12 @@ pub async fn refresh(
         .or_else(|| crate::authz::read_cookie(&headers, crate::authz::REFRESH_COOKIE_NAME))
         .ok_or_else(|| ApiError::Unauthorized("缺少 Refresh Token".to_string()))?;
     let hash = sha256_hex(raw_rt.as_bytes());
-    let (sess_id, user_id) = state
+    let (_sess_id, user_id) = state
         .storage
         .users()
-        .find_active_session_user(&hash)
+        .consume_active_session_user(&hash)
         .await?
         .ok_or_else(|| ApiError::Unauthorized("Refresh Token 无效或已失效".to_string()))?;
-    state.storage.users().revoke_session(sess_id).await?;
     let user = state
         .storage
         .users()
@@ -421,6 +427,7 @@ pub async fn list_api_tokens(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::authz::require_jwt_session(&auth)?;
     let tokens = state
         .storage
         .users()
@@ -434,6 +441,7 @@ pub async fn create_api_token(
     auth: AuthUser,
     Json(req): Json<CreateApiTokenReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::authz::require_jwt_session(&auth)?;
     if let Some(pid) = req.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::TriggerAndOperateRun).await?;
     }
@@ -479,6 +487,7 @@ pub async fn revoke_api_token(
     auth: AuthUser,
     axum::extract::Path(id): axum::extract::Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::authz::require_jwt_session(&auth)?;
     let ok = state
         .storage
         .users()

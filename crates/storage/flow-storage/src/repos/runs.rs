@@ -217,13 +217,18 @@ impl RunsRepo {
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
 
+        // queued 状态下忽略待暂停任务；若 running 状态租约已过期则允许接管以便立即落盘为 paused，
+        // 同时跳过显式定向到私有 Runner 的任务，避免云端 Worker 抢跑。
         let candidate = tx
             .query_opt(
                 r#"
                 SELECT id FROM runs
-                WHERE status IN ('queued', 'running')
-                  AND pause_requested = FALSE
-                  AND (lease_until IS NULL OR lease_until < NOW())
+                WHERE (
+                    (status = 'queued' AND pause_requested = FALSE)
+                    OR (status = 'running' AND (lease_until IS NULL OR lease_until < NOW()))
+                )
+                  AND target_runner_id IS NULL
+                  AND execution_pool <> 'local_runner'
                 ORDER BY created_at ASC
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED

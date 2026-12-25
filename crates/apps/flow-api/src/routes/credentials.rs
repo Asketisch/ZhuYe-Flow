@@ -3,7 +3,7 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use flow_domain::{PlatformRole, RbacAction, mask_secret_preview};
+use flow_domain::{RbacAction, mask_secret_preview};
 use flow_protocol::CredentialScope;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -36,13 +36,22 @@ pub async fn list_credentials(
     auth: AuthUser,
     Query(q): Query<ListCredentialsQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if let Some(pid) = q.project_id {
+    let effective_pid = match (auth.token_project_id, q.project_id) {
+        (Some(bound), Some(req_pid)) if bound != req_pid => {
+            return Err(ApiError::Forbidden(
+                "当前 Token 仅绑定至指定项目".to_string(),
+            ));
+        }
+        (Some(bound), _) => Some(bound),
+        (None, req_pid) => req_pid,
+    };
+    if let Some(pid) = effective_pid {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
     }
     let items = state
         .storage
         .credentials()
-        .list_visible_for_user(auth.user_id, q.project_id)
+        .list_visible_for_user(auth.user_id, effective_pid)
         .await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
@@ -69,11 +78,7 @@ pub async fn create_credential(
             (CredentialScope::ProjectShared, None, Some(pid))
         }
         "platform_shared" => {
-            if auth.platform_role != PlatformRole::PlatformAdmin {
-                return Err(ApiError::Forbidden(
-                    "仅平台管理员可写入平台级共享凭据".to_string(),
-                ));
-            }
+            crate::authz::require_platform_admin(&auth)?;
             (CredentialScope::PlatformShared, None, None)
         }
         other => {
@@ -134,7 +139,7 @@ pub async fn delete_credential(
     match summary.scope.as_str() {
         "user_personal" => {
             if summary.owner_user_id != Some(auth.user_id)
-                && auth.platform_role != PlatformRole::PlatformAdmin
+                && crate::authz::require_platform_admin(&auth).is_err()
             {
                 return Err(ApiError::Forbidden("无权删除他人个人凭据".to_string()));
             }
@@ -147,11 +152,12 @@ pub async fn delete_credential(
                 .await?;
         }
         "platform_shared" => {
-            if auth.platform_role != PlatformRole::PlatformAdmin {
-                return Err(ApiError::Forbidden("无权删除平台级凭据".to_string()));
-            }
+            crate::authz::require_platform_admin(&auth)?;
         }
-        _ => {}
+        _ => {
+            // 未知作用域一律 fail-closed，避免历史脏数据绕过鉴权。
+            return Err(ApiError::Forbidden("未知凭据作用域，拒绝删除".to_string()));
+        }
     }
 
     let deleted = state.storage.credentials().delete(id).await?;

@@ -331,15 +331,22 @@ impl RunsRepo {
             .ok_or_else(|| StorageError::NotFound("Run 不存在".to_string()))
     }
 
-    /// 安全删除已终态的 Run（进行中的 Run 返回 409）。
+    /// 安全删除已终态的 Run（事务行锁保护，进行中的 Run 返回 409）。
     pub async fn delete_terminal_run(&self, run_id: Uuid) -> Result<(), StorageError> {
-        let client = self
+        let mut client = self
             .pool()
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let row = client
-            .query_opt("SELECT status FROM runs WHERE id = $1", &[&run_id])
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = tx
+            .query_opt(
+                "SELECT status FROM runs WHERE id = $1 FOR UPDATE",
+                &[&run_id],
+            )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?
             .ok_or_else(|| StorageError::NotFound("Run 不存在".to_string()))?;
@@ -349,8 +356,10 @@ impl RunsRepo {
                 "仅终态 Run 可删除（当前状态: {st}，请先取消）"
             )));
         }
-        client
-            .execute("DELETE FROM runs WHERE id = $1", &[&run_id])
+        tx.execute("DELETE FROM runs WHERE id = $1", &[&run_id])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        tx.commit()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(())

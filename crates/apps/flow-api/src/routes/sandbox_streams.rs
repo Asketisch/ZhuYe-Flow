@@ -51,7 +51,10 @@ pub async fn stream_sandbox_console(
         let mut idle = 0u32;
         loop {
             if tx.is_closed() || idle > 150 {
-                let _ = st.sandbox_console().close_session(sid, "closed", None).await;
+                let _ = st
+                    .sandbox_console()
+                    .close_session(sid, "closed", None)
+                    .await;
                 let _ = st.event_bus().notify_console_io(sid).await;
                 break;
             }
@@ -70,7 +73,10 @@ pub async fn stream_sandbox_console(
                     .await
                     .is_err()
                 {
-                    let _ = st.sandbox_console().close_session(sid, "closed", None).await;
+                    let _ = st
+                        .sandbox_console()
+                        .close_session(sid, "closed", None)
+                        .await;
                     let _ = st.event_bus().notify_console_io(sid).await;
                     break;
                 }
@@ -91,7 +97,10 @@ pub async fn stream_sandbox_console(
                 .await
                 .is_err()
             {
-                let _ = st.sandbox_console().close_session(sid, "closed", None).await;
+                let _ = st
+                    .sandbox_console()
+                    .close_session(sid, "closed", None)
+                    .await;
                 let _ = st.event_bus().notify_console_io(sid).await;
                 break;
             }
@@ -119,8 +128,8 @@ pub async fn sandbox_terminal_ws(
         .create_session(
             id,
             "terminal",
-            q.cols.unwrap_or(120),
-            q.rows.unwrap_or(32),
+            q.cols.unwrap_or(120).clamp(20, 400),
+            q.rows.unwrap_or(32).clamp(5, 200),
             &shell,
             Some(auth.user_id),
         )
@@ -141,7 +150,7 @@ async fn run_terminal_ws(mut socket: WebSocket, st: flow_storage::PgStorage, sid
                         let _ = st.sandbox_console().push_frame(sid, "stdin", &txt).await;
                         let _ = st.event_bus().notify_console_io(sid).await;
                     }
-                    Some(Ok(Message::Close(_))) | None => {
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
                         let _ = st.sandbox_console().push_frame(sid, "control", "close").await;
                         let _ = st.sandbox_console().close_session(sid, "closed", None).await;
                         let _ = st.event_bus().notify_console_io(sid).await;
@@ -166,6 +175,7 @@ async fn run_terminal_ws(mut socket: WebSocket, st: flow_storage::PgStorage, sid
                         if socket.send(Message::Text(payload.to_string().into())).await.is_err() {
                             let _ = st.sandbox_console().push_frame(sid, "control", "close").await;
                             let _ = st.sandbox_console().close_session(sid, "closed", None).await;
+                            let _ = st.event_bus().notify_console_io(sid).await;
                             return;
                         }
                     }

@@ -13,6 +13,7 @@ use sha2::Sha256;
 use thiserror::Error;
 use typenum::U12;
 use uuid::Uuid;
+use zeroize::{Zeroize, Zeroizing};
 
 const MASTER_KEY_LEN: usize = 32;
 const SALT_LEN: usize = 16;
@@ -31,11 +32,17 @@ pub enum VaultError {
     CorruptEnvelope(String),
 }
 
-/// 凭据加密保险箱（无状态纯内存运算，绝不记录明文密钥）。
+/// 凭据加密保险箱（无状态纯内存运算，绝不记录明文密钥，释放时自动清零）。
 #[derive(Clone)]
 pub struct CredentialVault {
     master_key: [u8; MASTER_KEY_LEN],
     key_version: i32,
+}
+
+impl Drop for CredentialVault {
+    fn drop(&mut self) {
+        self.master_key.zeroize();
+    }
 }
 
 impl std::fmt::Debug for CredentialVault {
@@ -91,7 +98,7 @@ impl CredentialVault {
 
         let entry_key = self.derive_entry_key(&salt);
         let cipher =
-            Aes256Gcm::new_from_slice(&entry_key).map_err(|_| VaultError::EncryptFailed)?;
+            Aes256Gcm::new_from_slice(&*entry_key).map_err(|_| VaultError::EncryptFailed)?;
         let nonce = Nonce::<U12>::generate();
         let aad = build_aad(credential_id, scope, self.key_version);
 
@@ -133,7 +140,7 @@ impl CredentialVault {
 
         let entry_key = self.derive_entry_key(&salt);
         let cipher =
-            Aes256Gcm::new_from_slice(&entry_key).map_err(|_| VaultError::DecryptFailed)?;
+            Aes256Gcm::new_from_slice(&*entry_key).map_err(|_| VaultError::DecryptFailed)?;
         let nonce = Nonce::<U12>::from(nonce_arr);
         let aad = build_aad(credential_id, scope, key_version);
 
@@ -142,10 +149,10 @@ impl CredentialVault {
             .map_err(|_| VaultError::DecryptFailed)
     }
 
-    fn derive_entry_key(&self, salt: &[u8; SALT_LEN]) -> [u8; MASTER_KEY_LEN] {
+    fn derive_entry_key(&self, salt: &[u8; SALT_LEN]) -> Zeroizing<[u8; MASTER_KEY_LEN]> {
         let hk = Hkdf::<Sha256>::new(Some(salt), &self.master_key);
-        let mut okm = [0u8; MASTER_KEY_LEN];
-        hk.expand(b"zhuye-flow:vault:v1", &mut okm)
+        let mut okm = Zeroizing::new([0u8; MASTER_KEY_LEN]);
+        hk.expand(b"zhuye-flow:vault:v1", &mut *okm)
             .expect("HKDF length is valid");
         okm
     }
@@ -179,10 +186,10 @@ impl CredentialVault {
 /// 生成供界面安全展示的脱敏预览串（如 `sk-****a1b2`）。
 pub fn mask_secret_preview(secret: &str) -> String {
     let chars: Vec<char> = secret.chars().collect();
-    if chars.len() <= 4 {
+    if chars.len() <= 6 {
         return "****".to_string();
     }
-    if chars.len() <= 8 {
+    if chars.len() <= 12 {
         let tail: String = chars[chars.len() - 2..].iter().collect();
         return format!("****{tail}");
     }
@@ -196,6 +203,11 @@ fn build_aad(credential_id: Uuid, scope: CredentialScope, key_version: i32) -> V
 }
 
 fn decode_hex(s: &str) -> Result<Vec<u8>, VaultError> {
+    if !s.len().is_multiple_of(2) {
+        return Err(VaultError::CorruptEnvelope(
+            "Hex 密文长度必须为偶数".to_string(),
+        ));
+    }
     let mut out = Vec::with_capacity(s.len() / 2);
     let bytes = s.as_bytes();
     for pair in bytes.as_chunks::<2>().0 {

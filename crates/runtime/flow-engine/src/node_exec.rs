@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::state::emit_flow_event;
+use crate::git_prep::read_workspace_git_head;
+use crate::state::{build_node_exec_vars, build_prompt_with_feedback, emit_flow_event};
 use crate::subflow::{collect_node_artifacts, execute_subflow_node};
 use crate::{EngineError, WorkflowEngine};
 
@@ -29,68 +30,6 @@ pub struct SingleNodeOutcome {
     pub error: Option<String>,
     pub artifacts_json: BTreeMap<String, Value>,
     pub git_head_sha: Option<String>,
-}
-
-/// 读取工作区当前 Git HEAD 提交 SHA（非 Git 仓库或无提交时安全返回 `None`）。
-async fn read_workspace_git_head(workspace_dir: &Path) -> Option<String> {
-    if !workspace_dir.join(".git").exists() {
-        return None;
-    }
-    let fut = tokio::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(workspace_dir)
-        .output();
-    let out = tokio::time::timeout(std::time::Duration::from_secs(3), fut)
-        .await
-        .ok()?
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if sha.is_empty() { None } else { Some(sha) }
-}
-
-/// 为当前节点注入 `human_input` 与 `guidance` 局部执行作用域。
-fn build_node_exec_vars(
-    node_id: &str,
-    global_vars: &BTreeMap<String, Value>,
-) -> BTreeMap<String, Value> {
-    let mut vars = global_vars.clone();
-    if let Some(input_val) = global_vars.get("_node_inputs").and_then(|v| v.get(node_id)) {
-        vars.insert("human_input".to_string(), input_val.clone());
-    }
-    if let Some(guide_val) = global_vars.get("_guidance").and_then(|v| v.get(node_id)) {
-        vars.insert("guidance".to_string(), guide_val.clone());
-    }
-    vars
-}
-
-fn build_prompt_with_feedback(
-    node: &NodeSpec,
-    base_prompt: &str,
-    scope_vars: &BTreeMap<String, Value>,
-) -> String {
-    let mut parts = vec![base_prompt.to_string()];
-    if let Some(rework_obj) = scope_vars.get("_rework").and_then(|v| v.get(&node.id))
-        && let Some(reason) = rework_obj.get("reason").and_then(|r| r.as_str())
-    {
-        let findings = rework_obj
-            .get("findings")
-            .and_then(|f| serde_json::to_string_pretty(f).ok())
-            .unwrap_or_else(|| "[]".to_string());
-        parts.push(format!(
-            "# 返工要求（须优先修复）\n驳回原因: {reason}\n问题明细:\n{findings}"
-        ));
-    }
-    if let Some(guide) = scope_vars
-        .get("_guidance")
-        .and_then(|v| v.get(&node.id))
-        .and_then(|v| v.as_str())
-    {
-        parts.push(format!("# 人工审批引导补充\n{guide}"));
-    }
-    parts.join("\n\n")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -228,7 +167,7 @@ pub async fn run_node_attempt(
         }
         NodeKind::SubFlow {
             workflow_ref,
-            version_pin: _,
+            version_pin,
             input_mapping,
         } => {
             return execute_subflow_node(
@@ -236,6 +175,7 @@ pub async fn run_node_attempt(
                 run,
                 node,
                 workflow_ref,
+                *version_pin,
                 input_mapping,
                 &prompt_vars,
                 scope.promoted_variables,
@@ -261,13 +201,17 @@ pub async fn run_node_attempt(
 
     let mut effective_config = rendered_config_val;
     if let NodeKind::Agent { node_prompt, .. } = &node.kind {
-        let base_prompt = effective_config
-            .get("prompt")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string)
-            .or_else(|| node_prompt.clone())
-            .unwrap_or_else(|| node.title.clone());
-        let mut augmented = build_prompt_with_feedback(node, &base_prompt, &prompt_vars);
+        // 先单次严格渲染 `node_prompt`（`config.prompt` 已由 `resolve_node_scope` 渲染），再拼接人工反馈/引导防 SSTI。
+        let base_prompt = if let Some(p) = effective_config.get("prompt").and_then(|v| v.as_str()) {
+            p.to_string()
+        } else if let Some(raw_np) = node_prompt.as_deref() {
+            render_str_strict(raw_np, &prompt_vars).map_err(|e| {
+                EngineError::Domain(format!("Agent 节点 {} 提示词渲染错误: {e}", node.id))
+            })?
+        } else {
+            node.title.clone()
+        };
+        let mut augmented = build_prompt_with_feedback(&node.id, &base_prompt, &prompt_vars);
         if let Ok(connectors) = engine
             .storage()
             .knowledge()
@@ -292,11 +236,22 @@ pub async fn run_node_attempt(
                 ));
             }
         }
-        crate::phase_watchdog::drain_pending_steers_into_prompt(engine.storage(), run.id, &node.id, &mut augmented).await;
+        crate::phase_watchdog::drain_pending_steers_into_prompt(
+            engine.storage(),
+            run.id,
+            &node.id,
+            &mut augmented,
+        )
+        .await;
         if let Value::Object(map) = &mut effective_config {
             map.insert("prompt".to_string(), json!(augmented));
         }
     }
+
+    let (effective_sandbox, effective_env) = match &node.sandbox {
+        Some(patch) => sandbox.apply_override(patch, decrypted_env),
+        None => (sandbox.clone(), decrypted_env.clone()),
+    };
 
     let max_attempts = node.policy.max_retries.saturating_add(1);
     let mut last_err = None;
@@ -323,8 +278,8 @@ pub async fn run_node_attempt(
             run.id,
             node.id.clone(),
             attempt,
-            sandbox.sandbox_id,
-            sandbox.container_name.clone(),
+            effective_sandbox.sandbox_id,
+            effective_sandbox.container_name.clone(),
             rx,
         );
 
@@ -336,11 +291,11 @@ pub async fn run_node_attempt(
             attempt,
             rendered_config: effective_config.clone(),
             workflow_vars: prompt_vars.clone(),
-            env: decrypted_env.clone(),
+            env: effective_env.clone(),
             snapshot: snapshot.clone(),
             workspace_dir: workspace_dir.to_path_buf(),
             scratch_dir,
-            sandbox: sandbox.clone(),
+            sandbox: effective_sandbox.clone(),
             harnesses: engine.config().harnesses.clone(),
             event_tx: tx,
             cancel: cancel.clone(),
@@ -389,8 +344,17 @@ pub async fn run_node_attempt(
     }
 
     let Some(mut out) = node_out else {
-        let reason = last_err.clone().unwrap_or_else(|| "节点执行失败".to_string());
-        crate::phase_watchdog::record_node_failure_reason(engine.storage(), run.id, &node.id, attempt, &reason).await;
+        let reason = last_err
+            .clone()
+            .unwrap_or_else(|| "节点执行失败".to_string());
+        crate::phase_watchdog::record_node_failure_reason(
+            engine.storage(),
+            run.id,
+            &node.id,
+            attempt,
+            &reason,
+        )
+        .await;
         return Ok(SingleNodeOutcome {
             status: NodeRunStatus::Failed,
             outputs: BTreeMap::new(),
@@ -473,7 +437,14 @@ pub async fn run_node_attempt(
     let err = if status == NodeRunStatus::Failed {
         let msg = out.gate_result.as_ref().map(|g| g.reason.clone());
         if let Some(ref m) = msg {
-            crate::phase_watchdog::record_node_failure_reason(engine.storage(), run.id, &node.id, attempt, m).await;
+            crate::phase_watchdog::record_node_failure_reason(
+                engine.storage(),
+                run.id,
+                &node.id,
+                attempt,
+                m,
+            )
+            .await;
         }
         msg
     } else {

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use flow_domain::{PlatformRole, RbacAction};
+use flow_domain::RbacAction;
 use flow_protocol::{CredentialScope, McpServerSpec, McpTransport, SkillSpec};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::{AuthUser, require_project_permission};
 use crate::error::ApiError;
+use crate::routes::catalog::validate_mcp_transport_policy;
 
 #[derive(Deserialize)]
 pub struct KnowledgeListQuery {
@@ -72,13 +73,14 @@ pub async fn list_knowledge_connectors(
     auth: AuthUser,
     Query(q): Query<KnowledgeListQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    if let Some(pid) = q.project_id {
+    let effective_pid = q.project_id.or(auth.token_project_id);
+    if let Some(pid) = effective_pid {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
     }
     let rows = state
         .storage
         .knowledge()
-        .list_connectors(q.project_id, Some(auth.user_id))
+        .list_connectors(effective_pid, Some(auth.user_id))
         .await?;
     let items: Vec<_> = rows.iter().map(|r| r.summary()).collect();
     Ok(Json(json!({ "items": items })))
@@ -89,34 +91,37 @@ pub async fn create_knowledge_connector(
     auth: AuthUser,
     Json(req): Json<CreateKnowledgeReq>,
 ) -> Result<Json<Value>, ApiError> {
-    if !matches!(req.scope.as_str(), "user" | "project" | "platform") {
-        return Err(ApiError::BadRequest(
-            "scope 仅支持 user/project/platform".to_string(),
-        ));
-    }
     if !matches!(
         req.provider.as_str(),
         "weknora" | "obsidian" | "notion" | "siyuan" | "feishu" | "local" | "mcp"
     ) {
         return Err(ApiError::BadRequest("不支持的知识库 provider".to_string()));
     }
-    if req.scope == "project"
-        && let Some(pid) = req.project_id
-    {
-        require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
-    } else if req.scope == "platform" && auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden(
-            "仅平台管理员可创建平台级知识库连接".to_string(),
-        ));
-    }
+    let (norm_scope, eff_project_id, cred_scope) = match req.scope.as_str() {
+        "project" => {
+            let pid = req.project_id.ok_or_else(|| {
+                ApiError::BadRequest("项目级知识库连接必须指定 project_id".to_string())
+            })?;
+            require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog)
+                .await?;
+            ("project", Some(pid), CredentialScope::ProjectShared)
+        }
+        "user" | "personal" => ("personal", None, CredentialScope::UserPersonal),
+        "platform" => {
+            crate::authz::require_platform_admin(&auth)?;
+            ("platform", None, CredentialScope::PlatformShared)
+        }
+        _ => {
+            return Err(ApiError::BadRequest(
+                "scope 仅支持 personal/user/project/platform".to_string(),
+            ));
+        }
+    };
 
-    let temp_id = Uuid::new_v4();
+    // 修复原因：先生成固定主键 ID 并以同一 ID 作为 AES-GCM AAD 与表主键，彻底消除解密 AAD 错配。
+    let conn_id = Uuid::new_v4();
     let sealed = if let Some(tok) = req.api_token.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(
-            state
-                .vault
-                .encrypt_hex(temp_id, CredentialScope::ProjectShared, tok.trim())?,
-        )
+        Some(state.vault.encrypt_hex(conn_id, cred_scope, tok.trim())?)
     } else {
         None
     };
@@ -124,9 +129,10 @@ pub async fn create_knowledge_connector(
     let row = state
         .storage
         .knowledge()
-        .create_connector(
-            &req.scope,
-            req.project_id,
+        .create_connector_with_id(
+            conn_id,
+            norm_scope,
+            eff_project_id,
             Some(auth.user_id),
             &req.provider,
             req.name.trim(),
@@ -157,13 +163,15 @@ async fn authorize_connector_manage(
                 .ok_or_else(|| ApiError::Forbidden("连接器缺少项目归属".to_string()))?;
             require_project_permission(state, auth, pid, RbacAction::EditWorkflowAndCatalog).await
         }
-        "personal" => {
+        "personal" | "user" => {
             if conn.owner_user_id == Some(auth.user_id)
-                || auth.platform_role == PlatformRole::PlatformAdmin
+                || crate::authz::require_platform_admin(auth).is_ok()
             {
                 Ok(())
             } else {
-                Err(ApiError::Forbidden("仅拥有者或管理员可管理个人连接器".to_string()))
+                Err(ApiError::Forbidden(
+                    "仅拥有者或管理员可管理个人连接器".to_string(),
+                ))
             }
         }
         _ => crate::authz::require_platform_admin(auth),
@@ -186,10 +194,11 @@ pub async fn check_knowledge_connector(
     let status = if conn.base_url.is_empty() || conn.provider == "local" {
         "healthy"
     } else if conn.base_url.starts_with("http://") || conn.base_url.starts_with("https://") {
-        crate::outbound_http::validate_outbound_url_async(&conn.base_url)
+        let pinned = crate::outbound_http::validate_outbound_url_pinned(&conn.base_url)
             .await
             .map_err(ApiError::BadRequest)?;
-        let client = crate::outbound_http::safe_http_client(3);
+        let client = crate::outbound_http::safe_http_client_for_url(3, &conn.base_url, &pinned)
+            .map_err(ApiError::BadRequest)?;
         if client.get(&conn.base_url).send().await.is_ok() {
             "healthy"
         } else {
@@ -266,6 +275,7 @@ pub async fn search_knowledge(
 #[derive(Deserialize, Default)]
 pub struct KnowledgeUsageQuery {
     pub project_id: Option<Uuid>,
+    pub connector_id: Option<Uuid>,
     pub limit: Option<i64>,
 }
 
@@ -274,18 +284,21 @@ pub async fn list_knowledge_usage(
     auth: AuthUser,
     Query(q): Query<KnowledgeUsageQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    if let Some(pid) = q.project_id {
+    let effective_pid = q.project_id.or(auth.token_project_id);
+    if let Some(pid) = effective_pid {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
+    } else {
+        crate::authz::require_platform_admin(&auth)?;
     }
     let items = state
         .storage
         .knowledge()
-        .list_usage(q.project_id, q.limit.unwrap_or(50))
+        .list_usage_filtered(effective_pid, q.connector_id, q.limit.unwrap_or(50))
         .await?;
     Ok(Json(json!({ "items": items })))
 }
 
-pub async fn list_mcp_market(Query(q): Query<MarketQuery>) -> Json<Value> {
+pub async fn list_mcp_market(_auth: AuthUser, Query(q): Query<MarketQuery>) -> Json<Value> {
     let filter = q.q.unwrap_or_default().to_ascii_lowercase();
     let catalog = vec![
         json!({ "slug": "github", "name": "GitHub Official MCP", "category": "development", "transport": "http", "url": "https://api.githubcopilot.com/mcp/", "description": "读写 GitHub Issue、PR 与代码仓库。", "tags": ["git", "code", "pr"], "official": true }),
@@ -309,8 +322,8 @@ pub async fn install_mcp_market(
 ) -> Result<Json<Value>, ApiError> {
     if let Some(pid) = req.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅管理员可安装全局 MCP".to_string()));
+    } else {
+        crate::authz::require_platform_admin(&auth)?;
     }
     let spec = match slug.as_str() {
         "github" => McpServerSpec {
@@ -364,19 +377,14 @@ pub async fn install_mcp_market(
                 env: BTreeMap::new(),
             },
         },
-        other => McpServerSpec {
-            key: other.to_string(),
-            name: format!("{other} MCP"),
-            transport: McpTransport::Stdio {
-                command: "npx".to_string(),
-                args: vec![
-                    "-y".to_string(),
-                    format!("@modelcontextprotocol/server-{other}"),
-                ],
-                env: BTreeMap::new(),
-            },
-        },
+        // 仅允许安装白名单内的官方 MCP 市场模板，防止经任意 slug 构造未审计 npx 包执行命令。
+        other => {
+            return Err(ApiError::BadRequest(format!(
+                "不支持的 MCP 市场模板 `{other}`"
+            )));
+        }
     };
+    validate_mcp_transport_policy(&auth, &spec.transport)?;
     let row = state
         .storage
         .catalog()
@@ -385,7 +393,7 @@ pub async fn install_mcp_market(
     Ok(Json(json!(row)))
 }
 
-pub async fn list_skillhub(Query(q): Query<MarketQuery>) -> Json<Value> {
+pub async fn list_skillhub(_auth: AuthUser, Query(q): Query<MarketQuery>) -> Json<Value> {
     let filter = q.q.unwrap_or_default().to_ascii_lowercase();
     let skills = vec![
         json!({ "slug": "rust-audit", "name": "Rust Security & Clippy Audit", "version": "1.2.0", "downloads": 1840, "score": 4.9, "description": "自动审计 Rust crate 层级依赖、unsafe 与 lint 合规性。", "tags": ["rust", "security"] }),
@@ -414,8 +422,8 @@ pub async fn install_skillhub(
         .ok_or_else(|| ApiError::BadRequest("缺少 slug".to_string()))?;
     if let Some(pid) = req.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅管理员可安装全局技能".to_string()));
+    } else {
+        crate::authz::require_platform_admin(&auth)?;
     }
     let (name, content, checklist) = match slug {
         "rust-audit" => (

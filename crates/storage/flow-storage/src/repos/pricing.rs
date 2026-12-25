@@ -29,7 +29,7 @@ impl PricingRepo {
         let rows = client
             .query(
                 r#"
-                SELECT provider, model, input_per_m_usd, output_per_m_usd,
+                SELECT id, provider, model, input_per_m_usd, output_per_m_usd,
                        cache_read_per_m_usd, cache_write_per_m_usd,
                        currency, source, note, effective_from
                 FROM model_pricing
@@ -48,16 +48,20 @@ impl PricingRepo {
         entry: &ModelPricing,
         actor: Option<Uuid>,
     ) -> Result<ModelPricing, StorageError> {
-        let client = self
+        let mut client = self
             .pool
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let effective_from = chrono::DateTime::parse_from_rfc3339(&entry.effective_from)
-            .map_err(|e| StorageError::Backend(format!("生效时点格式无效: {e}")))?
+            .map_err(|e| StorageError::InvalidInput(format!("生效时点格式无效: {e}")))?
             .with_timezone(&Utc);
         let new_id = Uuid::new_v4();
-        let row = client
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = tx
             .query_one(
                 r#"
                 INSERT INTO model_pricing (
@@ -65,7 +69,7 @@ impl PricingRepo {
                     cache_read_per_m_usd, cache_write_per_m_usd,
                     currency, source, note, effective_from, created_by
                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-                RETURNING provider, model, input_per_m_usd, output_per_m_usd,
+                RETURNING id, provider, model, input_per_m_usd, output_per_m_usd,
                           cache_read_per_m_usd, cache_write_per_m_usd,
                           currency, source, note, effective_from
                 "#,
@@ -87,51 +91,70 @@ impl PricingRepo {
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let created = map_pricing_row(&row);
-        self.log_change(&client, new_id, "upsert", &serde_json::json!(entry), actor)
-            .await?;
+        Self::log_change_tx(&tx, new_id, "upsert", &serde_json::json!(&created), actor).await?;
+        tx.commit()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(created)
     }
 
-    /// 删除一条费率并记录审计快照。
+    /// 事务内删除一条费率并保留删除前的审计快照。
     pub async fn delete_pricing(
         &self,
         id: Uuid,
         actor: Option<Uuid>,
     ) -> Result<bool, StorageError> {
-        let client = self
+        let mut client = self
             .pool
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let deleted = client
-            .execute("DELETE FROM model_pricing WHERE id = $1", &[&id])
+        let tx = client
+            .transaction()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        if deleted == 0 {
+        let existing = tx
+            .query_opt(
+                r#"
+                SELECT id, provider, model, input_per_m_usd, output_per_m_usd,
+                       cache_read_per_m_usd, cache_write_per_m_usd,
+                       currency, source, note, effective_from
+                FROM model_pricing WHERE id = $1 FOR UPDATE
+                "#,
+                &[&id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let Some(row) = existing else {
             return Ok(false);
-        }
-        self.log_change(&client, id, "delete", &json!({ "id": id }), actor)
-            .await?;
+        };
+        let snapshot =
+            serde_json::to_value(map_pricing_row(&row)).unwrap_or_else(|_| json!({ "id": id }));
+        tx.execute("DELETE FROM model_pricing WHERE id = $1", &[&id])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Self::log_change_tx(&tx, id, "delete", &snapshot, actor).await?;
+        tx.commit()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(true)
     }
 
-    /// 记录费率变更审计（快照落库，供回溯核对）。
-    async fn log_change(
-        &self,
-        client: &deadpool_postgres::Object,
+    /// 事务内记录费率变更审计（快照落库，供回溯核对）。
+    async fn log_change_tx(
+        tx: &tokio_postgres::Transaction<'_>,
         pricing_id: Uuid,
         action: &str,
         snapshot: &serde_json::Value,
         actor: Option<Uuid>,
     ) -> Result<(), StorageError> {
-        client
-            .execute(
-                "INSERT INTO pricing_change_log (id, pricing_id, action, snapshot_json, actor_user_id)
-                 VALUES ($1, $2, $3, $4, $5)",
-                &[&Uuid::new_v4(), &pricing_id, &action, snapshot, &actor],
-            )
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO pricing_change_log (id, pricing_id, action, snapshot_json, actor_user_id)
+             VALUES ($1, $2, $3, $4, $5)",
+            &[&Uuid::new_v4(), &pricing_id, &action, snapshot, &actor],
+        )
+        .await
+        .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(())
     }
 
@@ -211,6 +234,7 @@ impl PricingRepo {
 fn map_pricing_row(r: &tokio_postgres::Row) -> ModelPricing {
     let effective: DateTime<Utc> = r.get("effective_from");
     ModelPricing {
+        id: Some(r.get("id")),
         provider: r.get("provider"),
         model: r.get("model"),
         input_per_m_usd: r.get("input_per_m_usd"),

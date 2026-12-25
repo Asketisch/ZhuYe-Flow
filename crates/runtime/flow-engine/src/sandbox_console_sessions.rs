@@ -31,7 +31,11 @@ pub async fn process_pending_console_sessions(engine: &WorkflowEngine) -> Result
     let Some(cname) = sbx.container_name.clone().filter(|s| !s.trim().is_empty()) else {
         let _ = storage
             .sandbox_console()
-            .close_session(session.id, "error", Some("当前沙箱未绑定运行中的 Docker 容器"))
+            .close_session(
+                session.id,
+                "error",
+                Some("当前沙箱未绑定运行中的 Docker 容器"),
+            )
             .await;
         return Ok(());
     };
@@ -51,10 +55,16 @@ pub async fn process_pending_console_sessions(engine: &WorkflowEngine) -> Result
         };
         match res {
             Ok(()) => {
-                let _ = st.sandbox_console().close_session(sid, "closed", None).await;
+                let _ = st
+                    .sandbox_console()
+                    .close_session(sid, "closed", None)
+                    .await;
             }
             Err(e) => {
-                let _ = st.sandbox_console().close_session(sid, "error", Some(&e)).await;
+                let _ = st
+                    .sandbox_console()
+                    .close_session(sid, "error", Some(&e))
+                    .await;
             }
         }
         let _ = st.event_bus().notify_console_io(sid).await;
@@ -132,9 +142,15 @@ async fn pump_container_stats(
                 break;
             }
             if let Ok(sample) = sample_docker_stats(container_name).await {
-                let _ = storage.sandboxes().update_stats(sess.sandbox_id, &sample).await;
+                let _ = storage
+                    .sandboxes()
+                    .update_stats(sess.sandbox_id, &sample)
+                    .await;
                 let json = serde_json::to_string(&sample).unwrap_or_default();
-                let _ = storage.sandbox_console().push_frame(session_id, "stdout", &json).await;
+                let _ = storage
+                    .sandbox_console()
+                    .push_frame(session_id, "stdout", &json)
+                    .await;
                 let _ = storage.event_bus().notify_console_io(session_id).await;
             }
         } else {
@@ -157,7 +173,15 @@ async fn pump_container_terminal(
         "/bin/sh"
     };
     let mut child = Command::new("docker")
-        .args(["exec", "-i", "-w", "/workspace", container_name, safe_shell, "-i"])
+        .args([
+            "exec",
+            "-i",
+            "-w",
+            "/workspace",
+            container_name,
+            safe_shell,
+            "-i",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -170,7 +194,10 @@ async fn pump_container_terminal(
     let out_task = tokio::spawn(async move {
         let mut r = BufReader::new(stdout).lines();
         while let Ok(Some(l)) = r.next_line().await {
-            let _ = st_out.sandbox_console().push_frame(session_id, "stdout", &redact_secrets(&l)).await;
+            let _ = st_out
+                .sandbox_console()
+                .push_frame(session_id, "stdout", &redact_secrets(&l))
+                .await;
             let _ = st_out.event_bus().notify_console_io(session_id).await;
         }
     });
@@ -179,7 +206,10 @@ async fn pump_container_terminal(
     let err_task = tokio::spawn(async move {
         let mut r = BufReader::new(stderr).lines();
         while let Ok(Some(l)) = r.next_line().await {
-            let _ = st_err.sandbox_console().push_frame(session_id, "stderr", &redact_secrets(&l)).await;
+            let _ = st_err
+                .sandbox_console()
+                .push_frame(session_id, "stderr", &redact_secrets(&l))
+                .await;
             let _ = st_err.event_bus().notify_console_io(session_id).await;
         }
     });

@@ -21,6 +21,7 @@ pub mod pricing;
 pub mod rbac;
 pub mod run_eval;
 pub mod sandbox_policy;
+pub mod sandbox_validation;
 pub mod sanitize;
 pub mod security;
 pub mod template;
@@ -30,7 +31,7 @@ pub mod vault;
 pub use executors::{builtin_executor_catalog, is_supported_executor};
 pub use git_repo::{
     derive_repo_name, generate_work_branch, normalize_work_branch_prefix, validate_branch_name,
-    validate_repo_url, validate_workspace_rel_path,
+    validate_repo_url, validate_repo_url_with_policy, validate_workspace_rel_path,
 };
 pub use graph::{
     GraphValidationError, compute_rework_reset_set, evaluate_join_readiness,
@@ -49,10 +50,11 @@ pub use manager_policy::{
 };
 pub use notify::{
     NotifyTemplateVars, build_channel_payload, hmac_sha256_hex, render_notification_text,
+    render_notification_text_strict,
 };
 pub use outbound::{
     MAX_OUTBOUND_RESPONSE_BYTES, allow_private_http_from_env, parse_http_url_authority,
-    validate_outbound_url,
+    validate_outbound_url, validate_outbound_url_static,
 };
 pub use preflight::{
     ExtendedPreflightInput, run_preflight, run_preflight_extended, run_preflight_with_sandboxes,
@@ -72,7 +74,7 @@ pub use sandbox_policy::{
     resolve_effective_sandbox, validate_allowed_domain, validate_sandbox_override,
     validate_sandbox_spec,
 };
-pub use sanitize::{redact_json_value, redact_secrets};
+pub use sanitize::{is_sensitive_field_name, redact_json_value, redact_secrets};
 pub use security::{
     MIN_PASSWORD_LEN, constant_time_eq, is_weak_or_placeholder_secret, pat_scope_allows,
     validate_password_strength,

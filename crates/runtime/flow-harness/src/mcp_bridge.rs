@@ -4,6 +4,7 @@
 //! 可直接将外部 MCP 工具挂载至 `ZhuYeNativeHarness`，也供目录健康探针调用。
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +19,33 @@ use zhuye_protocol::{ContentBlock, PermissionMode, ToolError, ToolOutput};
 use zhuye_sanitize::redact_string;
 use zhuye_tools::{Tool, ToolContext};
 
+use crate::mcp_http::http_rpc;
+
+/// Stdio 子进程可安全继承的最小宿主机基础环境变量集合（绝不透传数据库或主密钥）。
+const SAFE_BASE_ENV_KEYS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+];
+
+/// RAII 临时文件清理守卫，确保容器 `--env-file` 异常退出时仍被删除。
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// 探测所得的单个 MCP 工具描述。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpToolSummary {
@@ -26,21 +54,20 @@ pub struct McpToolSummary {
     pub input_schema: Value,
 }
 
-/// 在给定环境中探测指定 MCP Server，返回其暴露的工具目录列表。
-pub async fn probe_mcp_server(
+/// 在宿主机或容器上下文中探测指定 MCP Server，返回其暴露的工具目录列表。
+pub async fn probe_mcp_server_in_context(
     spec: &McpServerSpec,
     extra_env: &BTreeMap<String, String>,
+    docker_container: Option<&str>,
 ) -> Result<Vec<McpToolSummary>, String> {
     let list_val = match &spec.transport {
         McpTransport::Stdio { command, args, env } => {
-            let mut merged = extra_env.clone();
-            for (k, v) in env {
-                merged.insert(k.clone(), v.clone());
-            }
+            let scoped = resolve_scoped_stdio_env(env, extra_env);
             stdio_rpc(
                 command,
                 args,
-                &merged,
+                &scoped,
+                docker_container,
                 "tools/list",
                 json!({}),
                 Duration::from_secs(15),
@@ -84,14 +111,31 @@ pub async fn probe_mcp_server(
     Ok(out)
 }
 
+/// 在当前上下文中探测指定 MCP Server，返回其暴露的工具目录列表。
+pub async fn probe_mcp_server(
+    spec: &McpServerSpec,
+    extra_env: &BTreeMap<String, String>,
+) -> Result<Vec<McpToolSummary>, String> {
+    probe_mcp_server_in_context(spec, extra_env, None).await
+}
+
 /// 将快照内关联的 MCP Server 桥接为 `ZhuYe` 原生 [`Tool`] 实例集合（连接失败仅记录告警并跳过）。
 pub async fn build_tools_for_servers(
     servers: &[McpServerSpec],
     extra_env: &BTreeMap<String, String>,
 ) -> Vec<Arc<dyn Tool>> {
+    build_tools_for_servers_in_context(servers, extra_env, None).await
+}
+
+/// 在指定容器上下文（可选）中将快照内 MCP Server 桥接为 `ZhuYe` 原生 [`Tool`] 实例集合。
+pub async fn build_tools_for_servers_in_context(
+    servers: &[McpServerSpec],
+    extra_env: &BTreeMap<String, String>,
+    docker_container: Option<&str>,
+) -> Vec<Arc<dyn Tool>> {
     let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
     for spec in servers {
-        match probe_mcp_server(spec, extra_env).await {
+        match probe_mcp_server_in_context(spec, extra_env, docker_container).await {
             Ok(summaries) => {
                 for item in summaries {
                     let safe_srv = sanitize_ident(&spec.key);
@@ -108,6 +152,7 @@ pub async fn build_tools_for_servers(
                         parameters_schema: item.input_schema,
                         spec: spec.clone(),
                         extra_env: extra_env.clone(),
+                        docker_container: docker_container.map(ToString::to_string),
                     }));
                 }
             }
@@ -117,6 +162,26 @@ pub async fn build_tools_for_servers(
         }
     }
     tools
+}
+
+/// 仅保留 MCP Server 自身声明的环境变量（允许空值占位或 `${KEY}` 引用 Run 级 `extra_env`），
+/// 避免把无关的 Run 凭据（如 Git Token / 其他模型 Key）或 Worker 宿主机环境泄露给第三方子进程。
+fn resolve_scoped_stdio_env(
+    server_env: &BTreeMap<String, String>,
+    extra_env: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (k, v) in server_env {
+        let resolved = if v.is_empty() {
+            extra_env.get(k).cloned().unwrap_or_default()
+        } else if let Some(inner) = v.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
+            extra_env.get(inner).cloned().unwrap_or_else(|| v.clone())
+        } else {
+            v.clone()
+        };
+        out.insert(k.clone(), resolved);
+    }
+    out
 }
 
 fn sanitize_ident(raw: &str) -> String {
@@ -138,6 +203,7 @@ struct McpBridgedTool {
     parameters_schema: Value,
     spec: McpServerSpec,
     extra_env: BTreeMap<String, String>,
+    docker_container: Option<String>,
 }
 
 #[async_trait]
@@ -166,11 +232,17 @@ impl Tool for McpBridgedTool {
         let timeout = Duration::from_secs(60);
         let res = match &self.spec.transport {
             McpTransport::Stdio { command, args, env } => {
-                let mut merged = self.extra_env.clone();
-                for (k, v) in env {
-                    merged.insert(k.clone(), v.clone());
-                }
-                stdio_rpc(command, args, &merged, "tools/call", params, timeout).await
+                let scoped = resolve_scoped_stdio_env(env, &self.extra_env);
+                stdio_rpc(
+                    command,
+                    args,
+                    &scoped,
+                    self.docker_container.as_deref(),
+                    "tools/call",
+                    params,
+                    timeout,
+                )
+                .await
             }
             McpTransport::StreamableHttp { url, headers } => {
                 http_rpc(url, headers, "tools/call", params, timeout).await
@@ -201,18 +273,71 @@ impl Tool for McpBridgedTool {
     }
 }
 
+fn write_temp_env_file(env: &BTreeMap<String, String>) -> Result<TempFileGuard, String> {
+    let path = std::env::temp_dir().join(format!("zhuye-mcp-{}.env", uuid::Uuid::new_v4()));
+    let mut body = String::new();
+    for (k, v) in env {
+        if k.contains('=') || k.contains('\n') || v.contains('\n') || v.contains('\r') {
+            continue;
+        }
+        body.push_str(k);
+        body.push('=');
+        body.push_str(v);
+        body.push('\n');
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| format!("创建容器 MCP 临时环境文件失败: {e}"))?;
+        f.write_all(body.as_bytes())
+            .map_err(|e| format!("写入容器 MCP 临时环境文件失败: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&path, body.as_bytes())
+            .map_err(|e| format!("写入容器 MCP 临时环境文件失败: {e}"))?;
+    }
+    Ok(TempFileGuard(path))
+}
+
 async fn stdio_rpc(
     command: &str,
     args: &[String],
     env: &BTreeMap<String, String>,
+    docker_container: Option<&str>,
     method: &str,
     params: Value,
     timeout: Duration,
 ) -> Result<Value, String> {
-    let mut cmd = Command::new(command);
-    cmd.args(args)
-        .envs(env)
-        .stdin(Stdio::piped())
+    let mut _env_file_guard: Option<TempFileGuard> = None;
+    let mut cmd = if let Some(cname) = docker_container.filter(|s| !s.trim().is_empty()) {
+        let mut dc = Command::new("docker");
+        dc.arg("exec").arg("-i");
+        if !env.is_empty() {
+            let guard = write_temp_env_file(env)?;
+            dc.arg("--env-file").arg(&guard.0);
+            _env_file_guard = Some(guard);
+        }
+        dc.arg(cname).arg(command).args(args);
+        dc
+    } else {
+        let mut local = Command::new(command);
+        local.args(args).env_clear();
+        for key in SAFE_BASE_ENV_KEYS {
+            if let Ok(val) = std::env::var(key) {
+                local.env(key, val);
+            }
+        }
+        local.envs(env);
+        local
+    };
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -278,49 +403,32 @@ async fn stdio_rpc(
     }
 }
 
-async fn http_rpc(
-    url: &str,
-    headers: &BTreeMap<String, String>,
-    method: &str,
-    params: Value,
-    timeout: Duration,
-) -> Result<Value, String> {
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|e| e.to_string())?;
-    let body = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": method,
-        "params": params
-    });
-    let mut req = client
-        .post(url)
-        .header("Accept", "application/json, text/event-stream")
-        .json(&body);
-    for (k, v) in headers {
-        req = req.header(k, v);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_scoped_stdio_env_blocks_unrelated_run_secrets() {
+        let server_env = BTreeMap::from([
+            ("MCP_TOKEN".to_string(), "${MY_SECRET}".to_string()),
+            ("EMPTY_REF".to_string(), "".to_string()),
+            ("STATIC_OPT".to_string(), "1".to_string()),
+        ]);
+        let extra = BTreeMap::from([
+            ("MY_SECRET".to_string(), "tok-123".to_string()),
+            ("EMPTY_REF".to_string(), "resolved".to_string()),
+            (
+                "OPENAI_API_KEY".to_string(),
+                "sk-should-not-leak".to_string(),
+            ),
+        ]);
+        let scoped = resolve_scoped_stdio_env(&server_env, &extra);
+        assert_eq!(scoped.get("MCP_TOKEN").map(String::as_str), Some("tok-123"));
+        assert_eq!(
+            scoped.get("EMPTY_REF").map(String::as_str),
+            Some("resolved")
+        );
+        assert_eq!(scoped.get("STATIC_OPT").map(String::as_str), Some("1"));
+        assert!(!scoped.contains_key("OPENAI_API_KEY"));
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("请求 HTTP MCP `{url}` 失败: {e}"))?;
-    let status = resp.status();
-    let raw = resp.text().await.map_err(|e| e.to_string())?;
-    if !status.is_success() {
-        return Err(format!("HTTP MCP 返回状态码 {status}: {raw}"));
-    }
-    let val: Value = serde_json::from_str(raw.trim())
-        .or_else(|_| {
-            raw.lines()
-                .filter_map(|l| l.strip_prefix("data:"))
-                .find_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
-                .ok_or_else(|| serde_json::Error::io(std::io::Error::other("无效 JSON/SSE")))
-        })
-        .map_err(|e| format!("解析 HTTP MCP 响应失败: {e}"))?;
-    if let Some(err) = val.get("error") {
-        return Err(format!("HTTP MCP 返回错误: {err}"));
-    }
-    Ok(val.get("result").cloned().unwrap_or(Value::Null))
 }

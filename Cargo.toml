@@ -65,45 +65,47 @@ flow-api      = { path = "crates/apps/flow-api" }
 flow-worker   = { path = "crates/apps/flow-worker" }
 
 # ── 核心引擎镜像（zhuye-agent submodule，只读消费）────────────────────────
-zhuye-protocol      = { path = "zhuye-agent/crates/protocol/zhuye-protocol" }
-zhuye-llm           = { path = "zhuye-agent/crates/abilities/zhuye-llm" }
-zhuye-tools         = { path = "zhuye-agent/crates/abilities/zhuye-tools" }
-zhuye-bm25          = { path = "zhuye-agent/crates/abilities/zhuye-bm25" }
-zhuye-eval          = { path = "zhuye-agent/crates/abilities/zhuye-eval" }
-zhuye-hooks         = { path = "zhuye-agent/crates/abilities/zhuye-hooks" }
-zhuye-skills        = { path = "zhuye-agent/crates/abilities/zhuye-skills" }
-zhuye-memory        = { path = "zhuye-agent/crates/abilities/zhuye-memory" }
-zhuye-agent-def     = { path = "zhuye-agent/crates/abilities/zhuye-agent-def" }
-zhuye-prompt        = { path = "zhuye-agent/crates/abilities/zhuye-prompt" }
-zhuye-compact       = { path = "zhuye-agent/crates/abilities/zhuye-compact" }
-zhuye-recovery      = { path = "zhuye-agent/crates/abilities/zhuye-recovery" }
-zhuye-notes         = { path = "zhuye-agent/crates/abilities/zhuye-notes" }
-zhuye-sanitize      = { path = "zhuye-agent/crates/abilities/zhuye-sanitize" }
-zhuye-config        = { path = "zhuye-agent/crates/resources/zhuye-config" }
-zhuye-permissions   = { path = "zhuye-agent/crates/resources/zhuye-permissions" }
-zhuye-plugin        = { path = "zhuye-agent/crates/resources/zhuye-plugin" }
-zhuye-rollout       = { path = "zhuye-agent/crates/resources/zhuye-rollout" }
-zhuye-telemetry     = { path = "zhuye-agent/crates/resources/zhuye-telemetry" }
-zhuye-sandbox       = { path = "zhuye-agent/crates/resources/zhuye-sandbox" }
-zhuye-audit         = { path = "zhuye-agent/crates/resources/zhuye-audit" }
-zhuye-secrets       = { path = "zhuye-agent/crates/resources/zhuye-secrets" }
-zhuye-fs            = { path = "zhuye-agent/crates/resources/zhuye-fs" }
-zhuye-git           = { path = "zhuye-agent/crates/resources/zhuye-git" }
-zhuye-ast           = { path = "zhuye-agent/crates/resources/zhuye-ast" }
-zhuye-wasm          = { path = "zhuye-agent/crates/resources/zhuye-wasm" }
-zhuye-subagent      = { path = "zhuye-agent/crates/orchestration/zhuye-subagent" }
-zhuye-discussion    = { path = "zhuye-agent/crates/orchestration/zhuye-discussion" }
-zhuye-task          = { path = "zhuye-agent/crates/orchestration/zhuye-task" }
-zhuye-pipeline      = { path = "zhuye-agent/crates/orchestration/zhuye-pipeline" }
-zhuye-goal          = { path = "zhuye-agent/crates/orchestration/zhuye-goal" }
-zhuye-mcp           = { path = "zhuye-agent/crates/integrations/zhuye-mcp" }
-zhuye-lsp           = { path = "zhuye-agent/crates/integrations/zhuye-lsp" }
-zhuye-integration   = { path = "zhuye-agent/crates/integrations/zhuye-integration" }
-zhuye-stream        = { path = "zhuye-agent/crates/integrations/zhuye-stream" }
-zhuye-model-routing = { path = "zhuye-agent/crates/integrations/zhuye-model-routing" }
-zhuye-core          = { path = "zhuye-agent/crates/runtime/zhuye-core" }
-zhuye-exec          = { path = "zhuye-agent/crates/runtime/zhuye-exec" }
-zhuye               = { path = "zhuye-agent/crates/runtime/zhuye" }
+# 上游包名已去除 zhuye- 前缀，但各 crate 的 `[lib] name` 保持 zhuye / zhuye_* 不变。
+protocol      = { path = "zhuye-agent/crates/protocol/protocol" }
+llm           = { path = "zhuye-agent/crates/abilities/llm" }
+tools         = { path = "zhuye-agent/crates/abilities/tools" }
+bm25          = { path = "zhuye-agent/crates/abilities/bm25" }
+eval          = { path = "zhuye-agent/crates/abilities/eval" }
+hooks         = { path = "zhuye-agent/crates/abilities/hooks" }
+skills        = { path = "zhuye-agent/crates/abilities/skills" }
+memory        = { path = "zhuye-agent/crates/abilities/memory" }
+agent-def     = { path = "zhuye-agent/crates/abilities/agent-def" }
+prompt        = { path = "zhuye-agent/crates/abilities/prompt" }
+compact       = { path = "zhuye-agent/crates/abilities/compact" }
+recovery      = { path = "zhuye-agent/crates/abilities/recovery" }
+notes         = { path = "zhuye-agent/crates/abilities/notes" }
+sanitize      = { path = "zhuye-agent/crates/abilities/sanitize" }
+config        = { path = "zhuye-agent/crates/resources/config" }
+permissions   = { path = "zhuye-agent/crates/resources/permissions" }
+plugin        = { path = "zhuye-agent/crates/resources/plugin" }
+rollout       = { path = "zhuye-agent/crates/resources/rollout" }
+telemetry     = { path = "zhuye-agent/crates/resources/telemetry" }
+sandbox       = { path = "zhuye-agent/crates/resources/sandbox" }
+audit         = { path = "zhuye-agent/crates/resources/audit" }
+secrets       = { path = "zhuye-agent/crates/resources/secrets" }
+fs            = { path = "zhuye-agent/crates/resources/fs" }
+git           = { path = "zhuye-agent/crates/resources/git" }
+ast           = { path = "zhuye-agent/crates/resources/ast" }
+wasm          = { path = "zhuye-agent/crates/resources/wasm" }
+subagent      = { path = "zhuye-agent/crates/orchestration/subagent" }
+discussion    = { path = "zhuye-agent/crates/orchestration/discussion" }
+task          = { path = "zhuye-agent/crates/orchestration/task" }
+pipeline      = { path = "zhuye-agent/crates/orchestration/pipeline" }
+goal          = { path = "zhuye-agent/crates/orchestration/goal" }
+mcp           = { path = "zhuye-agent/crates/integrations/mcp" }
+lsp           = { path = "zhuye-agent/crates/integrations/lsp" }
+integration   = { path = "zhuye-agent/crates/integrations/integration" }
+stream        = { path = "zhuye-agent/crates/integrations/stream" }
+model-routing = { path = "zhuye-agent/crates/integrations/model-routing" }
+core          = { path = "zhuye-agent/crates/runtime/core" }
+session       = { path = "zhuye-agent/crates/runtime/session" }
+exec          = { path = "zhuye-agent/crates/runtime/exec" }
+facade        = { path = "zhuye-agent/crates/runtime/facade" }
 
 # ── 外部公共依赖（与 zhuye-agent 严格对齐版本，供跨 workspace 继承）────────
 tokio              = { version = "1", features = ["full"] }
@@ -114,10 +116,10 @@ serde_yaml         = "0.9"
 toml               = "0.8"
 async-trait        = "0.1"
 anyhow             = "1"
-thiserror          = "1"
+thiserror          = "2"
 clap               = { version = "4", features = ["derive"] }
 pyo3               = "0.30"
-reqwest            = { version = "0.12", features = ["json", "stream", "gzip", "rustls-tls"] }
+reqwest            = { version = "0.13", default-features = false, features = ["json", "stream", "gzip", "rustls", "query", "form"] }
 tracing            = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 futures            = "0.3"
@@ -140,22 +142,25 @@ rankfns            = "0.1"
 htmd               = "0.5"
 tar                = "0.4"
 flate2             = "1"
+quick-xml          = "0.41"
 once_cell          = "1"
 sha2               = "0.11"
 aes-gcm            = "0.11"
 hkdf               = "0.13"
-minijinja          = "2"
+minijinja          = { version = "2", features = ["fuel"] }
+zeroize            = "1.8"
 chrono             = { version = "0.4", features = ["serde"] }
 rusqlite           = { version = "0.41", features = ["bundled"] }
 parking_lot        = "0.12"
-wasmtime           = { version = "=36.0.22", default-features = false, features = [
+wasmtime           = { version = "=36.0.24", default-features = false, features = [
     "async", "cranelift", "component-model", "runtime",
 ] }
-wasmtime-wasi      = { version = "=36.0.22", default-features = false }
+wasmtime-wasi      = { version = "=36.0.24", default-features = false }
 filetime           = "0.2"
 opentelemetry         = "0.27"
 opentelemetry_sdk     = { version = "0.27", features = ["rt-tokio"] }
-opentelemetry-otlp    = { version = "0.27", features = ["http-proto", "reqwest-client", "trace"] }
+opentelemetry-http    = { version = "0.27", default-features = false }
+opentelemetry-otlp    = { version = "0.27", default-features = false, features = ["http-proto", "trace"] }
 tracing-opentelemetry = "0.28"
 wiremock           = "0.6"
 insta              = { version = "1", features = ["yaml"] }

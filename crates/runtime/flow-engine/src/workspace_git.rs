@@ -135,10 +135,12 @@ pub async fn compute_git_diff(
             path: l[3..].trim().to_string(),
         })
         .collect();
-    if diff_out.len() > 256 * 1024 {
-        diff_out.truncate(256 * 1024);
-        diff_out.push_str("\n... [diff 已截断]");
-    }
+    let (diff_out, diff_truncated) = flow_domain::truncate_preview_utf8(&diff_out, 256 * 1024);
+    let unified_diff = if diff_truncated {
+        format!("{diff_out}\n... [diff 已截断]")
+    } else {
+        diff_out
+    };
     Ok(json!(WorkspaceDiffSummary {
         is_git_repo: true,
         branch: Some(br_out.trim().to_string()).filter(|s| !s.is_empty()),
@@ -146,7 +148,7 @@ pub async fn compute_git_diff(
         base_branch: base_branch.map(ToString::to_string),
         ahead_count,
         changes,
-        unified_diff: diff_out,
+        unified_diff,
     }))
 }
 

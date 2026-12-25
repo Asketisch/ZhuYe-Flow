@@ -20,7 +20,7 @@
 ## 2. 关键架构约束与安全边界
 
 1. **控制面与执行面彻底解耦**：`flow-api` 严禁依赖 `flow-engine`、`flow-nodes` 或 `flow-harness`；`flow-worker` 与 `flow-gate-mcp` 严禁依赖 `flow-api` 且禁止反向 HTTP 回调，状态同步一律经由 PostgreSQL（`flow-storage`）或本地文件完成。
-2. **只读子模块集成**：通过 `zhuye-agent/` Git Submodule 进程内原生消费 `ZhuYe` 引擎与 `zhuye-sandbox` 沙箱（当前锁定指针 `fa1a575318a0c6b3980c78b96dc0ea29f33ab32c`），所有上游 `[workspace.dependencies]` 与 `[workspace.lints]` 在根 `Cargo.toml` 集中镜像。注意：上游 `main` 已去除 `zhuye-` crate 目录前缀，在独立升级 PR 同步根 `Cargo.toml` `path` 前，**严禁**直接执行 `git submodule update --remote zhuye-agent`。
+2. **只读子模块集成**：通过 `zhuye-agent/` Git Submodule 进程内原生消费 `ZhuYe` 引擎与 `zhuye-sandbox` 沙箱（已同步至上游 `v0.1.33+` / `cf32c7a05cd5c02c6dab9880339392fa83f6d35e`），所有上游去 `zhuye-` 前缀的 crate 路径、`[workspace.dependencies]` 与 `[workspace.lints]` 在根 `Cargo.toml` 集中镜像。后续升级上游子模块时须同步核对根 `Cargo.toml` 依赖镜像。
 3. **显式数据库变更**：全部表结构变更集中在 `migrations/001..015_*.sql`（涵盖沙箱环境模板、容器事件与控制台会话帧表、`runs.sandbox_overrides`、节点遥测/阶段耗时/上下文回执、事件追踪扩展与 `node_steers` 引导队列表等），仅在显式调用 `zhuye-flow migrate` 时持咨询锁执行；内置角色、规则与 SOP 蓝图通过 `zhuye-flow seed-blueprints` 显式导入。
 4. **双模式沙盒、全链路容器执行与受控出口代理**：工作流支持 `ephemeral`（即用即销毁，支持 CoW 克隆与 Dry-Run GC）与 `persistent`（常驻沙盒，支持 `pause`/`unpause`/`restart`/`recreate`/`clone`），采用「工作流级 → Run 级 → 节点级」三层覆盖与配置哈希漂移检测。`flow-worker` 独占 `/var/run/docker.sock`，容器内 `flow-sandbox-exec`（无 DB / 无主密钥）经 stdin 收配置、stdout 流 JSONL（外部 CLI 走 `0600` `--env-file`，杜绝命令行 `-e` 明文密钥）；`allowlist` 网络模式按需创建 `--internal` 隔离网络与 HTTP CONNECT 出口白名单代理（阻断私网/元数据 IP，不可用时 fail-closed 回退 `--network none`）。
 5. **工作流级管理 Agent 与默认大节点可观测视图**：无论是否启用 `WorkflowIr.manager`，Run 详情页默认呈现**大节点执行进度总览**（完成率、总耗时、分模型用量切片、阶段耗时瀑布与可点击沙箱徽章），支持逐层下钻多轮 `attempt`/`rework`、结构化 Agent 轨迹（Thinking/Tool/Command/Gate `findings`/截断标记）、上下文注入回执与运行中 `node_steers` 引导。可选的管理 Agent 维持双态缓冲汇报机制。

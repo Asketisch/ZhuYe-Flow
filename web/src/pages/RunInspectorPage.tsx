@@ -91,6 +91,10 @@ export function RunInspectorPage({
   const [showStaleArtifacts, setShowStaleArtifacts] = useState(true);
 
   const runStatusRef = useRef<string | null>(null);
+  const activeRunIdRef = useRef<string | null>(selectedRunId);
+  useEffect(() => {
+    activeRunIdRef.current = selectedRunId;
+  }, [selectedRunId]);
   useEffect(() => {
     runStatusRef.current = run?.id === selectedRunId ? run.status : null;
   }, [run, selectedRunId]);
@@ -104,23 +108,55 @@ export function RunInspectorPage({
   async function loadDetail(id: string) {
     try {
       const d = await flowApi.getRunDetail(id);
+      if (activeRunIdRef.current !== id) return;
       setRun(d.run);
       setNodeRuns(d.node_runs);
       setArtifacts(d.artifacts);
       setApprovals(d.approvals);
       setSandbox(d.sandbox ?? null);
       const ev = await flowApi.listEvents(id, 0);
+      if (activeRunIdRef.current !== id) return;
       setEvents(ev.items);
-      void flowExtApi.getRunProgress(id).then(setProgressOverview).catch(() => setProgressOverview(null));
+      void flowExtApi
+        .getRunProgress(id)
+        .then((p) => {
+          if (activeRunIdRef.current === id) setProgressOverview(p);
+        })
+        .catch(() => {
+          if (activeRunIdRef.current === id) setProgressOverview(null);
+        });
       if (d.run.workflow_snapshot?.workflow?.metadata?.preview?.enabled) {
-        void flowExtApi.getRunPreview(id).then(setPreviewInfo).catch(() => setPreviewInfo(null));
+        void flowExtApi
+          .getRunPreview(id)
+          .then((p) => {
+            if (activeRunIdRef.current === id) setPreviewInfo(p);
+          })
+          .catch(() => {
+            if (activeRunIdRef.current === id) setPreviewInfo(null);
+          });
       } else {
         setPreviewInfo(null);
       }
-      void flowExtApi.getRunEval(id).then(setRunEval).catch(() => setRunEval(null));
-      void flowExtApi.getRunManager(id).then(setManagerOverview).catch(() => setManagerOverview(null));
+      void flowExtApi
+        .getRunEval(id)
+        .then((v) => {
+          if (activeRunIdRef.current === id) setRunEval(v);
+        })
+        .catch(() => {
+          if (activeRunIdRef.current === id) setRunEval(null);
+        });
+      void flowExtApi
+        .getRunManager(id)
+        .then((m) => {
+          if (activeRunIdRef.current === id) setManagerOverview(m);
+        })
+        .catch(() => {
+          if (activeRunIdRef.current === id) setManagerOverview(null);
+        });
     } catch (e) {
-      ui.error(e instanceof Error ? e.message : String(e));
+      if (activeRunIdRef.current === id) {
+        ui.error(e instanceof Error ? e.message : String(e));
+      }
     }
   }
 
@@ -142,37 +178,51 @@ export function RunInspectorPage({
       if (debounceTimer !== null) return;
       debounceTimer = window.setTimeout(() => {
         debounceTimer = null;
+        if (activeRunIdRef.current !== selectedRunId) return;
         void flowApi.getRunDetail(selectedRunId).then((d) => {
+          if (activeRunIdRef.current !== selectedRunId) return;
           setRun(d.run);
           setNodeRuns(d.node_runs);
           setArtifacts(d.artifacts);
           setApprovals(d.approvals);
           setSandbox(d.sandbox ?? null);
         }).catch(() => {});
-        void flowExtApi.getRunProgress(selectedRunId).then(setProgressOverview).catch(() => {});
-      }, 250);
+        void flowExtApi
+          .getRunProgress(selectedRunId)
+          .then((p) => {
+            if (activeRunIdRef.current === selectedRunId) setProgressOverview(p);
+          })
+          .catch(() => {});
+      }, 300);
     };
 
     void fetchSseStream(`/runs/${selectedRunId}/events`, {
       signal: ctrl.signal,
       onEvent: (_name, data) => {
+        if (activeRunIdRef.current !== selectedRunId) return;
         if (data && typeof data === "object" && "seq" in data) {
           const parsed = data as RunEventRecord;
           setEvents((prev) => (prev.some((p) => p.seq === parsed.seq) ? prev : [...prev, parsed]));
           scheduleRefresh();
           if (parsed.event_type.startsWith("manager.")) {
-            void flowExtApi.getRunManager(selectedRunId).then(setManagerOverview).catch(() => {});
+            void flowExtApi
+              .getRunManager(selectedRunId)
+              .then((m) => {
+                if (activeRunIdRef.current === selectedRunId) setManagerOverview(m);
+              })
+              .catch(() => {});
           }
         }
       },
     });
 
     const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
       if (runStatusRef.current && TERMINAL_STATUSES.has(runStatusRef.current)) {
         return;
       }
       void loadDetail(selectedRunId);
-    }, 3500);
+    }, 8000);
 
     return () => {
       ctrl.abort();
@@ -802,8 +852,9 @@ export function RunInspectorPage({
                         <a
                           className="zf-btn"
                           href={flowApi.artifactDownloadUrl(selectedArtifact.id)}
+                          download={selectedArtifact.name}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                         >
                           下载
                         </a>
@@ -822,6 +873,7 @@ export function RunInspectorPage({
                         <iframe
                           title="artifact-preview"
                           src={flowApi.artifactPreviewUrl(selectedArtifact.id)}
+                          sandbox=""
                           style={{ width: "100%", height: 400, border: "1px solid var(--border-subtle)", borderRadius: 6, background: "#fff" }}
                         />
                       )}
@@ -843,7 +895,7 @@ export function RunInspectorPage({
                         <span className="zf-badge">{previewInfo.status}</span> · 目录 {previewInfo.source_path} · {previewInfo.file_count} 文件
                       </span>
                       <div style={{ display: "flex", gap: 6 }}>
-                        <a className="zf-btn zf-btn-primary" href={previewInfo.preview_url} target="_blank" rel="noreferrer">
+                        <a className="zf-btn zf-btn-primary" href={previewInfo.preview_url} target="_blank" rel="noopener noreferrer">
                           新窗口打开预览 ↗
                         </a>
                         <button
@@ -860,6 +912,7 @@ export function RunInspectorPage({
                       <iframe
                         title="static-site-preview"
                         src={previewInfo.preview_url}
+                        sandbox="allow-scripts allow-forms"
                         style={{ width: "100%", height: 460, border: "1px solid var(--border-subtle)", borderRadius: 8, background: "#fff" }}
                       />
                     )}
@@ -914,7 +967,11 @@ export function RunInspectorPage({
                     </div>
                     <div style={{ display: "grid", gap: "0.45rem" }}>
                       <strong>可采纳改进提案 ({runEval.recommendations_json.length})</strong>
-                      {runEval.recommendations_json.map((rec) => (
+                      {runEval.recommendations_json.map((rec) => {
+                        const isApplied = Boolean(
+                          rec.applied || (runEval.applied_recommendations_json ?? []).includes(rec.id),
+                        );
+                        return (
                         <div key={rec.id} style={{ padding: "0.65rem", border: "1px solid var(--border-subtle)", borderRadius: 8, display: "grid", gap: 6 }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                             <div>
@@ -923,8 +980,8 @@ export function RunInspectorPage({
                               <div style={{ fontSize: "0.77rem", color: "var(--text-muted)", marginTop: 2 }}>{rec.rationale}</div>
                             </div>
                             <button
-                              className={`zf-btn ${rec.applied ? "" : "zf-btn-primary"}`}
-                              disabled={rec.applied}
+                              className={`zf-btn ${isApplied ? "" : "zf-btn-primary"}`}
+                              disabled={isApplied}
                               onClick={() =>
                                 void flowExtApi
                                   .applyEvalRec(run.id, rec.id)
@@ -935,12 +992,13 @@ export function RunInspectorPage({
                                   .catch((e) => ui.error(String(e)))
                               }
                             >
-                              {rec.applied ? "已采纳 ✓" : "一键生成进化提案"}
+                              {isApplied ? "已采纳 ✓" : "一键生成进化提案"}
                             </button>
                           </div>
                           {rec.patch_preview && <DiffViewer diffText={rec.patch_preview} />}
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </>
                 ) : (

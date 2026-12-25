@@ -52,7 +52,12 @@ pub fn run_preflight_with_sandboxes(
             });
         }
     }
-    for node in ir.nodes.iter().filter(|n| n.enabled) {
+    for node in ir
+        .nodes
+        .iter()
+        .chain(ir.finally_nodes.iter())
+        .filter(|n| n.enabled)
+    {
         if let Some(patch) = &node.sandbox {
             if let Err(err) =
                 crate::sandbox_policy::validate_sandbox_override(&ir.sandbox, patch, false)
@@ -122,7 +127,7 @@ pub fn run_preflight_with_sandboxes(
         }
     }
 
-    for node in &ir.nodes {
+    for node in ir.nodes.iter().chain(ir.finally_nodes.iter()) {
         if !node.enabled {
             continue;
         }
@@ -140,12 +145,12 @@ pub fn run_preflight_with_sandboxes(
                     message: format!("节点 '{}' 引用的角色 '{}' 不存在", node.id, role),
                 });
             }
-            if let Some(h) = harness
+            if let Some(h) = harness.as_deref().filter(|s| !s.trim().is_empty())
                 && !available_harnesses.contains(h)
             {
                 issues.push(PreflightIssue {
                     severity: "error".to_string(),
-                    key: h.clone(),
+                    key: h.to_string(),
                     node_id: Some(node.id.clone()),
                     message: format!("节点 '{}' 指定的 Harness '{}' 未注册", node.id, h),
                 });
@@ -190,6 +195,7 @@ pub struct ExtendedPreflightInput<'a> {
     pub role_skills: &'a std::collections::BTreeMap<String, Vec<String>>,
     pub role_mcps: &'a std::collections::BTreeMap<String, Vec<String>>,
     pub role_rules: &'a std::collections::BTreeMap<String, Vec<String>>,
+    pub role_default_harnesses: Option<&'a std::collections::BTreeMap<String, String>>,
     pub available_skills: &'a BTreeSet<String>,
     pub available_mcps: &'a BTreeSet<String>,
     pub available_rules: &'a BTreeSet<String>,
@@ -197,6 +203,73 @@ pub struct ExtendedPreflightInput<'a> {
     pub available_credentials: &'a BTreeSet<String>,
     pub available_persistent_sandboxes: Option<&'a BTreeSet<String>>,
     pub available_repositories: Option<&'a BTreeSet<String>>,
+}
+
+fn check_role_dependencies(
+    input: &ExtendedPreflightInput<'_>,
+    subject_label: &str,
+    node_id: &str,
+    role_key: &str,
+    explicit_harness: Option<&str>,
+    issues: &mut Vec<PreflightIssue>,
+) {
+    if explicit_harness
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none()
+        && let Some(default_h) = input
+            .role_default_harnesses
+            .and_then(|m| m.get(role_key))
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        && !input.available_harnesses.contains(default_h)
+    {
+        issues.push(PreflightIssue {
+            severity: "error".to_string(),
+            key: default_h.to_string(),
+            node_id: Some(node_id.to_string()),
+            message: format!("{subject_label} 角色 '{role_key}' 默认 Harness '{default_h}' 未注册"),
+        });
+    }
+    if let Some(sks) = input.role_skills.get(role_key) {
+        for sk in sks {
+            if !input.available_skills.contains(sk) {
+                issues.push(PreflightIssue {
+                    severity: "error".to_string(),
+                    key: sk.clone(),
+                    node_id: Some(node_id.to_string()),
+                    message: format!("{subject_label} 角色 '{role_key}' 依赖的技能 '{sk}' 不存在"),
+                });
+            }
+        }
+    }
+    if let Some(mcps) = input.role_mcps.get(role_key) {
+        for mk in mcps {
+            if !input.available_mcps.contains(mk) {
+                issues.push(PreflightIssue {
+                    severity: "error".to_string(),
+                    key: mk.clone(),
+                    node_id: Some(node_id.to_string()),
+                    message: format!("{subject_label} 角色 '{role_key}' 依赖的 MCP '{mk}' 不存在"),
+                });
+            }
+        }
+    }
+    if let Some(rules) = input.role_rules.get(role_key) {
+        for rk in rules {
+            if !input.available_rules.contains(rk) {
+                issues.push(PreflightIssue {
+                    severity: "warning".to_string(),
+                    key: rk.clone(),
+                    node_id: Some(node_id.to_string()),
+                    message: format!(
+                        "{subject_label} 角色 '{role_key}' 引用的规则 '{rk}' 未在目录中注册（将作为内联文本提示）"
+                    ),
+                });
+            }
+        }
+    }
 }
 
 /// 全量启动前预检：除基础角色/沙盒/凭据外，一并核查技能、MCP、规则与仓库绑定。
@@ -209,104 +282,41 @@ pub fn run_preflight_extended(input: ExtendedPreflightInput<'_>) -> PreflightRep
         input.available_persistent_sandboxes,
     );
 
-    for node in &input.ir.nodes {
-        if !node.enabled {
-            continue;
-        }
+    for node in input
+        .ir
+        .nodes
+        .iter()
+        .chain(input.ir.finally_nodes.iter())
+        .filter(|n| n.enabled)
+    {
         if let NodeKind::Agent {
             role_ref: Some(role_key),
+            harness,
             ..
         } = &node.kind
         {
-            if let Some(sks) = input.role_skills.get(role_key) {
-                for sk in sks {
-                    if !input.available_skills.contains(sk) {
-                        report.issues.push(PreflightIssue {
-                            severity: "error".to_string(),
-                            key: sk.clone(),
-                            node_id: Some(node.id.clone()),
-                            message: format!(
-                                "节点 '{}' 角色 '{}' 依赖的技能 '{}' 不存在",
-                                node.id, role_key, sk
-                            ),
-                        });
-                    }
-                }
-            }
-            if let Some(mcps) = input.role_mcps.get(role_key) {
-                for mk in mcps {
-                    if !input.available_mcps.contains(mk) {
-                        report.issues.push(PreflightIssue {
-                            severity: "error".to_string(),
-                            key: mk.clone(),
-                            node_id: Some(node.id.clone()),
-                            message: format!(
-                                "节点 '{}' 角色 '{}' 依赖的 MCP '{}' 不存在",
-                                node.id, role_key, mk
-                            ),
-                        });
-                    }
-                }
-            }
-            if let Some(rules) = input.role_rules.get(role_key) {
-                for rk in rules {
-                    if !input.available_rules.contains(rk) {
-                        report.issues.push(PreflightIssue {
-                            severity: "warning".to_string(),
-                            key: rk.clone(),
-                            node_id: Some(node.id.clone()),
-                            message: format!(
-                                "节点 '{}' 角色 '{}' 引用的规则 '{}' 未在目录中注册（将作为内联文本提示）",
-                                node.id, role_key, rk
-                            ),
-                        });
-                    }
-                }
-            }
+            check_role_dependencies(
+                &input,
+                &format!("节点 '{}'", node.id),
+                &node.id,
+                role_key,
+                harness.as_deref(),
+                &mut report.issues,
+            );
         }
     }
 
     if let Some(mgr) = input.ir.manager.as_ref().filter(|m| m.enabled)
         && let Some(role_key) = mgr.role_ref.as_deref().filter(|s| !s.trim().is_empty())
     {
-        if let Some(sks) = input.role_skills.get(role_key) {
-            for sk in sks {
-                if !input.available_skills.contains(sk) {
-                    report.issues.push(PreflightIssue {
-                        severity: "error".to_string(),
-                        key: sk.clone(),
-                        node_id: Some(crate::manager_policy::MANAGER_NODE_ID.to_string()),
-                        message: format!("管理 Agent 角色 '{role_key}' 依赖的技能 '{sk}' 不存在"),
-                    });
-                }
-            }
-        }
-        if let Some(mcps) = input.role_mcps.get(role_key) {
-            for mk in mcps {
-                if !input.available_mcps.contains(mk) {
-                    report.issues.push(PreflightIssue {
-                        severity: "error".to_string(),
-                        key: mk.clone(),
-                        node_id: Some(crate::manager_policy::MANAGER_NODE_ID.to_string()),
-                        message: format!("管理 Agent 角色 '{role_key}' 依赖的 MCP '{mk}' 不存在"),
-                    });
-                }
-            }
-        }
-        if let Some(rules) = input.role_rules.get(role_key) {
-            for rk in rules {
-                if !input.available_rules.contains(rk) {
-                    report.issues.push(PreflightIssue {
-                        severity: "warning".to_string(),
-                        key: rk.clone(),
-                        node_id: Some(crate::manager_policy::MANAGER_NODE_ID.to_string()),
-                        message: format!(
-                            "管理 Agent 角色 '{role_key}' 引用的规则 '{rk}' 未在目录中注册（将作为内联文本提示）"
-                        ),
-                    });
-                }
-            }
-        }
+        check_role_dependencies(
+            &input,
+            "管理 Agent",
+            crate::manager_policy::MANAGER_NODE_ID,
+            role_key,
+            mgr.harness.as_deref(),
+            &mut report.issues,
+        );
     }
 
     if let Some(repo_ref) = input
@@ -437,6 +447,7 @@ mod tests {
             role_skills: &role_skills,
             role_mcps: &role_mcps,
             role_rules: &role_rules,
+            role_default_harnesses: None,
             available_skills: &empty,
             available_mcps: &empty,
             available_rules: &empty,

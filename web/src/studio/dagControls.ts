@@ -1,4 +1,5 @@
 import type { EdgeSpec, RuntimeBreakpoints, WorkflowIr } from "../types/flow";
+import { effectiveEdgesForIr } from "./graphCodec";
 
 /** 计算某节点在当前 DAG 中的合法跳转目标（所有拓扑可达的前置祖先节点 ID + 节点自身） */
 export function computePredecessorIds(
@@ -11,10 +12,11 @@ export function computePredecessorIds(
     return { predecessors: [], distanceMap: {} };
   }
 
-  // 构建双向拓扑邻接表（仅反向 parent 映射用于追溯祖先）
+  // 构建双向拓扑邻接表（无显式 edges 时自动推导线性隐式边）
+  const effectiveEdges = effectiveEdgesForIr(ir as WorkflowIr);
   const parents = new Map<string, string[]>();
   const adj = new Map<string, string[]>();
-  for (const edge of ir.edges) {
+  for (const edge of effectiveEdges) {
     if (!validIds.has(edge.source) || !validIds.has(edge.target)) continue;
     const pList = parents.get(edge.target) ?? [];
     pList.push(edge.source);

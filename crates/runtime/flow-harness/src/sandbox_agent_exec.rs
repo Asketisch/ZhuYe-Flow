@@ -41,6 +41,10 @@ pub struct SandboxAgentRequest {
     pub scratch_dir: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_args: Vec<String>,
     pub role: Option<AgentRoleSpec>,
     pub readonly: bool,
     pub skills: Vec<SkillSpec>,
@@ -119,7 +123,10 @@ pub async fn execute_native_in_docker(
     for key in ["ZHUYE_FLOW_ROUTE_FILE", "ZHUYE_FLOW_MANAGER_DECISION_FILE"] {
         if let Some(val) = mapped_env.get(key).cloned() {
             let p = std::path::PathBuf::from(&val);
-            mapped_env.insert(key.to_string(), map_host_to_container_path(&p, &inv.workspace_dir));
+            mapped_env.insert(
+                key.to_string(),
+                map_host_to_container_path(&p, &inv.workspace_dir),
+            );
         }
     }
 
@@ -131,6 +138,8 @@ pub async fn execute_native_in_docker(
         scratch_dir: container_scratch,
         model: inv.model.clone(),
         effort: inv.effort.clone(),
+        resume_session_id: inv.resume_session_id.clone(),
+        extra_args: inv.extra_args.clone(),
         role: inv.role.clone(),
         readonly: inv.readonly,
         skills: inv.skills.clone(),
@@ -141,17 +150,26 @@ pub async fn execute_native_in_docker(
     };
 
     let mut cmd = Command::new("docker");
-    cmd.args(["exec", "-i", "-w", "/workspace", container_name, &bin, "agent"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.args([
+        "exec",
+        "-i",
+        "-w",
+        "/workspace",
+        container_name,
+        &bin,
+        "agent",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
 
     let mut child = cmd
         .spawn()
         .map_err(|e| HarnessError::Init(format!("启动容器执行器 `{bin}` 失败: {e}")))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
+    let mut stdin_guard = child.stdin.take();
+    if let Some(ref mut stdin) = stdin_guard {
         let mut line = serde_json::to_vec(&req)
             .map_err(|e| HarnessError::Init(format!("序列化容器调用载荷失败: {e}")))?;
         line.push(b'\n');
@@ -159,7 +177,8 @@ pub async fn execute_native_in_docker(
             .write_all(&line)
             .await
             .map_err(|e| HarnessError::Init(format!("经 stdin 下发容器配置失败: {e}")))?;
-        let _ = stdin.shutdown().await;
+        // 仅 flush 保持管道打开：取消时关闭 stdin 即可向容器内 sandbox-exec 传递 EOF 触发优雅取消。
+        let _ = stdin.flush().await;
     }
 
     // 异步实时转发容器 stderr，避免阻塞管道且不丢弃 exit=0 的告警日志。
@@ -205,6 +224,9 @@ pub async fn execute_native_in_docker(
     loop {
         tokio::select! {
             _ = inv.cancel.cancelled() => {
+                // 先关闭 stdin 通知容器内 sandbox-exec 主动触发 CancellationToken，等待短暂宽限再强制结束。
+                drop(stdin_guard.take());
+                let _ = tokio::time::timeout(Duration::from_millis(400), child.wait()).await;
                 let _ = child.kill().await;
                 return Err(HarnessError::Cancelled);
             }
@@ -246,6 +268,7 @@ pub async fn execute_native_in_docker(
             }
         }
     }
+    drop(stdin_guard.take());
 
     let status = child.wait().await?;
     let stderr_excerpt = match stderr_task {
@@ -290,13 +313,23 @@ pub async fn run_http_in_docker(
     timeout: Duration,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<SandboxHttpResponse, String> {
+    use tokio::io::AsyncReadExt;
+
     let bin = sandbox_exec_bin();
     let mut cmd = Command::new("docker");
-    cmd.args(["exec", "-i", "-w", "/workspace", container_name, &bin, "http"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.args([
+        "exec",
+        "-i",
+        "-w",
+        "/workspace",
+        container_name,
+        &bin,
+        "http",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
 
     let mut child = cmd
         .spawn()
@@ -313,8 +346,24 @@ pub async fn run_http_in_docker(
         let _ = stdin.shutdown().await;
     }
 
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
+    // 修复原因：必须在 child.wait() 之前并发抽干 stdout 与 stderr，否则响应体超过 64 KiB
+    // OS 管道缓冲区时会与 child.wait() 相互阻塞导致永久死锁直至超时。
+    let max_out = (flow_domain::MAX_OUTBOUND_RESPONSE_BYTES + 128 * 1024) as u64;
+    let stdout_task = child.stdout.take().map(|p| {
+        tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = p.take(max_out).read_to_end(&mut buf).await;
+            buf
+        })
+    });
+    let stderr_task = child.stderr.take().map(|p| {
+        tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = p.take(64 * 1024).read_to_end(&mut buf).await;
+            buf
+        })
+    });
+
     let wait_res = tokio::select! {
         _ = cancel.cancelled() => {
             let _ = child.kill().await;
@@ -332,14 +381,14 @@ pub async fn run_http_in_docker(
         }
     };
 
-    let mut out_buf = Vec::new();
-    if let Some(mut p) = stdout_pipe.take() {
-        let _ = tokio::io::AsyncReadExt::read_to_end(&mut p, &mut out_buf).await;
-    }
-    let mut err_buf = Vec::new();
-    if let Some(mut p) = stderr_pipe.take() {
-        let _ = tokio::io::AsyncReadExt::read_to_end(&mut p, &mut err_buf).await;
-    }
+    let out_buf = match stdout_task {
+        Some(h) => h.await.unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let err_buf = match stderr_task {
+        Some(h) => h.await.unwrap_or_default(),
+        None => Vec::new(),
+    };
 
     if !status.success() {
         let err_txt = String::from_utf8_lossy(&err_buf);

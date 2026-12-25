@@ -279,6 +279,25 @@ impl GovernanceRepo {
         Ok(rows.iter().map(ProjectJoinRequestRow::from_row).collect())
     }
 
+    pub async fn get_join_request_by_id(
+        &self,
+        request_id: Uuid,
+    ) -> Result<Option<ProjectJoinRequestRow>, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = client
+            .query_opt(
+                "SELECT id, project_id, requester_user_id, requested_role, reason, status, reviewer_user_id, review_note, reviewed_at, created_at, updated_at FROM project_join_requests WHERE id = $1",
+                &[&request_id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(row.as_ref().map(ProjectJoinRequestRow::from_row))
+    }
+
     pub async fn decide_join_request(
         &self,
         request_id: Uuid,
@@ -313,11 +332,16 @@ impl GovernanceRepo {
         };
         let req = ProjectJoinRequestRow::from_row(&r);
         if approve {
+            // 修复原因：避免审批历史申请时把已是更高权限的成员意外降级。
             tx.execute(
                 r#"
                 INSERT INTO project_members (project_id, user_id, role)
                 VALUES ($1, $2, $3)
-                ON CONFLICT (project_id, user_id) DO UPDATE SET role = EXCLUDED.role
+                ON CONFLICT (project_id, user_id) DO UPDATE SET role = CASE
+                    WHEN project_members.role = 'maintainer' OR EXCLUDED.role = 'maintainer' THEN 'maintainer'
+                    WHEN project_members.role = 'operator' OR EXCLUDED.role = 'operator' THEN 'operator'
+                    ELSE EXCLUDED.role
+                END
                 "#,
                 &[&req.project_id, &req.requester_user_id, &req.requested_role],
             )

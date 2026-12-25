@@ -22,8 +22,28 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 fn resolve_contained_path(root: &Path, rel: &str, allow_missing: bool) -> Result<PathBuf, String> {
     let clean_rel = validate_workspace_rel_path(rel, true)?;
-    let full = root.join(&clean_rel);
+    if clean_rel.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::Normal(seg)
+                if seg.to_string_lossy().eq_ignore_ascii_case(".zhuye_flow_scratch")
+        )
+    }) {
+        return Err("禁止读写运行态隔离目录 `.zhuye_flow_scratch`".to_string());
+    }
     let canon_root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let mut cur = root.to_path_buf();
+    for comp in clean_rel.components() {
+        if let std::path::Component::Normal(seg) = comp {
+            cur.push(seg);
+            if let Ok(meta) = std::fs::symlink_metadata(&cur)
+                && meta.file_type().is_symlink()
+            {
+                return Err("路径包含符号链接，已拦截".to_string());
+            }
+        }
+    }
+    let full = root.join(&clean_rel);
     if full.exists() {
         let canon = std::fs::canonicalize(&full).map_err(|e| e.to_string())?;
         if !canon.starts_with(&canon_root) {
@@ -34,10 +54,15 @@ fn resolve_contained_path(root: &Path, rel: &str, allow_missing: bool) -> Result
     if !allow_missing {
         return Err(format!("文件 `{rel}` 不存在"));
     }
-    if let Some(parent) = full.parent()
-        && parent.exists()
-    {
-        let canon_parent = std::fs::canonicalize(parent).map_err(|e| e.to_string())?;
+    let mut probe = full.as_path();
+    while !probe.exists() {
+        match probe.parent() {
+            Some(p) => probe = p,
+            None => break,
+        }
+    }
+    if probe.exists() {
+        let canon_parent = std::fs::canonicalize(probe).map_err(|e| e.to_string())?;
         if !canon_parent.starts_with(&canon_root) {
             return Err("父目录越权，已拦截".to_string());
         }
@@ -262,10 +287,8 @@ fn search_files(
                 .unwrap_or_default();
             for (idx, line) in text.lines().enumerate() {
                 if line.to_lowercase().contains(&q_lower) {
-                    let mut snip = redact_secrets(line.trim());
-                    if snip.len() > 240 {
-                        snip.truncate(240);
-                    }
+                    let redacted = redact_secrets(line.trim());
+                    let (snip, _) = flow_domain::truncate_preview_utf8(&redacted, 240);
                     hits.push(WorkspaceSearchHit {
                         path: rel.clone(),
                         line: idx + 1,

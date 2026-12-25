@@ -40,6 +40,29 @@ export interface HarnessDescriptor {
   id: string;
   display_name: string;
   in_process: boolean;
+  kind?: string;
+  description?: string;
+  default_effort?: string;
+  effort_levels?: string[];
+  models?: Array<{ id: string; label: string; reasoning_efforts?: string[]; is_default?: boolean }>;
+  supports_streaming?: boolean;
+  supports_mcp?: boolean;
+  supports_hooks?: boolean;
+  supports_effort?: boolean;
+  supports_resume?: boolean;
+  supports_readonly?: boolean;
+  supports_tool_policy?: boolean;
+  required_env_keys?: string[];
+}
+
+export interface AgentHookSpec {
+  id: string;
+  name: string;
+  event: string;
+  matcher?: string | null;
+  language: string;
+  script: string;
+  timeout_secs?: number;
 }
 
 export interface AgentRoleSpec {
@@ -50,10 +73,13 @@ export interface AgentRoleSpec {
   rules?: string[];
   skills?: string[];
   mcp_servers?: string[];
+  allowed_tools?: string[];
+  denied_tools?: string[];
   readonly?: boolean;
   default_harness?: string;
   default_model?: string;
   default_effort?: string;
+  hooks?: AgentHookSpec[];
 }
 
 export interface AgentRoleRow {
@@ -117,6 +143,23 @@ export interface SkillRecord {
   files_json?: Record<string, string>;
   is_builtin: boolean;
 }
+
+export type McpServerSpec =
+  | {
+      key: string;
+      name: string;
+      transport: "stdio";
+      command: string;
+      args?: string[];
+      env?: Record<string, string>;
+    }
+  | {
+      key: string;
+      name: string;
+      transport: "streamable_http";
+      url: string;
+      headers?: Record<string, string>;
+    };
 
 export interface McpServerRecord {
   id: string;
@@ -235,18 +278,23 @@ export interface JumpTargetCandidate {
 }
 
 export interface GateFindingSpec {
-  severity: "info" | "warning" | "error";
-  code: string;
-  message: string;
+  severity?: string | null;
+  title?: string;
+  evidence?: string | null;
+  /** 兼容历史事件格式 */
+  code?: string;
+  message?: string;
   file?: string | null;
   line?: number | null;
 }
 
 export interface GateResultPayload {
-  decision?: "pass" | "rework" | "need_human" | "reject";
+  decision?: "pass" | "rework" | "fail" | "human" | string;
   reason?: string;
+  action_required?: string | null;
+  summary?: string | null;
   findings?: GateFindingSpec[];
-  route?: string | null;
+  route?: string[] | string | null;
   jump_to?: string | null;
   input_schema?: InputFieldSpec[];
   artifacts?: unknown[];
@@ -332,21 +380,29 @@ export interface SandboxSecuritySpec {
 }
 
 export interface SandboxOverridePatch {
-  driver?: string | null;
   profile_ref?: string | null;
+  driver?: string | null;
+  sandbox_ref?: string | null;
   image?: string | null;
   working_dir?: string | null;
   network_mode?: SandboxNetworkMode | null;
   allowed_domains?: string[] | null;
   isolated_workspace?: boolean | null;
+  init_commands?: string[] | null;
   cpu_limit?: string | null;
   memory_mb?: number | null;
   pids_limit?: number | null;
   disk_limit_mb?: number | null;
+  shm_size_mb?: number | null;
   exec_timeout_secs?: number | null;
-  env_plain?: Record<string, string>;
-  env_secret_refs?: Record<string, string>;
-  extra_mounts?: SandboxMountSpec[];
+  idle_ttl_secs?: number | null;
+  pull_policy?: SandboxPullPolicy | null;
+  drift_policy?: SandboxDriftPolicy | null;
+  llm_relay_mode?: "worker_relay" | "proxy_direct" | string | null;
+  env?: SandboxEnvSpec;
+  mounts?: SandboxMountSpec[];
+  security?: SandboxSecuritySpec | null;
+  labels?: Record<string, string>;
 }
 
 export interface SandboxSpec {
@@ -551,10 +607,12 @@ export interface NodeRunRecord {
   rework_count: number;
   status: string;
   is_finally: boolean;
+  phase?: string | null;
   outputs: Record<string, unknown>;
   gate_result?: GateResultPayload | null;
-  route_decision?: string | null;
-  interaction_phase?: "before" | "after" | string | null;
+  route_decision?: string | Record<string, unknown> | null;
+  usage?: TokenUsage | null;
+  interaction_phase?: "before" | "during" | "after" | string | null;
   git_head_sha?: string | null;
   sandbox_id?: string | null;
   container_name?: string | null;
@@ -594,7 +652,7 @@ export interface ApprovalRecord {
   feedback?: string | null;
   reject_to?: string | null;
   interaction_kind?: "approval" | "breakpoint" | "input" | string;
-  interaction_phase?: "before" | "after" | string;
+  interaction_phase?: "before" | "during" | "after" | string;
   input_schema?: InputFieldSpec[];
   input_values?: Record<string, unknown>;
   node_attempt?: number | null;
@@ -693,6 +751,7 @@ export interface WorkspaceExecResult {
   stdout: string;
   stderr: string;
   duration_ms: number;
+  timed_out?: boolean;
 }
 
 export interface BusinessDeliveryMetrics {

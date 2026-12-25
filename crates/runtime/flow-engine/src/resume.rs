@@ -359,7 +359,7 @@ pub async fn finalize_run_outcome(
     decrypted_env: &BTreeMap<String, String>,
     workspace_dir: &Path,
     sandbox: &ActiveSandbox,
-    cancel: &CancellationToken,
+    _cancel: &CancellationToken,
     depth: u8,
     suspend_status: Option<RunStatus>,
     mut fatal_error: Option<String>,
@@ -414,7 +414,9 @@ pub async fn finalize_run_outcome(
         _ => NodeRunStatus::Failed,
     };
 
-    if let Some(ferr) = execute_finally_queue(
+    // 主流程被取消时，必须向 finally_nodes 提供全新且带上限超时的取消令牌，否则收尾清理节点会被立即跳过。
+    let finally_cancel = CancellationToken::new();
+    let finally_fut = execute_finally_queue(
         engine,
         run,
         snapshot,
@@ -422,11 +424,22 @@ pub async fn finalize_run_outcome(
         decrypted_env,
         workspace_dir,
         sandbox,
-        cancel,
+        &finally_cancel,
         depth,
         main_node_status,
-    )
-    .await
+    );
+    let finally_timeout = std::time::Duration::from_secs(300);
+    let ferr_opt = match tokio::time::timeout(finally_timeout, finally_fut).await {
+        Ok(ferr) => ferr,
+        Err(_) => {
+            finally_cancel.cancel();
+            Some(format!(
+                "finally_nodes 执行超时（{}s）",
+                finally_timeout.as_secs()
+            ))
+        }
+    };
+    if let Some(ferr) = ferr_opt
         && fatal_error.is_none()
         && final_status == RunStatus::Succeeded
     {

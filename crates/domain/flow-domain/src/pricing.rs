@@ -6,12 +6,17 @@
 //!    取 `effective_from` 不晚于决算时点的最新条目，按输入/输出/缓存读写四项分别计价（`RateCard`）；
 //! 3. 均未命中时仅累计 Token 计数，不计价（`Unknown`），并在覆盖率中如实呈现。
 
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use uuid::Uuid;
 
 /// 费率卡条目：某执行器下某模型的每百万 Token 公价（USD）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelPricing {
+    /// 数据库主键标识（新建请求可省略，查询结果返回供前端编辑/删除使用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid>,
     pub provider: String,
     pub model: String,
     pub input_per_m_usd: f64,
@@ -105,6 +110,31 @@ pub struct PricingTable {
     entries: Vec<ModelPricing>,
 }
 
+/// 解析常见生效时间字符串（RFC3339 / PostgreSQL 时间戳 / `YYYY-MM-DD` 日期）为 UTC 时间戳。
+fn parse_effective_ts(raw: &str) -> Option<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        return d.and_hms_opt(0, 0, 0).map(|ndt| ndt.and_utc());
+    }
+    DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f%#z")
+        .or_else(|_| DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%#z"))
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn effective_le(a: &str, b: &str) -> bool {
+    match (parse_effective_ts(a), parse_effective_ts(b)) {
+        (Some(ta), Some(tb)) => ta <= tb,
+        _ => a <= b,
+    }
+}
+
 impl PricingTable {
     /// 由仓储返回的费率条目构建查询表。
     pub fn new(entries: Vec<ModelPricing>) -> Self {
@@ -127,18 +157,19 @@ impl PricingTable {
             return None;
         }
         let effective =
-            |p: &ModelPricing| p.effective_from.is_empty() || p.effective_from.as_str() <= at;
-        let better = |a: &ModelPricing, b: &ModelPricing| a.effective_from <= b.effective_from;
-        // 精确匹配优先；未命中时回退到 provider 级通配条目。
+            |p: &ModelPricing| p.effective_from.is_empty() || effective_le(&p.effective_from, at);
+        let better =
+            |a: &ModelPricing, b: &ModelPricing| effective_le(&a.effective_from, &b.effective_from);
+        // 必须严格限定同 provider，防止不同供应商同名模型或通配符串价。
         let exact = self
             .entries
             .iter()
-            .filter(|p| p.model == model && effective(p))
+            .filter(|p| p.provider == provider && p.model == model && effective(p))
             .reduce(|acc, p| if better(acc, p) { p } else { acc });
         let wildcard = self
             .entries
             .iter()
-            .filter(|p| p.model == "*" && effective(p))
+            .filter(|p| p.provider == provider && p.model == "*" && effective(p))
             .reduce(|acc, p| if better(acc, p) { p } else { acc });
         exact.or(wildcard)
     }
@@ -163,18 +194,20 @@ pub fn project_cost_line(usage: &UsageSlice, table: &PricingTable, at: &str) -> 
     let Some(pricing) = table.lookup(&usage.provider, &usage.model, at) else {
         return line;
     };
+    let factor = currency_factor(&pricing.currency);
     line.pricing_source = "rate_card".to_string();
-    line.input_cost_usd = usage.input_tokens as f64 / PER_MILLION * pricing.input_per_m_usd;
-    line.output_cost_usd = usage.output_tokens as f64 / PER_MILLION * pricing.output_per_m_usd;
+    line.input_cost_usd =
+        usage.input_tokens as f64 / PER_MILLION * pricing.input_per_m_usd * factor;
+    line.output_cost_usd =
+        usage.output_tokens as f64 / PER_MILLION * pricing.output_per_m_usd * factor;
     line.cache_read_cost_usd =
-        usage.cache_read_tokens as f64 / PER_MILLION * pricing.cache_read_per_m_usd;
+        usage.cache_read_tokens as f64 / PER_MILLION * pricing.cache_read_per_m_usd * factor;
     line.cache_write_cost_usd =
-        usage.cache_write_tokens as f64 / PER_MILLION * pricing.cache_write_per_m_usd;
-    line.total_cost_usd = (line.input_cost_usd
+        usage.cache_write_tokens as f64 / PER_MILLION * pricing.cache_write_per_m_usd * factor;
+    line.total_cost_usd = line.input_cost_usd
         + line.output_cost_usd
         + line.cache_read_cost_usd
-        + line.cache_write_cost_usd)
-        * currency_factor(&pricing.currency);
+        + line.cache_write_cost_usd;
     line
 }
 
@@ -229,6 +262,7 @@ pub fn pricing_entry(
     effective_from: &str,
 ) -> ModelPricing {
     ModelPricing {
+        id: None,
         provider: provider.to_string(),
         model: model.to_string(),
         input_per_m_usd,
@@ -426,5 +460,29 @@ mod tests {
         let legacy: TokenUsage = serde_json::from_str(r#"{"input_tokens":1,"output_tokens":2,"cache_read_tokens":0,"cache_write_tokens":0,"reasoning_tokens":0,"cost_usd":0.1}"#).unwrap();
         assert_eq!(legacy.provider, "");
         assert_eq!(legacy.model, "");
+    }
+
+    #[test]
+    fn lookup_isolates_provider_and_scales_cny_components() {
+        let mut p_cny = pricing_entry("deepseek", "v3", 7.0, 14.0, 0.7, 7.0, "2026-01-01");
+        p_cny.currency = "CNY".to_string();
+        let p_other = pricing_entry("openai", "v3", 100.0, 100.0, 0.0, 0.0, "2026-01-01");
+        let table = PricingTable::new(vec![p_cny, p_other]);
+
+        let mut s = slice("deepseek", "v3", 1_000_000, 1_000_000);
+        s.cache_read_tokens = 1_000_000;
+        let line = project_cost_line(&s, &table, "2026-06-01T00:00:00Z");
+        assert!((line.input_cost_usd - 1.0).abs() < 1e-9);
+        assert!((line.output_cost_usd - 2.0).abs() < 1e-9);
+        assert!((line.cache_read_cost_usd - 0.1).abs() < 1e-9);
+        assert!((line.total_cost_usd - 3.1).abs() < 1e-9);
+
+        // 其他供应商不应误命中 deepseek/openai 费率
+        let miss = project_cost_line(
+            &slice("anthropic", "v3", 1_000_000, 0),
+            &table,
+            "2026-06-01",
+        );
+        assert_eq!(miss.pricing_source, "unknown");
     }
 }

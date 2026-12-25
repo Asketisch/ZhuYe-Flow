@@ -141,7 +141,14 @@ pub async fn reconcile_pending_sandboxes(engine: &WorkflowEngine) -> Result<(), 
             let _ = engine
                 .storage()
                 .sandbox_events()
-                .append(row.id, row.bound_run_id, "sandbox.destroyed", "info", "沙箱已销毁", json!({}))
+                .append(
+                    row.id,
+                    row.bound_run_id,
+                    "sandbox.destroyed",
+                    "info",
+                    "沙箱已销毁",
+                    json!({}),
+                )
                 .await;
             continue;
         }
@@ -173,14 +180,26 @@ pub async fn reconcile_pending_sandboxes(engine: &WorkflowEngine) -> Result<(), 
                     .update_runtime_state(
                         claimed.id,
                         SandboxStatus::Stopped,
-                        None, None, None, None, None,
-                        Some(&wid), None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(&wid),
+                        None,
                     )
                     .await?;
                 let _ = engine
                     .storage()
                     .sandbox_events()
-                    .append(claimed.id, None, "sandbox.stopped", "info", "容器已停止", json!({}))
+                    .append(
+                        claimed.id,
+                        None,
+                        "sandbox.stopped",
+                        "info",
+                        "容器已停止",
+                        json!({}),
+                    )
                     .await;
             }
             "pause_requested" | "unpause_requested" | "restart_requested" => {
@@ -196,14 +215,28 @@ pub async fn reconcile_pending_sandboxes(engine: &WorkflowEngine) -> Result<(), 
                             .storage()
                             .sandboxes()
                             .update_runtime_state(
-                                claimed.id, target_status,
-                                None, None, None, None, None, Some(&wid), None,
+                                claimed.id,
+                                target_status,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some(&wid),
+                                None,
                             )
                             .await?;
                         let _ = engine
                             .storage()
                             .sandbox_events()
-                            .append(claimed.id, None, &format!("sandbox.{op}"), "info", &format!("容器执行 {op} 成功"), json!({}))
+                            .append(
+                                claimed.id,
+                                None,
+                                &format!("sandbox.{op}"),
+                                "info",
+                                &format!("容器执行 {op} 成功"),
+                                json!({}),
+                            )
                             .await;
                     }
                     Err(err) => {
@@ -211,14 +244,28 @@ pub async fn reconcile_pending_sandboxes(engine: &WorkflowEngine) -> Result<(), 
                             .storage()
                             .sandboxes()
                             .update_runtime_state(
-                                claimed.id, SandboxStatus::Error,
-                                None, None, None, None, None, Some(&wid), Some(&err.to_string()),
+                                claimed.id,
+                                SandboxStatus::Error,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some(&wid),
+                                Some(&err.to_string()),
                             )
                             .await?;
                         let _ = engine
                             .storage()
                             .sandbox_events()
-                            .append(claimed.id, None, &format!("sandbox.{op}_failed"), "error", &err.to_string(), json!({}))
+                            .append(
+                                claimed.id,
+                                None,
+                                &format!("sandbox.{op}_failed"),
+                                "error",
+                                &err.to_string(),
+                                json!({}),
+                            )
                             .await;
                     }
                 }
@@ -263,7 +310,8 @@ pub async fn reconcile_pending_sandboxes(engine: &WorkflowEngine) -> Result<(), 
                         if let Some(cname) = active.container_name.as_deref() {
                             let hash = flow_domain::compute_sandbox_spec_hash(&spec);
                             if let Ok(snap) =
-                                crate::sandbox_console::fetch_docker_inspect(cname, Some(&hash)).await
+                                crate::sandbox_console::fetch_docker_inspect(cname, Some(&hash))
+                                    .await
                             {
                                 let _ = engine
                                     .storage()
@@ -276,7 +324,10 @@ pub async fn reconcile_pending_sandboxes(engine: &WorkflowEngine) -> Result<(), 
                             .storage()
                             .sandbox_events()
                             .append(
-                                claimed.id, None, "sandbox.ready", "info",
+                                claimed.id,
+                                None,
+                                "sandbox.ready",
+                                "info",
                                 &format!("沙箱就绪（触发动作: {prev_status}）"),
                                 json!({ "driver": active.driver.as_str(), "image": active.image }),
                             )
@@ -291,7 +342,9 @@ pub async fn reconcile_pending_sandboxes(engine: &WorkflowEngine) -> Result<(), 
                                 SandboxStatus::Error,
                                 None,
                                 Some(&ws.to_string_lossy()),
-                                None, None, None,
+                                None,
+                                None,
+                                None,
                                 Some(&wid),
                                 Some(&err.to_string()),
                             )
@@ -300,7 +353,10 @@ pub async fn reconcile_pending_sandboxes(engine: &WorkflowEngine) -> Result<(), 
                             .storage()
                             .sandbox_events()
                             .append(
-                                claimed.id, None, "sandbox.error", "error",
+                                claimed.id,
+                                None,
+                                "sandbox.error",
+                                "error",
                                 &err.to_string(),
                                 json!({ "action": prev_status }),
                             )

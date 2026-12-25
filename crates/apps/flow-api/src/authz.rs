@@ -13,13 +13,46 @@ use crate::error::ApiError;
 pub const ACCESS_COOKIE_NAME: &str = "zf_access_token";
 pub const REFRESH_COOKIE_NAME: &str = "zf_refresh_token";
 
-/// 判定当前是否要求 `PlatformAdmin`。
+/// 判定当前是否要求 `PlatformAdmin`（PAT 必须为全局无项目绑定且含 `admin`/`*` 作用域）。
 pub(crate) fn require_platform_admin(auth: &AuthUser) -> Result<(), ApiError> {
     if auth.platform_role != PlatformRole::PlatformAdmin {
         return Err(ApiError::Forbidden("仅平台管理员可执行此操作".to_string()));
     }
+    if auth.token_project_id.is_some() {
+        return Err(ApiError::Forbidden(
+            "项目作用域 API Token 禁止执行平台级管理操作".to_string(),
+        ));
+    }
     if !pat_scope_allows(auth.token_scopes.as_deref(), "admin") {
-        return Err(ApiError::Forbidden("当前 API Token 缺少管理员权限范围".to_string()));
+        return Err(ApiError::Forbidden(
+            "当前 API Token 缺少管理员权限范围".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// 强制要求交互式 JWT 会话，禁止使用 PAT 自举管理 API Token 或修改账户安全设置。
+pub(crate) fn require_jwt_session(auth: &AuthUser) -> Result<(), ApiError> {
+    if auth.token_scopes.is_some() {
+        return Err(ApiError::Forbidden(
+            "此安全敏感操作仅支持交互式登录会话，禁止通过 API Token 调用".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// 校验用户提交的 `variables_patch` 不含内部保留前缀 `_` 键，防止注入 `_manager_report_cache_uri` 等系统变量。
+pub(crate) fn reject_reserved_variable_keys(
+    patch: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+) -> Result<(), ApiError> {
+    if let Some(map) = patch {
+        for key in map.keys() {
+            if key.starts_with('_') {
+                return Err(ApiError::BadRequest(format!(
+                    "禁止通过 variables_patch 修改系统保留变量 `{key}`"
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -123,7 +156,10 @@ pub(crate) fn attach_session_cookies(
 /// 清除会话 Cookie（退出登录时调用）。
 pub(crate) fn clear_session_cookies(headers: &mut HeaderMap) {
     let secure = cookie_secure_flag();
-    for (name, path) in [(ACCESS_COOKIE_NAME, "/"), (REFRESH_COOKIE_NAME, "/api/v1/auth")] {
+    for (name, path) in [
+        (ACCESS_COOKIE_NAME, "/"),
+        (REFRESH_COOKIE_NAME, "/api/v1/auth"),
+    ] {
         let val = format!("{name}=; Path={path}; HttpOnly; SameSite=Lax; Max-Age=0{secure}");
         if let Ok(v) = HeaderValue::from_str(&val) {
             headers.append(SET_COOKIE, v);
@@ -131,10 +167,18 @@ pub(crate) fn clear_session_cookies(headers: &mut HeaderMap) {
     }
 }
 
-/// 判断请求路径是否属于允许 query `?token=` 的 WebSocket 握手路径。
-pub(crate) fn is_ws_handshake_path(path: &str) -> bool {
-    path.ends_with("/ws")
-        || path.ends_with("/terminal")
-        || path.contains("/console/ws")
-        || path.contains("/events/ws")
+/// 判断请求是否属于允许 query `?token=` 的 WebSocket 握手请求（必须同时携带 `Upgrade: websocket` 头）。
+pub(crate) fn is_ws_handshake_path(path: &str, headers: &HeaderMap) -> bool {
+    let is_upgrade = headers
+        .get(axum::http::header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    if !is_upgrade {
+        return false;
+    }
+    !path.contains("/preview/site/")
+        && (path.ends_with("/ws")
+            || path.ends_with("/terminal")
+            || path.contains("/console/ws")
+            || path.contains("/events/ws"))
 }

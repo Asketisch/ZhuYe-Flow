@@ -146,7 +146,10 @@ pub struct SandboxEnvSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxSecuritySpec {
     /// 运行用户（默认非 root `"1000:1000"`）。
-    #[serde(default = "default_non_root_user", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default = "default_non_root_user",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub user: Option<String>,
     /// 是否启用只读根文件系统。
     #[serde(default)]

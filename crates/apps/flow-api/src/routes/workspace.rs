@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use flow_domain::{PlatformRole, RbacAction};
+use flow_domain::RbacAction;
 use flow_storage::{PgEventBus, WORKSPACE_OPS_DONE_CHANNEL};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -114,8 +114,8 @@ async fn authorize_run_ws(
         .ok_or_else(|| ApiError::NotFound("Run 不存在".to_string()))?;
     if let Some(pid) = run.project_id {
         require_project_permission(state, auth, pid, action).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("无权操作全局 Run 工作区".to_string()));
+    } else {
+        crate::authz::require_platform_admin(auth)?;
     }
     Ok(())
 }
@@ -134,10 +134,8 @@ async fn authorize_sandbox_ws(
         .ok_or_else(|| ApiError::NotFound("沙盒实例不存在".to_string()))?;
     if let Some(pid) = sbx.project_id {
         require_project_permission(state, auth, pid, action).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden(
-            "仅管理员可操作全局沙盒工作区".to_string(),
-        ));
+    } else {
+        crate::authz::require_platform_admin(auth)?;
     }
     Ok(())
 }

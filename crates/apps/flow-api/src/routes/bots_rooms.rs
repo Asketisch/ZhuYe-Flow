@@ -4,8 +4,8 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use flow_domain::{
-    NotifyTemplateVars, PlatformRole, RbacAction, build_channel_payload, hmac_sha256_hex,
-    render_notification_text,
+    NotifyTemplateVars, RbacAction, allow_private_http_from_env, build_channel_payload,
+    hmac_sha256_hex, render_notification_text, validate_outbound_url_static,
 };
 use flow_protocol::CredentialScope;
 use serde::Deserialize;
@@ -71,19 +71,42 @@ fn default_sender() -> String {
     "user".to_string()
 }
 
+async fn authorize_bot_manage(
+    state: &AppState,
+    auth: &AuthUser,
+    bot: &flow_storage::NotificationBotRow,
+) -> Result<(), ApiError> {
+    if let Some(pid) = bot.project_id {
+        require_project_permission(state, auth, pid, RbacAction::EditWorkflowAndCatalog).await
+    } else if bot.scope == "personal" && bot.owner_user_id == Some(auth.user_id) {
+        Ok(())
+    } else {
+        crate::authz::require_platform_admin(auth)
+    }
+}
+
 pub async fn list_bots(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(q): Query<BotListQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    if let Some(pid) = q.project_id {
+    let effective_pid = match (auth.token_project_id, q.project_id) {
+        (Some(bound), Some(req_pid)) if bound != req_pid => {
+            return Err(ApiError::Forbidden(
+                "当前 Token 仅绑定至指定项目".to_string(),
+            ));
+        }
+        (Some(bound), _) => Some(bound),
+        (None, req_pid) => req_pid,
+    };
+    if let Some(pid) = effective_pid {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
     }
-    let is_admin = auth.platform_role == PlatformRole::PlatformAdmin;
+    let is_admin = crate::authz::require_platform_admin(&auth).is_ok();
     let items = state
         .storage
         .notifications()
-        .list_bots_for_user(auth.user_id, is_admin, q.project_id)
+        .list_bots_for_user(auth.user_id, is_admin, effective_pid)
         .await?;
     Ok(Json(json!({ "items": items })))
 }
@@ -101,23 +124,29 @@ pub async fn create_bot(
             "channel 仅支持 wecom / feishu / dingtalk / webhook".to_string(),
         ));
     }
-    match req.scope.as_str() {
+    let effective_project_id = match req.scope.as_str() {
         "project" => {
-            let pid = req
-                .project_id
-                .ok_or_else(|| ApiError::BadRequest("项目级机器人必须指定 project_id".to_string()))?;
+            let pid = req.project_id.ok_or_else(|| {
+                ApiError::BadRequest("项目级机器人必须指定 project_id".to_string())
+            })?;
             require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog)
                 .await?;
+            Some(pid)
         }
         "platform" => {
             crate::authz::require_platform_admin(&auth)?;
+            None
         }
-        "personal" => {}
+        "personal" => None,
         _ => {
             return Err(ApiError::BadRequest(
                 "scope 仅支持 project / platform / personal".to_string(),
             ));
         }
+    };
+    if crate::authz::require_platform_admin(&auth).is_err() {
+        validate_outbound_url_static(req.webhook_url.trim(), allow_private_http_from_env())
+            .map_err(ApiError::BadRequest)?;
     }
 
     let id = Uuid::new_v4();
@@ -138,7 +167,7 @@ pub async fn create_bot(
         .notifications()
         .create_bot(
             id,
-            req.project_id,
+            effective_project_id,
             Some(auth.user_id),
             &req.scope,
             &req.channel,
@@ -165,13 +194,7 @@ pub async fn delete_bot(
         .get_bot(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("通知机器人不存在".to_string()))?;
-    if let Some(pid) = bot.project_id {
-        require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
-    } else if bot.owner_user_id != Some(auth.user_id)
-        && auth.platform_role != PlatformRole::PlatformAdmin
-    {
-        return Err(ApiError::Forbidden("仅拥有者或管理员可删除该机器人".to_string()));
-    }
+    authorize_bot_manage(&state, &auth, &bot).await?;
     let ok = state.storage.notifications().delete_bot(id).await?;
     if !ok {
         return Err(ApiError::NotFound("通知机器人不存在".to_string()));
@@ -191,11 +214,7 @@ pub async fn toggle_bot(
         .get_bot(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("通知机器人不存在".to_string()))?;
-    if let Some(pid) = bot.project_id {
-        require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅管理员可管理全局机器人".to_string()));
-    }
+    authorize_bot_manage(&state, &auth, &bot).await?;
     let updated = state
         .storage
         .notifications()
@@ -216,13 +235,7 @@ pub async fn test_bot(
         .get_bot(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("通知机器人不存在".to_string()))?;
-    if let Some(pid) = bot.project_id {
-        require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
-    } else if bot.owner_user_id != Some(auth.user_id)
-        && auth.platform_role != PlatformRole::PlatformAdmin
-    {
-        return Err(ApiError::Forbidden("仅拥有者或管理员可测试该机器人".to_string()));
-    }
+    authorize_bot_manage(&state, &auth, &bot).await?;
     let url = state.vault.decrypt_hex(
         bot.id,
         CredentialScope::ProjectShared,
@@ -249,10 +262,11 @@ pub async fn test_bot(
     );
     let bytes = serde_json::to_vec(&payload).unwrap_or_default();
 
-    crate::outbound_http::validate_outbound_url_async(&url)
+    let pinned = crate::outbound_http::validate_outbound_url_pinned(&url)
         .await
         .map_err(ApiError::BadRequest)?;
-    let http = crate::outbound_http::safe_http_client(5);
+    let http = crate::outbound_http::safe_http_client_for_url(5, &url, &pinned)
+        .map_err(ApiError::BadRequest)?;
     let mut req = http
         .post(&url)
         .header("Content-Type", "application/json")
@@ -316,7 +330,7 @@ pub async fn list_deliveries(
             crate::authz::require_platform_admin(&auth)?;
         }
     }
-    let is_admin = auth.platform_role == PlatformRole::PlatformAdmin;
+    let is_admin = crate::authz::require_platform_admin(&auth).is_ok();
     let items = state
         .storage
         .notifications()
@@ -400,6 +414,17 @@ pub async fn post_room_message(
     .await?;
     if req.content.trim().is_empty() {
         return Err(ApiError::BadRequest("消息内容不能为空".to_string()));
+    }
+    if !matches!(
+        req.sender_type.as_str(),
+        "user" | "agent" | "assistant" | "system"
+    ) {
+        return Err(ApiError::BadRequest(
+            "sender_type 仅支持 user / agent / assistant / system".to_string(),
+        ));
+    }
+    if req.sender_type == "system" {
+        crate::authz::require_platform_admin(&auth)?;
     }
     let refs = if req.refs.is_array() {
         req.refs

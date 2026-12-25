@@ -67,8 +67,26 @@ pub async fn propagate_and_collect_ready(
             }
             let upstream = collect_upstream_states(&node.id, edges, state);
             let readiness = evaluate_join_readiness(node.join_rule, &upstream);
-            if readiness == Some(false) {
-                mark_skipped_node(engine, run, edges, state, node, "上游分支条件未命中").await?;
+            let skip_reason = if readiness == Some(false) {
+                Some("上游分支条件未命中")
+            } else if readiness == Some(true) && !node.enabled {
+                Some("节点已禁用")
+            } else if readiness == Some(true) {
+                match eval_skip_condition_strict(node.skip_condition.as_deref(), &state.variables) {
+                    Ok(true) => Some("满足 skip_condition 条件跳过"),
+                    Ok(false) => None,
+                    Err(e) => {
+                        return Ok((
+                            vec![],
+                            Some(format!("节点 {} 跳过条件模板报错: {e}", node.id)),
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(reason) = skip_reason {
+                mark_skipped_node(engine, run, edges, state, node, reason).await?;
                 let t = state.nodes.get(&node.id);
                 record_skip_report_if_enabled(
                     engine.storage(),
@@ -76,21 +94,7 @@ pub async fn propagate_and_collect_ready(
                     node,
                     t.map_or(1, |x| x.attempt),
                     t.map_or(0, |x| x.rework_count),
-                    "上游分支条件未命中",
-                    report_cache.as_deref_mut(),
-                )
-                .await;
-                progressed = true;
-            } else if !node.enabled && readiness == Some(true) {
-                mark_skipped_node(engine, run, edges, state, node, "节点已禁用").await?;
-                let t = state.nodes.get(&node.id);
-                record_skip_report_if_enabled(
-                    engine.storage(),
-                    run.id,
-                    node,
-                    t.map_or(1, |x| x.attempt),
-                    t.map_or(0, |x| x.rework_count),
-                    "节点已禁用",
+                    reason,
                     report_cache.as_deref_mut(),
                 )
                 .await;
@@ -113,37 +117,7 @@ pub async fn propagate_and_collect_ready(
         }
         let upstream = collect_upstream_states(&node.id, edges, state);
         if evaluate_join_readiness(node.join_rule, &upstream) == Some(true) {
-            match eval_skip_condition_strict(node.skip_condition.as_deref(), &state.variables) {
-                Ok(true) => {
-                    mark_skipped_node(
-                        engine,
-                        run,
-                        edges,
-                        state,
-                        node,
-                        "满足 skip_condition 条件跳过",
-                    )
-                    .await?;
-                    let t = state.nodes.get(&node.id);
-                    record_skip_report_if_enabled(
-                        engine.storage(),
-                        run.id,
-                        node,
-                        t.map_or(1, |x| x.attempt),
-                        t.map_or(0, |x| x.rework_count),
-                        "满足 skip_condition 条件跳过",
-                        report_cache.as_deref_mut(),
-                    )
-                    .await;
-                }
-                Ok(false) => ready.push(node.clone()),
-                Err(e) => {
-                    return Ok((
-                        vec![],
-                        Some(format!("节点 {} 跳过条件模板报错: {e}", node.id)),
-                    ));
-                }
-            }
+            ready.push(node.clone());
         }
     }
 

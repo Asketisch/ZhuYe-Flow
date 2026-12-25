@@ -19,12 +19,14 @@ use crate::error::ApiError;
 use crate::routes::runs::load_authorized_run;
 
 fn resolve_cache_uri(run_id: Uuid, variables: &Value) -> String {
+    let expected_prefix = format!("local://{run_id}/");
     variables
         .get("_manager_report_cache_uri")
         .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| s.starts_with(&expected_prefix) && !s.contains(".."))
         .map_or_else(
-            || format!("local://{run_id}/{MANAGER_CACHE_BLOB_REL_PATH}"),
+            || format!("{expected_prefix}{MANAGER_CACHE_BLOB_REL_PATH}"),
             ToString::to_string,
         )
 }

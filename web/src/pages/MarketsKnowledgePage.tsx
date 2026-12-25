@@ -195,8 +195,12 @@ export function MarketsKnowledgePage({ activeProjectId, onRefresh }: Props) {
                 onChange={(e) => setSearchQ(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && void handleSearchKb()}
               />
-              <button className="zf-btn zf-btn-primary" onClick={() => void handleSearchKb()}>
-                <IconSearch size={13} /> 检索
+              <button
+                className="zf-btn"
+                disabled
+                title="外部知识库真实检索 Provider 尚未接入（后端返回 501 Not Implemented）"
+              >
+                <IconSearch size={13} /> 检索（后端尚未实现）
               </button>
             </div>
             {hits.length > 0 && (

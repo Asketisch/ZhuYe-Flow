@@ -47,23 +47,20 @@ pub fn extra_tool_defs() -> Vec<Value> {
     ]
 }
 
-fn uuid_field(args: &Value, k: &str) -> Result<Uuid, String> {
+pub(crate) fn uuid_field(args: &Value, k: &str) -> Result<Uuid, String> {
     args.get(k)
         .and_then(|v| v.as_str())
-        .ok_or_else(|| format!("缺少 UUID 参数 `{k}`"))
-        .and_then(|s| Uuid::parse_str(s).map_err(|_| format!("参数 `{k}` 不是合法 UUID")))
+        .map(str::trim)
+        .ok_or_else(|| format!("缺少必填 UUID 参数 `{k}`"))
+        .and_then(|s| Uuid::parse_str(s).map_err(|_| format!("参数 `{k}` 不是合法 UUID: {s}")))
 }
 
-fn opt_uuid_field(args: &Value, k: &str) -> Result<Option<Uuid>, String> {
-    match args
-        .get(k)
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    {
-        None => Ok(None),
+pub(crate) fn opt_uuid_field(args: &Value, k: &str) -> Result<Option<Uuid>, String> {
+    match args.get(k).and_then(|v| v.as_str()).map(str::trim) {
+        None | Some("") => Ok(None),
         Some(s) => Uuid::parse_str(s)
             .map(Some)
-            .map_err(|_| format!("参数 `{k}` 不是合法 UUID")),
+            .map_err(|_| format!("参数 `{k}` 不是合法 UUID: {s}")),
     }
 }
 
@@ -118,9 +115,11 @@ pub async fn invoke_ext_tool(
                 .get("q")
                 .and_then(|v| v.as_str())
                 .map(ToString::to_string);
-            let Json(v) =
-                knowledge_markets::list_mcp_market(Query(knowledge_markets::MarketQuery { q }))
-                    .await;
+            let Json(v) = knowledge_markets::list_mcp_market(
+                auth,
+                Query(knowledge_markets::MarketQuery { q }),
+            )
+            .await;
             Ok(v)
         }
         "install_mcp_market" => {
@@ -149,7 +148,8 @@ pub async fn invoke_ext_tool(
                 .and_then(|v| v.as_str())
                 .map(ToString::to_string);
             let Json(v) =
-                knowledge_markets::list_skillhub(Query(knowledge_markets::MarketQuery { q })).await;
+                knowledge_markets::list_skillhub(auth, Query(knowledge_markets::MarketQuery { q }))
+                    .await;
             Ok(v)
         }
         "install_skillhub" => {

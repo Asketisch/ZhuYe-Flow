@@ -65,10 +65,8 @@ pub async fn run_by_endpoint(
             RbacAction::TriggerAndOperateRun,
         )
         .await?;
-    } else if auth.platform_role != flow_domain::PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden(
-            "全局蓝图端点仅平台管理员可触发".to_string(),
-        ));
+    } else {
+        crate::authz::require_platform_admin(&auth)?;
     }
 
     let run = start_workflow_run_internal(&state, &auth, wf.id, req.into()).await?;

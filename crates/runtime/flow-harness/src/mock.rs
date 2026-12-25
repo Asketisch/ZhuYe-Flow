@@ -110,6 +110,11 @@ impl AgentHarness for MockHarness {
             supports_streaming: true,
             supports_mcp: false,
             supports_hooks: false,
+            supports_effort: false,
+            supports_resume: false,
+            supports_readonly: true,
+            supports_tool_policy: false,
+            required_env_keys: vec![],
         }
     }
 
@@ -354,6 +359,8 @@ mod tests {
             scratch_dir: ws.join(".scratch"),
             model: Some("mock".to_string()),
             effort: None,
+            resume_session_id: None,
+            extra_args: vec![],
             role: None,
             readonly: false,
             skills: vec![],

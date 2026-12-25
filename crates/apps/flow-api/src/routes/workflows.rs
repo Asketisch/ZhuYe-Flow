@@ -5,9 +5,7 @@ use std::collections::BTreeSet;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use flow_domain::{
-    PlatformRole, RbacAction, run_preflight_with_sandboxes, to_toml_pretty, validate_workflow_ir,
-};
+use flow_domain::{RbacAction, run_preflight_with_sandboxes, to_toml_pretty, validate_workflow_ir};
 use flow_protocol::WorkflowIr;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -103,8 +101,15 @@ pub async fn resolve_workflow_input(
                 }
             }
         };
-        validate_workflow_ir(&base_ir).map_err(|e| ApiError::BadRequest(e.to_string()))?;
-        return Ok((raw.to_string(), top_extends_of(raw), *base_ir));
+        let (merged_ir, extends_key) = resolver
+            .finish(*base_ir)
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        validate_workflow_ir(&merged_ir).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        return Ok((
+            raw.to_string(),
+            extends_key.or_else(|| top_extends_of(raw)),
+            merged_ir,
+        ));
     }
 
     if let Some(ir_val) = ir {
@@ -134,6 +139,14 @@ pub async fn list_workflows(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     if let Some(pid) = q.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
+    } else if let Some(bound_pid) = auth.token_project_id {
+        require_project_permission(&state, &auth, bound_pid, RbacAction::ReadProject).await?;
+        let items = state
+            .storage
+            .workflows()
+            .list_for_project(Some(bound_pid), true)
+            .await?;
+        return Ok(Json(serde_json::json!({ "items": items })));
     }
     let items = state
         .storage
@@ -150,10 +163,8 @@ pub async fn save_workflow(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     if let Some(pid) = req.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden(
-            "仅平台管理员可保存全局蓝图".to_string(),
-        ));
+    } else {
+        crate::authz::require_platform_admin(&auth)?;
     }
 
     let (source_toml, extends_ref, resolved_ir) =
@@ -175,12 +186,16 @@ pub async fn save_workflow(
         )));
     }
 
+    // 仅平台管理员可将工作流标记为跨项目可见蓝图，防项目维护者向其它租户泄露私有编排。
+    let is_blueprint = req.project_id.is_none()
+        || (req.is_blueprint && crate::authz::require_platform_admin(&auth).is_ok());
+
     let row = state
         .storage
         .workflows()
         .upsert_workflow(
             req.project_id,
-            req.is_blueprint || req.project_id.is_none(),
+            is_blueprint,
             extends_ref.as_deref(),
             &source_toml,
             &resolved_ir,
@@ -299,6 +314,14 @@ pub async fn clone_workflow(
         .get_by_id(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("源工作流不存在".to_string()))?;
+    // 修复原因：克隆前必须校验源工作流读权限，防止跨租户窃取私有编排。
+    if let Some(src_pid) = src.project_id {
+        if !src.is_blueprint {
+            require_project_permission(&state, &auth, src_pid, RbacAction::ReadProject).await?;
+        }
+    } else if src.published_revision.is_none() && !src.is_blueprint {
+        crate::authz::require_platform_admin(&auth)?;
+    }
 
     let new_key = req
         .key
@@ -385,8 +408,8 @@ pub async fn set_workflow_endpoint(
         .ok_or_else(|| ApiError::NotFound("工作流不存在".to_string()))?;
     if let Some(pid) = wf.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::EditWorkflowAndCatalog).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("全局蓝图须平台管理员操作".to_string()));
+    } else {
+        crate::authz::require_platform_admin(&auth)?;
     }
 
     let row = state

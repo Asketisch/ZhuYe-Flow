@@ -406,9 +406,13 @@ pub async fn apply_pending_git_rollback_if_needed(
     let _ = tokio::fs::create_dir_all(&scratch_dir).await;
     let timeout = Duration::from_secs(60);
 
+    // 修复原因：先写入 `.git/info/exclude` 排除运行期 `.zhuye_flow_scratch/`，再执行 `git status` 与
+    // `git stash push -u`（不传否定 pathspec，避免 Git 在 `.zhuye_flow_scratch` 已被忽略时报错中止）。
+    // 若 stash 失败则禁止 `reset --hard` 以保护未提交修改。
+    flow_nodes::git::ensure_scratch_excluded(workspace_dir);
     let stash_msg = format!("zhuye-flow-pre-jump-{}", Utc::now().timestamp());
-    let _ = run_git_in_sandbox(
-        &["stash", "push", "-u", "-m", &stash_msg],
+    let (st_code, st_out, _) = run_git_in_sandbox(
+        &["status", "--porcelain"],
         workspace_dir,
         &scratch_dir,
         sandbox,
@@ -416,7 +420,29 @@ pub async fn apply_pending_git_rollback_if_needed(
         timeout,
         cancel,
     )
-    .await;
+    .await
+    .map_err(|e| EngineError::Execution(format!("检查 Git 工作区状态失败: {e}")))?;
+    if st_code == 0 && !st_out.trim().is_empty() {
+        let (stash_code, _, stash_err) = run_git_in_sandbox(
+            &["stash", "push", "-u", "-m", &stash_msg],
+            workspace_dir,
+            &scratch_dir,
+            sandbox,
+            decrypted_env,
+            timeout,
+            cancel,
+        )
+        .await
+        .map_err(|e| {
+            EngineError::Execution(format!("回滚前备份未提交变更（git stash）失败: {e}"))
+        })?;
+        if stash_code != 0 {
+            return Err(EngineError::Execution(format!(
+                "回滚前备份工作区变更失败，已中止 reset --hard 以保护未提交修改: {}",
+                stash_err.trim()
+            )));
+        }
+    }
 
     let (code, _, stderr) = run_git_in_sandbox(
         &["reset", "--hard", sha],

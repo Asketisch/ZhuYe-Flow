@@ -376,7 +376,10 @@ impl RunsRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let mut map = std::collections::BTreeMap::new();
         for r in rows {
-            map.insert(r.get::<_, String>(0), (r.get::<_, i64>(1), r.get::<_, i64>(2)));
+            map.insert(
+                r.get::<_, String>(0),
+                (r.get::<_, i64>(1), r.get::<_, i64>(2)),
+            );
         }
         Ok(map)
     }

@@ -252,7 +252,7 @@ impl RunnersRepo {
             .query_opt(
                 r#"
                 UPDATE runners
-                SET status = CASE WHEN status = 'disabled' THEN 'disabled' ELSE 'online' END,
+                SET status = CASE WHEN status IN ('disabled', 'draining') THEN status ELSE 'online' END,
                     active_runs = $2,
                     runtimes_json = COALESCE($3, runtimes_json),
                     last_heartbeat_at = NOW(),
@@ -406,10 +406,11 @@ impl RunnersRepo {
             .query_opt(
                 r#"
                 UPDATE runner_tasks
-                SET status = 'running', updated_at = NOW()
+                SET status = 'running', lease_until = NOW() + INTERVAL '5 minutes', updated_at = NOW()
                 WHERE id = (
                     SELECT id FROM runner_tasks
-                    WHERE runner_id = $1 AND status = 'queued'
+                    WHERE runner_id = $1
+                      AND (status = 'queued' OR (status = 'running' AND lease_until IS NOT NULL AND lease_until < NOW()))
                     ORDER BY created_at ASC
                     FOR UPDATE SKIP LOCKED
                     LIMIT 1
@@ -441,7 +442,7 @@ impl RunnersRepo {
             .query_opt(
                 r#"
                 UPDATE runner_tasks
-                SET status = $3, result = $4, error = $5, updated_at = NOW()
+                SET status = $3, result = $4, error = $5, lease_until = NULL, updated_at = NOW()
                 WHERE id = $1 AND runner_id = $2
                 RETURNING *
                 "#,

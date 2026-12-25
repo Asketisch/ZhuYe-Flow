@@ -11,7 +11,12 @@ use serde_json::json;
 #[tokio::test]
 async fn workspace_fs_crud_optimistic_lock_search_exec_and_traversal_guard() {
     let dir = tempfile::tempdir().unwrap();
-    let sbx = ActiveSandbox::from_spec(&SandboxSpec::default(), dir.path());
+    // 单元测试夹具显式使用 passthrough，避免在无 Landlock ABI v3 的容器内核上失败（生产默认仍 fail-closed）。
+    let spec = SandboxSpec {
+        driver: "passthrough".to_string(),
+        ..Default::default()
+    };
+    let sbx = ActiveSandbox::from_spec(&spec, dir.path());
     let env = BTreeMap::new();
 
     // 写入新文件并返回新 SHA-256

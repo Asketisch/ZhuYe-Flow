@@ -1,35 +1,17 @@
 //! Docker 沙箱三层配置合并、配置漂移哈希与安全/配额策略校验。
 
 use std::collections::BTreeSet;
-use std::net::IpAddr;
 
 use flow_protocol::{
-    SandboxMountSpec, SandboxNetworkMode, SandboxOverridePatch, SandboxSpec,
+    SandboxDriftPolicy, SandboxLlmRelayMode, SandboxMode, SandboxNetworkMode, SandboxOverridePatch,
+    SandboxPullPolicy, SandboxSpec,
 };
 use sha2::{Digest, Sha256};
 
-/// 禁止挂载的宿主机敏感路径前缀（默认安全红线）。
-const FORBIDDEN_BIND_PREFIXES: &[&str] = &[
-    "/var/run/docker.sock",
-    "/run/docker.sock",
-    "/proc",
-    "/sys",
-    "/dev",
-    "/etc",
-    "/root",
-    "/boot",
-];
-
-/// 禁止被 `env.plain` 或 `env.secret_refs` 直接覆写的危险变量键名。
-const FORBIDDEN_ENV_KEYS: &[&str] = &[
-    "LD_PRELOAD",
-    "LD_LIBRARY_PATH",
-    "DYLD_INSERT_LIBRARIES",
-    "DYLD_LIBRARY_PATH",
-    "ZHUYE_FLOW_MASTER_KEY",
-    "ZHUYE_FLOW_JWT_SECRET",
-    "DATABASE_URL",
-];
+pub use crate::sandbox_validation::{
+    domain_matches_allowlist, is_blocked_ip, validate_allowed_domain,
+};
+use crate::sandbox_validation::{is_root_user_spec, validate_env_key, validate_mount_spec};
 
 /// 允许非特权沙箱按需声明的 Linux Capabilities 白名单。
 const ALLOWED_CAP_ADD: &[&str] = &["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"];
@@ -104,7 +86,8 @@ pub fn apply_sandbox_patch(base: &SandboxSpec, patch: &SandboxOverridePatch) -> 
         out.env.secret_refs.insert(k.clone(), v.clone());
     }
     if !patch.mounts.is_empty() {
-        let mut by_target: BTreeSet<String> = patch.mounts.iter().map(|m| m.target.clone()).collect();
+        let mut by_target: BTreeSet<String> =
+            patch.mounts.iter().map(|m| m.target.clone()).collect();
         out.mounts.retain(|m| !by_target.contains(&m.target));
         by_target.clear();
         out.mounts.extend(patch.mounts.iter().cloned());
@@ -124,11 +107,13 @@ pub fn resolve_effective_sandbox(
 ) -> SandboxSpec {
     let mut out = profile.cloned().unwrap_or_else(|| workflow.clone());
     if profile.is_some() {
-        // 工作流显式字段覆盖模板默认值。
+        // 工作流显式字段覆盖模板默认值，但不以默认 Ephemeral 误覆盖 Persistent 模板。
         if !workflow.driver.trim().is_empty() {
             out.driver = workflow.driver.clone();
         }
-        out.mode = workflow.mode;
+        if workflow.mode != SandboxMode::Ephemeral {
+            out.mode = workflow.mode;
+        }
         if workflow.sandbox_ref.is_some() {
             out.sandbox_ref = workflow.sandbox_ref.clone();
         }
@@ -161,6 +146,48 @@ pub fn resolve_effective_sandbox(
         }
         if workflow.disk_limit_mb.is_some() {
             out.disk_limit_mb = workflow.disk_limit_mb;
+        }
+        if workflow.shm_size_mb.is_some() {
+            out.shm_size_mb = workflow.shm_size_mb;
+        }
+        if workflow.gpu_count.is_some() {
+            out.gpu_count = workflow.gpu_count;
+        }
+        if workflow.exec_timeout_secs.is_some() {
+            out.exec_timeout_secs = workflow.exec_timeout_secs;
+        }
+        if workflow.idle_ttl_secs.is_some() {
+            out.idle_ttl_secs = workflow.idle_ttl_secs;
+        }
+        if workflow.pull_policy != SandboxPullPolicy::IfNotPresent {
+            out.pull_policy = workflow.pull_policy;
+        }
+        if workflow.registry_credential_ref.is_some() {
+            out.registry_credential_ref = workflow.registry_credential_ref.clone();
+        }
+        if workflow.drift_policy != SandboxDriftPolicy::Recreate {
+            out.drift_policy = workflow.drift_policy;
+        }
+        if workflow.llm_relay_mode != SandboxLlmRelayMode::default() {
+            out.llm_relay_mode = workflow.llm_relay_mode;
+        }
+        if !workflow.ports.is_empty() {
+            out.ports = workflow.ports.clone();
+        }
+        if !workflow.dns.is_empty() {
+            out.dns = workflow.dns.clone();
+        }
+        if !workflow.extra_hosts.is_empty() {
+            out.extra_hosts = workflow.extra_hosts.clone();
+        }
+        if !workflow.entrypoint.is_empty() {
+            out.entrypoint = workflow.entrypoint.clone();
+        }
+        if workflow.security != Default::default() {
+            out.security = workflow.security.clone();
+        }
+        for (k, v) in &workflow.labels {
+            out.labels.insert(k.clone(), v.clone());
         }
         for (k, v) in &workflow.env.plain {
             out.env.plain.insert(k.clone(), v.clone());
@@ -200,7 +227,7 @@ pub fn compute_sandbox_spec_hash(spec: &SandboxSpec) -> String {
         "extra_hosts": spec.extra_hosts,
         "security": spec.security,
         "entrypoint": spec.entrypoint,
-        "env_plain_keys": spec.env.plain.keys().collect::<Vec<_>>(),
+        "env_plain": spec.env.plain,
         "env_secret_keys": spec.env.secret_refs.keys().collect::<Vec<_>>(),
     });
     let bytes = serde_json::to_vec(&normalized).unwrap_or_default();
@@ -225,7 +252,12 @@ pub fn validate_sandbox_spec(spec: &SandboxSpec, allow_privileged: bool) -> Resu
     {
         return Err("沙箱内存限制 memory_mb 须在 64..=1048576 MB 之间".to_string());
     }
-    if let Some(cpu_raw) = spec.cpu_limit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(cpu_raw) = spec
+        .cpu_limit
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let cpu: f64 = cpu_raw
             .parse()
             .map_err(|_| format!("cpu_limit 格式无效: `{cpu_raw}`"))?;
@@ -243,12 +275,20 @@ pub fn validate_sandbox_spec(spec: &SandboxSpec, allow_privileged: bool) -> Resu
     {
         return Err("disk_limit_mb 须在 64..=10485760 MB 之间".to_string());
     }
-    if let Some(image) = spec.image.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    if let Some(image) = spec
+        .image
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         && (image.contains('\n') || image.contains('\r') || image.starts_with('-'))
     {
         return Err(format!("非法容器镜像名称: `{image}`"));
     }
-    if let Some(wd) = spec.working_dir.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    if let Some(wd) = spec
+        .working_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         && !wd.starts_with('/')
     {
         return Err(format!("working_dir 必须为容器内绝对路径: `{wd}`"));
@@ -271,8 +311,29 @@ pub fn validate_sandbox_spec(spec: &SandboxSpec, allow_privileged: bool) -> Resu
             return Err(format!("Linux Capability `{cap}` 不在非特权白名单内"));
         }
     }
-    if !allow_privileged && !spec.security.no_new_privileges {
-        return Err("非特权沙箱禁止关闭 no_new_privileges".to_string());
+    if !allow_privileged {
+        if !spec.security.no_new_privileges {
+            return Err("非特权沙箱禁止关闭 no_new_privileges".to_string());
+        }
+        if let Some(user) = spec.security.user.as_deref()
+            && is_root_user_spec(user)
+        {
+            return Err("非特权沙箱禁止以 root/UID 0 运行容器".to_string());
+        }
+        if let Some(seccomp) = spec.security.seccomp_profile.as_deref()
+            && seccomp.trim().eq_ignore_ascii_case("unconfined")
+        {
+            return Err("非特权沙箱禁止设置 seccomp_profile=unconfined".to_string());
+        }
+        if !spec.security.cap_drop.is_empty()
+            && !spec
+                .security
+                .cap_drop
+                .iter()
+                .any(|c| c.trim().eq_ignore_ascii_case("ALL"))
+        {
+            return Err("非特权沙箱 cap_drop 必须包含 ALL".to_string());
+        }
     }
     Ok(())
 }
@@ -285,106 +346,6 @@ pub fn validate_sandbox_override(
 ) -> Result<(), String> {
     let merged = apply_sandbox_patch(base, patch);
     validate_sandbox_spec(&merged, allow_privileged)
-}
-
-/// 校验允许的出口域名（拒绝私网/回环/元数据 IP，防 SSRF 与内网穿透）。
-pub fn validate_allowed_domain(raw: &str) -> Result<(), String> {
-    let trimmed = raw.trim().to_ascii_lowercase();
-    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains(' ') {
-        return Err(format!("非法的出口域名规则: `{raw}`"));
-    }
-    let host = trimmed.strip_prefix("*.").unwrap_or(&trimmed);
-    if host.is_empty() || host == "localhost" || host.ends_with(".local") {
-        return Err(format!("出口白名单禁止本地主机域名: `{raw}`"));
-    }
-    if let Ok(ip) = host.parse::<IpAddr>()
-        && is_blocked_ip(ip)
-    {
-        return Err(format!("出口白名单禁止私网/回环/元数据 IP: `{raw}`"));
-    }
-    Ok(())
-}
-
-/// 判断目标 IP 是否属于禁止代理访问的内网/回环/云元数据地址。
-pub fn is_blocked_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_multicast()
-                || v4.is_unspecified()
-        }
-        IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || v6.is_unique_local()
-                || v6.is_unicast_link_local()
-        }
-    }
-}
-
-/// 判断目标主机名是否命中 `allowed_domains` 规则列表（支持精确与 `*.` 通配）。
-pub fn domain_matches_allowlist(host: &str, allowlist: &[String]) -> bool {
-    let target = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if target.is_empty() {
-        return false;
-    }
-    allowlist.iter().any(|rule| {
-        let r = rule.trim().trim_end_matches('.').to_ascii_lowercase();
-        if let Some(suffix) = r.strip_prefix("*.") {
-            target == suffix || target.ends_with(&format!(".{suffix}"))
-        } else {
-            target == r
-        }
-    })
-}
-
-fn validate_mount_spec(mount: &SandboxMountSpec, allow_privileged: bool) -> Result<(), String> {
-    if !mount.target.starts_with('/') || mount.target.contains("..") {
-        return Err(format!("挂载目标必须为合法绝对路径: `{}`", mount.target));
-    }
-    match mount.kind.as_str() {
-        "volume" | "cache" => {
-            if mount.source.trim().is_empty() || mount.source.contains('/') {
-                return Err(format!("命名卷/缓存卷源名称无效: `{}`", mount.source));
-            }
-        }
-        "tmpfs" => {}
-        "bind" => {
-            if !allow_privileged {
-                let src = mount.source.trim();
-                if src == "/"
-                    || FORBIDDEN_BIND_PREFIXES
-                        .iter()
-                        .any(|p| src == *p || src.starts_with(&format!("{p}/")))
-                {
-                    return Err(format!("非特权沙箱禁止绑定挂载敏感宿主机路径: `{src}`"));
-                }
-            }
-        }
-        other => {
-            return Err(format!("不支持的挂载类型 `{other}`（可选: volume / cache / bind / tmpfs）"));
-        }
-    }
-    Ok(())
-}
-
-fn validate_env_key(key: &str) -> Result<(), String> {
-    let k = key.trim();
-    if k.is_empty()
-        || !k
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-        || k.chars().next().is_some_and(|c| c.is_ascii_digit())
-    {
-        return Err(format!("环境变量键名无效: `{key}`"));
-    }
-    if FORBIDDEN_ENV_KEYS.contains(&k) {
-        return Err(format!("禁止注入受保护的系统/控制面环境变量: `{k}`"));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -424,7 +385,7 @@ mod tests {
     fn blocks_sensitive_mounts_and_private_ips() {
         let mut spec = SandboxSpec {
             driver: "docker".into(),
-            mounts: vec![SandboxMountSpec {
+            mounts: vec![flow_protocol::SandboxMountSpec {
                 source: "/var/run/docker.sock".into(),
                 target: "/var/run/docker.sock".into(),
                 read_only: false,
@@ -440,7 +401,10 @@ mod tests {
 
         spec.allowed_domains = vec!["*.github.com".into()];
         assert!(validate_sandbox_spec(&spec, false).is_ok());
-        assert!(domain_matches_allowlist("api.github.com", &spec.allowed_domains));
+        assert!(domain_matches_allowlist(
+            "api.github.com",
+            &spec.allowed_domains
+        ));
         assert!(!domain_matches_allowlist("evil.com", &spec.allowed_domains));
     }
 }

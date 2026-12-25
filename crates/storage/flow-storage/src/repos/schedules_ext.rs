@@ -310,6 +310,50 @@ impl SchedulesExtRepo {
         Ok(rows.iter().map(ScheduleExtRow::from_row).collect())
     }
 
+    /// 原子认领一条到期定时任务并立即推进 `next_run_at`，避免多 Worker 并发重复触发同一调度。
+    pub async fn claim_next_due_schedule<F>(
+        &self,
+        compute_next: F,
+    ) -> Result<Option<ScheduleExtRow>, StorageError>
+    where
+        F: Fn(&str) -> DateTime<Utc>,
+    {
+        let mut client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let pick = tx
+            .query_opt(
+                "SELECT * FROM schedules WHERE enabled = TRUE AND (next_run_at IS NULL OR next_run_at <= NOW()) \
+                 ORDER BY next_run_at ASC NULLS FIRST LIMIT 1 FOR UPDATE SKIP LOCKED",
+                &[],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let Some(row) = pick else {
+            tx.rollback().await.ok();
+            return Ok(None);
+        };
+        let sched = ScheduleExtRow::from_row(&row);
+        let next_run_at = compute_next(&sched.cron_expr);
+        let updated = tx
+            .query_one(
+                "UPDATE schedules SET last_run_at = NOW(), next_run_at = $2, updated_at = NOW() WHERE id = $1 RETURNING *",
+                &[&sched.id, &next_run_at],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        tx.commit()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(Some(ScheduleExtRow::from_row(&updated)))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn record_execution(
         &self,

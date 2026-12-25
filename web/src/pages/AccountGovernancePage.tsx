@@ -8,6 +8,7 @@ import type {
   ApiTokenItem,
   BusinessDomainItem,
   DomainAssignmentItem,
+  ExecutorCatalogItem,
   HostTrustItem,
   PlatformUserItem,
   ProjectJoinRequestItem,
@@ -33,6 +34,7 @@ export function AccountGovernancePage({ activeProjectId, projects, onRefresh }: 
   const [joinReqs, setJoinReqs] = useState<ProjectJoinRequestItem[]>([]);
   const [hosts, setHosts] = useState<HostTrustItem[]>([]);
   const [platformUsers, setPlatformUsers] = useState<PlatformUserItem[]>([]);
+  const [executors, setExecutors] = useState<ExecutorCatalogItem[]>([]);
 
   // 偏好设置
   const [prefExecutor, setPrefExecutor] = useState("zhuye");
@@ -70,13 +72,14 @@ export function AccountGovernancePage({ activeProjectId, projects, onRefresh }: 
 
   async function loadAll() {
     try {
-      const [tRes, gRes, dRes, hRes, archRes, drRes] = await Promise.all([
+      const [tRes, gRes, dRes, hRes, archRes, drRes, exRes] = await Promise.all([
         flowExtApi.listApiTokens(),
         flowExtApi.listMyGitCreds(),
         flowExtApi.listBusinessDomains(),
-        flowExtApi.listHostTrust(),
+        flowExtApi.listHostTrust().catch(() => ({ items: [] })),
         flowApi.listProjects({ include_archived: true }).catch(() => ({ items: projects })),
         flowExtApi.getDomainReport(30).catch(() => ({ items: [] })),
+        flowExtApi.listExecutorModels().catch(() => ({ items: [] })),
       ]);
       setTokens(tRes.items);
       setGitCreds(gRes.items);
@@ -84,6 +87,7 @@ export function AccountGovernancePage({ activeProjectId, projects, onRefresh }: 
       setHosts(hRes.items);
       setAllProjectsIncArchived(archRes.items);
       setDomainReport(drRes.items || []);
+      setExecutors(exRes.items || []);
 
       void flowExtApi.getMyPreferences().then((p) => {
         if (typeof p.preferences?.default_executor === "string") setPrefExecutor(p.preferences.default_executor);
@@ -436,11 +440,34 @@ export function AccountGovernancePage({ activeProjectId, projects, onRefresh }: 
             <h4 style={{ margin: 0 }}>个人默认执行器偏好</h4>
             <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
               <span>默认 Harness</span>
-              <input className="zf-input" value={prefExecutor} onChange={(e) => setPrefExecutor(e.target.value)} />
+              {executors.length > 0 ? (
+                <select className="zf-select" value={prefExecutor} onChange={(e) => setPrefExecutor(e.target.value)}>
+                  {!executors.some((ex) => ex.id === prefExecutor) && (
+                    <option value={prefExecutor}>{prefExecutor}</option>
+                  )}
+                  {executors.map((ex) => (
+                    <option key={ex.id} value={ex.id}>
+                      {ex.display_name} ({ex.id}){ex.configured ? " ✓" : ""}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input className="zf-input" value={prefExecutor} onChange={(e) => setPrefExecutor(e.target.value)} />
+              )}
             </label>
             <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
               <span>默认模型 Model</span>
-              <input className="zf-input" value={prefModel} onChange={(e) => setPrefModel(e.target.value)} />
+              <input
+                className="zf-input"
+                list="account-pref-models"
+                value={prefModel}
+                onChange={(e) => setPrefModel(e.target.value)}
+              />
+              <datalist id="account-pref-models">
+                {(executors.find((ex) => ex.id === prefExecutor)?.models ?? []).map((m) => (
+                  <option key={m.id} value={m.id}>{m.label}</option>
+                ))}
+              </datalist>
             </label>
             <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
               <span>默认推理深度 Effort</span>
@@ -448,6 +475,7 @@ export function AccountGovernancePage({ activeProjectId, projects, onRefresh }: 
                 <option value="low">low</option>
                 <option value="medium">medium</option>
                 <option value="high">high</option>
+                <option value="max">max</option>
               </select>
             </label>
             <button

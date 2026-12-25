@@ -110,6 +110,8 @@ pub fn validate_and_normalize_inputs(
     raw_values: &BTreeMap<String, Value>,
 ) -> Result<ValidatedInputs, String> {
     let mut out = ValidatedInputs::default();
+    let schema_names: std::collections::BTreeSet<&str> =
+        schema.iter().map(|s| s.name.as_str()).collect();
 
     for spec in schema {
         let candidate = raw_values
@@ -146,9 +148,9 @@ pub fn validate_and_normalize_inputs(
         out.values.insert(spec.name.clone(), normalized);
     }
 
-    // 透传未在 schema 显式声明的附加键值，便于临时补充自由参数
+    // 仅透传未在 schema 显式声明的附加键值，防止已声明但置空的可选字段以原始空值绕过规范化
     for (k, v) in raw_values {
-        if !out.values.contains_key(k) {
+        if !schema_names.contains(k.as_str()) && !out.values.contains_key(k) {
             out.values.insert(k.clone(), v.clone());
         }
     }
@@ -199,5 +201,23 @@ mod tests {
             Some(&Value::String("staging".into()))
         );
         assert!(!res.promoted.contains_key("dry_run"));
+
+        // 已声明但值为空的可选字段不应被原样透传进 values
+        let opt_schema = vec![InputFieldSpec {
+            name: "optional_num".into(),
+            field_type: InputFieldType::Number,
+            required: false,
+            ..Default::default()
+        }];
+        let raw = BTreeMap::from([
+            ("optional_num".into(), Value::String("".into())),
+            ("extra_tag".into(), Value::String("ok".into())),
+        ]);
+        let opt_res = validate_and_normalize_inputs(&opt_schema, &raw).unwrap();
+        assert!(!opt_res.values.contains_key("optional_num"));
+        assert_eq!(
+            opt_res.values.get("extra_tag"),
+            Some(&Value::String("ok".into()))
+        );
     }
 }

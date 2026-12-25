@@ -29,11 +29,11 @@ const UiFeedbackContext = createContext<UiFeedbackContextValue | null>(null);
 
 export function UiFeedbackProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [pendingConfirm, setPendingConfirm] = useState<{
-    opts: ConfirmOptions;
-    resolve: (ok: boolean) => void;
-  } | null>(null);
+  const [confirmQueue, setConfirmQueue] = useState<
+    Array<{ opts: ConfirmOptions; resolve: (ok: boolean) => void }>
+  >([]);
   const seqRef = useRef(1);
+  const pendingConfirm = confirmQueue[0] ?? null;
 
   const dismiss = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -49,15 +49,17 @@ export function UiFeedbackProvider({ children }: { children: React.ReactNode }) 
 
   const confirm = useCallback((opts: ConfirmOptions) => {
     return new Promise<boolean>((resolve) => {
-      setPendingConfirm({ opts, resolve });
+      setConfirmQueue((prev) => [...prev, { opts, resolve }]);
     });
   }, []);
 
   const resolveConfirm = (ok: boolean) => {
-    if (pendingConfirm) {
-      pendingConfirm.resolve(ok);
-      setPendingConfirm(null);
-    }
+    setConfirmQueue((prev) => {
+      if (prev.length === 0) return prev;
+      const [head, ...rest] = prev;
+      head.resolve(ok);
+      return rest;
+    });
   };
 
   return (
@@ -194,7 +196,7 @@ export function useUiFeedback(): UiFeedbackContextValue {
       success: () => {},
       error: () => {},
       info: () => {},
-      confirm: async () => true,
+      confirm: async () => false,
     };
   }
   return ctx;

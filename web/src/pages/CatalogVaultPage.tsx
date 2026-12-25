@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import { flowApi } from "../api/client";
+import { flowExtApi } from "../api/clientExt";
 import { IconCheck, IconCopy, IconTrash } from "../components/ui/Icons";
 import { useUiFeedback } from "../components/ui/ToastProvider";
 import type {
+  AgentHookSpec,
   AgentRoleRow,
   CredentialSummary,
   McpServerRecord,
+  McpServerSpec,
   ProjectMember,
   RepositoryRecord,
   RoleRevisionRecord,
@@ -15,6 +18,7 @@ import type {
   WebhookRecord,
   WorkflowRecord,
 } from "../types/flow";
+import type { ExecutorCatalogItem } from "../types/flowExt";
 
 interface Props {
   activeProjectId: string | null;
@@ -27,6 +31,8 @@ interface Props {
 export function CatalogVaultPage({ activeProjectId, roles, workflows, repositories, onRefresh }: Props) {
   const ui = useUiFeedback();
   const [subTab, setSubTab] = useState<"catalog" | "repos" | "ops">("catalog");
+  const [executors, setExecutors] = useState<ExecutorCatalogItem[]>([]);
+  const [probingRoleHarness, setProbingRoleHarness] = useState(false);
   const [credentials, setCredentials] = useState<CredentialSummary[]>([]);
   const [members, setMembers] = useState<ProjectMember[]>([]);
   const [rules, setRules] = useState<RuleRecord[]>([]);
@@ -39,7 +45,7 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
   const [probedTools, setProbedTools] = useState<{ name: string; tools: unknown[] } | null>(null);
   const [newWebhookBanner, setNewWebhookBanner] = useState<{ id: string; secret: string } | null>(null);
 
-  // Role states (支持点击就地编辑)
+  // Role states (支持点击就地编辑，并保留 allowed_tools/denied_tools/hooks 不丢失)
   const [roleKey, setRoleKey] = useState("");
   const [roleName, setRoleName] = useState("");
   const [roleDesc, setRoleDesc] = useState("");
@@ -50,6 +56,9 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
   const [roleRulesRaw, setRoleRulesRaw] = useState("");
   const [roleSkillsRaw, setRoleSkillsRaw] = useState("");
   const [roleMcpsRaw, setRoleMcpsRaw] = useState("");
+  const [roleAllowedToolsRaw, setRoleAllowedToolsRaw] = useState("");
+  const [roleDeniedToolsRaw, setRoleDeniedToolsRaw] = useState("");
+  const [roleHooks, setRoleHooks] = useState<AgentHookSpec[]>([]);
   const [roleReadonly, setRoleReadonly] = useState(false);
 
   // Rule states
@@ -59,17 +68,20 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
   const [ruleShared, setRuleShared] = useState(false);
   const [ruleContent, setRuleContent] = useState("");
 
-  // Skill states
+  // Skill states (保留其他多文件不丢失)
   const [skillKey, setSkillKey] = useState("");
   const [skillName, setSkillName] = useState("");
   const [skillContent, setSkillContent] = useState("");
   const [skillChecklist, setSkillChecklist] = useState("");
+  const [skillExtraFiles, setSkillExtraFiles] = useState<Record<string, string>>({});
 
-  // MCP states
+  // MCP states (支持扁平 Stdio 与 StreamableHttp 双传输协议)
   const [mcpKey, setMcpKey] = useState("");
   const [mcpName, setMcpName] = useState("");
+  const [mcpTransport, setMcpTransport] = useState<"stdio" | "streamable_http">("stdio");
   const [mcpCmd, setMcpCmd] = useState("npx");
   const [mcpArgs, setMcpArgs] = useState("-y @modelcontextprotocol/server-filesystem .");
+  const [mcpUrl, setMcpUrl] = useState("https://example.com/mcp");
   const [mcpImportJson, setMcpImportJson] = useState('{\n  "demo-stdio": { "command": "echo", "args": ["ok"] }\n}');
 
   // Repo states (支持就地编辑 + local_path)
@@ -81,7 +93,7 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
   const [repoCredId, setRepoCredId] = useState("");
   const [repoLocalPath, setRepoLocalPath] = useState("");
 
-  // Ops & Vault states
+  // Ops & Vault states (Webhook 与 Cron 使用独立工作流选择状态)
   const [credScope, setCredScope] = useState<"user_personal" | "project_shared" | "platform_shared">("project_shared");
   const [credKind, setCredKind] = useState("api_key");
   const [credName, setCredName] = useState("");
@@ -91,20 +103,23 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
   const [cronName, setCronName] = useState("");
   const [cronExpr, setCronExpr] = useState("*/10 * * * *");
   const [cronWfId, setCronWfId] = useState("");
+  const [whWfId, setWhWfId] = useState("");
   const [whName, setWhName] = useState("");
 
   async function loadAll() {
     try {
-      const [c, ru, sk, mc] = await Promise.all([
+      const [c, ru, sk, mc, ex] = await Promise.all([
         flowApi.listCredentials(activeProjectId || undefined),
         flowApi.listRules(activeProjectId || undefined),
         flowApi.listSkills(activeProjectId || undefined),
         flowApi.listMcps(activeProjectId || undefined),
+        flowExtApi.listExecutorModels().catch(() => ({ items: [] })),
       ]);
       setCredentials(c.items);
       setRules(ru.items);
       setSkills(sk.items);
       setMcps(mc.items);
+      setExecutors(ex.items || []);
       if (activeProjectId) {
         const [m, sc, wh] = await Promise.all([
           flowApi.listMembers(activeProjectId),
@@ -153,8 +168,30 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
     setRoleRulesRaw((r.spec_json.rules || []).join(", "));
     setRoleSkillsRaw((r.spec_json.skills || []).join(", "));
     setRoleMcpsRaw((r.spec_json.mcp_servers || []).join(", "));
+    setRoleAllowedToolsRaw((r.spec_json.allowed_tools || []).join(", "));
+    setRoleDeniedToolsRaw((r.spec_json.denied_tools || []).join(", "));
+    setRoleHooks(r.spec_json.hooks || []);
     setRoleReadonly(Boolean(r.spec_json.readonly));
   }
+
+  async function handleProbeRoleHarness() {
+    const hid = roleHarness.trim() || "zhuye";
+    setProbingRoleHarness(true);
+    try {
+      const res = await flowApi.probeHarness(hid, null, activeProjectId);
+      if (res.available) {
+        ui.success(`${hid} 可用${res.version ? ` (${res.version})` : ""}`);
+      } else {
+        ui.error(`${hid} 不可用: ${res.error || "未检测到可执行文件"}`);
+      }
+    } catch (e) {
+      ui.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setProbingRoleHarness(false);
+    }
+  }
+
+  const selectedRoleExecutor = executors.find((ex) => ex.id === (roleHarness || "zhuye"));
 
   return (
     <div style={{ display: "grid", gap: "0.9rem" }}>
@@ -182,8 +219,46 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
               <input className="zf-input" placeholder="key (如 reviewer)" value={roleKey} onChange={(e) => setRoleKey(e.target.value)} />
               <input className="zf-input" placeholder="名称" value={roleName} onChange={(e) => setRoleName(e.target.value)} />
-              <input className="zf-input" placeholder="默认 Harness (zhuye)" value={roleHarness} onChange={(e) => setRoleHarness(e.target.value)} />
-              <input className="zf-input" placeholder="默认 Model (mock)" value={roleModel} onChange={(e) => setRoleModel(e.target.value)} />
+              <div style={{ display: "flex", gap: 4 }}>
+                {executors.length > 0 ? (
+                  <select className="zf-select" value={roleHarness} onChange={(e) => setRoleHarness(e.target.value)}>
+                    <option value="">默认 Harness (zhuye)</option>
+                    {roleHarness && !executors.some((ex) => ex.id === roleHarness) && (
+                      <option value={roleHarness}>{roleHarness}</option>
+                    )}
+                    {executors.map((ex) => (
+                      <option key={ex.id} value={ex.id}>
+                        {ex.display_name} ({ex.id}){ex.configured ? " ✓" : ""}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input className="zf-input" placeholder="默认 Harness (zhuye)" value={roleHarness} onChange={(e) => setRoleHarness(e.target.value)} />
+                )}
+                <button
+                  type="button"
+                  className="zf-btn"
+                  style={{ padding: "0.2rem 0.45rem", fontSize: "0.72rem", flexShrink: 0 }}
+                  disabled={probingRoleHarness}
+                  onClick={() => void handleProbeRoleHarness()}
+                >
+                  {probingRoleHarness ? "…" : "探测"}
+                </button>
+              </div>
+              <div>
+                <input
+                  className="zf-input"
+                  list="catalog-role-models"
+                  placeholder="默认 Model (如 mock)"
+                  value={roleModel}
+                  onChange={(e) => setRoleModel(e.target.value)}
+                />
+                <datalist id="catalog-role-models">
+                  {(selectedRoleExecutor?.models ?? []).map((m) => (
+                    <option key={m.id} value={m.id}>{m.label}</option>
+                  ))}
+                </datalist>
+              </div>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 110px auto", gap: 6, alignItems: "center" }}>
               <input className="zf-input" placeholder="角色描述" value={roleDesc} onChange={(e) => setRoleDesc(e.target.value)} />
@@ -191,6 +266,7 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
                 <option value="low">low</option>
                 <option value="medium">medium</option>
                 <option value="high">high</option>
+                <option value="max">max</option>
               </select>
               <label style={{ display: "flex", gap: 4, fontSize: "0.76rem", alignItems: "center" }}>
                 <input type="checkbox" checked={roleReadonly} onChange={(e) => setRoleReadonly(e.target.checked)} /> 只读
@@ -201,6 +277,15 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
               <input className="zf-input" placeholder="绑定 Skills (逗号分隔)" value={roleSkillsRaw} onChange={(e) => setRoleSkillsRaw(e.target.value)} />
               <input className="zf-input" placeholder="绑定 MCPs (逗号分隔)" value={roleMcpsRaw} onChange={(e) => setRoleMcpsRaw(e.target.value)} />
             </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+              <input className="zf-input" placeholder="工具白名单 allowed_tools (逗号分隔)" value={roleAllowedToolsRaw} onChange={(e) => setRoleAllowedToolsRaw(e.target.value)} />
+              <input className="zf-input" placeholder="工具黑名单 denied_tools (逗号分隔)" value={roleDeniedToolsRaw} onChange={(e) => setRoleDeniedToolsRaw(e.target.value)} />
+            </div>
+            {roleHooks.length > 0 && (
+              <div style={{ fontSize: "0.74rem", color: "var(--text-muted)" }}>
+                已保留角色生命周期 Hooks: {roleHooks.length} 条（{roleHooks.map((h) => `${h.event}:${h.name}`).join(", ")}）
+              </div>
+            )}
             <textarea className="zf-textarea" rows={3} placeholder="系统角色提示词 (Task Book)..." value={rolePrompt} onChange={(e) => setRolePrompt(e.target.value)} />
             <button
               className="zf-btn zf-btn-primary"
@@ -219,6 +304,9 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
                       rules: roleRulesRaw.split(",").map((s) => s.trim()).filter(Boolean),
                       skills: roleSkillsRaw.split(",").map((s) => s.trim()).filter(Boolean),
                       mcp_servers: roleMcpsRaw.split(",").map((s) => s.trim()).filter(Boolean),
+                      allowed_tools: roleAllowedToolsRaw.split(",").map((s) => s.trim()).filter(Boolean),
+                      denied_tools: roleDeniedToolsRaw.split(",").map((s) => s.trim()).filter(Boolean),
+                      hooks: roleHooks,
                     }),
                   "角色规范已保存并创建新版本",
                 )
@@ -347,46 +435,52 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
             </div>
             <textarea className="zf-textarea" rows={3} placeholder="SKILL.md 正文..." value={skillContent} onChange={(e) => setSkillContent(e.target.value)} />
             <textarea className="zf-textarea" rows={2} placeholder="附加 references/checklist.md（可选）" value={skillChecklist} onChange={(e) => setSkillChecklist(e.target.value)} />
+            {Object.keys(skillExtraFiles).length > 0 && (
+              <div style={{ fontSize: "0.74rem", color: "var(--text-muted)" }}>
+                已保留其余附加文件: {Object.keys(skillExtraFiles).join(", ")}
+              </div>
+            )}
             <button
               className="zf-btn zf-btn-primary"
               onClick={() =>
-                runAction(
-                  () =>
-                    flowApi.saveSkill(activeProjectId, {
-                      key: skillKey.trim(),
-                      name: skillName.trim(),
-                      content: skillContent,
-                      files: skillChecklist.trim() ? { "references/checklist.md": skillChecklist } : {},
-                    }),
-                  "Skill 已保存",
-                )
+                runAction(() => {
+                  const files: Record<string, string> = { ...skillExtraFiles };
+                  if (skillChecklist.trim()) {
+                    files["references/checklist.md"] = skillChecklist;
+                  } else {
+                    delete files["references/checklist.md"];
+                  }
+                  return flowApi.saveSkill(activeProjectId, {
+                    key: skillKey.trim(),
+                    name: skillName.trim(),
+                    content: skillContent,
+                    files,
+                  });
+                }, "Skill 已保存")
               }
             >
               保存 Skill
             </button>
-            {skills.map((s) => (
+            {skills.map((s) => {
+              const selectSkill = () => {
+                setSkillKey(s.key);
+                setSkillName(s.name);
+                setSkillContent(s.content);
+                const allFiles = { ...(s.files_json || {}) };
+                setSkillChecklist(allFiles["references/checklist.md"] || "");
+                delete allFiles["references/checklist.md"];
+                setSkillExtraFiles(allFiles);
+              };
+              return (
               <div key={s.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "0.82rem", borderBottom: "1px solid var(--border-subtle)", padding: "0.3rem 0" }}>
-                <span
-                  style={{ cursor: "pointer" }}
-                  onClick={() => {
-                    setSkillKey(s.key);
-                    setSkillName(s.name);
-                    setSkillContent(s.content);
-                    setSkillChecklist(s.files_json?.["references/checklist.md"] || "");
-                  }}
-                >
+                <span style={{ cursor: "pointer" }} onClick={selectSkill}>
                   <strong>{s.name}</strong> ({s.key})
                 </span>
                 <div style={{ display: "flex", gap: 4 }}>
                   <button
                     className="zf-btn"
                     style={{ padding: "0.18rem 0.45rem", fontSize: "0.74rem" }}
-                    onClick={() => {
-                      setSkillKey(s.key);
-                      setSkillName(s.name);
-                      setSkillContent(s.content);
-                      setSkillChecklist(s.files_json?.["references/checklist.md"] || "");
-                    }}
+                    onClick={selectSkill}
                   >
                     编辑
                   </button>
@@ -397,39 +491,54 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
                   )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </section>
 
           {/* MCP Servers & Probe */}
           <section className="zf-card" style={{ display: "grid", gap: "0.55rem", alignContent: "start" }}>
             <h3 style={{ margin: 0 }}>MCP 服务 ({mcps.length})</h3>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 130px", gap: 6 }}>
               <input className="zf-input" placeholder="单条 key (如 local-fs)" value={mcpKey} onChange={(e) => setMcpKey(e.target.value)} />
               <input className="zf-input" placeholder="名称" value={mcpName} onChange={(e) => setMcpName(e.target.value)} />
-              <input className="zf-input" placeholder="command (npx)" value={mcpCmd} onChange={(e) => setMcpCmd(e.target.value)} />
-              <input className="zf-input" placeholder="args (空格分隔)" value={mcpArgs} onChange={(e) => setMcpArgs(e.target.value)} />
+              <select className="zf-select" value={mcpTransport} onChange={(e) => setMcpTransport(e.target.value as "stdio" | "streamable_http")}>
+                <option value="stdio">stdio</option>
+                <option value="streamable_http">streamable_http</option>
+              </select>
             </div>
+            {mcpTransport === "stdio" ? (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                <input className="zf-input" placeholder="command (npx)" value={mcpCmd} onChange={(e) => setMcpCmd(e.target.value)} />
+                <input className="zf-input" placeholder="args (空格分隔)" value={mcpArgs} onChange={(e) => setMcpArgs(e.target.value)} />
+              </div>
+            ) : (
+              <input className="zf-input" placeholder="Streamable HTTP URL (https://...)" value={mcpUrl} onChange={(e) => setMcpUrl(e.target.value)} />
+            )}
             <button
               className="zf-btn"
-              onClick={() =>
-                mcpKey.trim() &&
-                runAction(
-                  () =>
-                    flowApi.saveMcp(activeProjectId, {
-                      key: mcpKey.trim(),
-                      name: mcpName.trim() || mcpKey.trim(),
-                      transport: {
-                        type: "stdio",
+              onClick={() => {
+                if (!mcpKey.trim()) return;
+                const spec: McpServerSpec =
+                  mcpTransport === "stdio"
+                    ? {
+                        key: mcpKey.trim(),
+                        name: mcpName.trim() || mcpKey.trim(),
+                        transport: "stdio",
                         command: mcpCmd.trim(),
                         args: mcpArgs.split(/\s+/).filter(Boolean),
                         env: {},
-                      },
-                    }),
-                  "MCP 服务已保存",
-                )
-              }
+                      }
+                    : {
+                        key: mcpKey.trim(),
+                        name: mcpName.trim() || mcpKey.trim(),
+                        transport: "streamable_http",
+                        url: mcpUrl.trim(),
+                        headers: {},
+                      };
+                void runAction(() => flowApi.saveMcp(activeProjectId, spec), "MCP 服务已保存");
+              }}
             >
-              单条保存 Stdio MCP
+              保存 {mcpTransport === "stdio" ? "Stdio" : "HTTP"} MCP
             </button>
 
             <textarea
@@ -718,18 +827,18 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
           <section className="zf-card" style={{ display: "grid", gap: "0.65rem", alignContent: "start" }}>
             <h3 style={{ margin: 0 }}>Webhooks ({webhooks.length}) & 审计记录</h3>
             <div style={{ display: "flex", gap: 6 }}>
-              <select className="zf-select" value={cronWfId} onChange={(e) => setCronWfId(e.target.value)}>
+              <select className="zf-select" value={whWfId} onChange={(e) => setWhWfId(e.target.value)}>
                 <option value="">选择工作流</option>
                 {workflows.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
               </select>
               <input className="zf-input" placeholder="Webhook 名" value={whName} onChange={(e) => setWhName(e.target.value)} />
               <button
                 className="zf-btn zf-btn-primary"
-                disabled={!activeProjectId || !cronWfId}
+                disabled={!activeProjectId || !whWfId}
                 onClick={async () => {
-                  if (!activeProjectId || !cronWfId || !whName.trim()) return;
+                  if (!activeProjectId || !whWfId || !whName.trim()) return;
                   try {
-                    const created = await flowApi.createWebhook(activeProjectId, cronWfId, whName.trim());
+                    const created = await flowApi.createWebhook(activeProjectId, whWfId, whName.trim());
                     setWhName("");
                     setNewWebhookBanner({ id: created.webhook.id, secret: created.secret });
                     ui.success("Webhook 已创建，请妥善保存签名密钥");
@@ -758,7 +867,7 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
                   </button>
                 </div>
                 <code>POST /api/v1/webhooks/{newWebhookBanner.id}/trigger</code>
-                <code>X-ZhuYe-Webhook-Secret: {newWebhookBanner.secret}</code>
+                <code>X-ZhuYe-Flow-Secret: {newWebhookBanner.secret}</code>
               </div>
             )}
             {webhooks.map((wh) => (

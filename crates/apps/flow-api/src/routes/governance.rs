@@ -3,13 +3,14 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use flow_domain::{PlatformRole, RbacAction};
+use flow_domain::RbacAction;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{AuthUser, require_project_permission};
+use crate::authz::{require_jwt_session, require_platform_admin};
 use crate::error::ApiError;
 
 #[derive(Deserialize)]
@@ -59,9 +60,7 @@ pub async fn create_business_domain(
     auth: AuthUser,
     Json(req): Json<CreateDomainReq>,
 ) -> Result<Json<Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅平台管理员可创建业务域".to_string()));
-    }
+    require_platform_admin(&auth)?;
     if req.slug.trim().is_empty() || req.name.trim().is_empty() {
         return Err(ApiError::BadRequest(
             "业务域 slug 与名称不能为空".to_string(),
@@ -85,9 +84,7 @@ pub async fn delete_business_domain(
     auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅平台管理员可删除业务域".to_string()));
-    }
+    require_platform_admin(&auth)?;
     let ok = state
         .storage
         .governance()
@@ -137,9 +134,10 @@ pub async fn list_project_domain_assignments(
 
 pub async fn get_business_domain_report(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(q): Query<ReportQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    require_platform_admin(&auth)?;
     let days = q.days.unwrap_or(30).clamp(1, 365);
     let items = state.storage.analytics().domain_report(days).await?;
     let delivery = state
@@ -206,6 +204,7 @@ pub async fn create_join_request(
     Path(project_id): Path<Uuid>,
     Json(req): Json<CreateJoinRequestReq>,
 ) -> Result<Json<Value>, ApiError> {
+    require_jwt_session(&auth)?;
     let role = req.requested_role.as_deref().unwrap_or("operator");
     if !matches!(role, "maintainer" | "operator" | "viewer") {
         return Err(ApiError::BadRequest(
@@ -220,12 +219,39 @@ pub async fn create_join_request(
     Ok(Json(json!(row)))
 }
 
+async fn authorize_join_decision(
+    state: &AppState,
+    auth: &AuthUser,
+    request_id: Uuid,
+) -> Result<(), ApiError> {
+    let join_req = state
+        .storage
+        .governance()
+        .get_join_request_by_id(request_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("入组申请不存在".to_string()))?;
+    require_project_permission(
+        state,
+        auth,
+        join_req.project_id,
+        RbacAction::ManageProjectMembers,
+    )
+    .await?;
+    if join_req.requester_user_id == auth.user_id && require_platform_admin(auth).is_err() {
+        return Err(ApiError::Forbidden(
+            "禁止审批本人提交的入组申请".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub async fn approve_join_request(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(request_id): Path<Uuid>,
     Json(req): Json<DecideJoinReq>,
 ) -> Result<Json<Value>, ApiError> {
+    authorize_join_decision(&state, &auth, request_id).await?;
     let items = state
         .storage
         .governance()
@@ -241,6 +267,7 @@ pub async fn reject_join_request(
     Path(request_id): Path<Uuid>,
     Json(req): Json<DecideJoinReq>,
 ) -> Result<Json<Value>, ApiError> {
+    authorize_join_decision(&state, &auth, request_id).await?;
     let item = state
         .storage
         .governance()
@@ -255,6 +282,7 @@ pub async fn withdraw_join_request(
     auth: AuthUser,
     Path(request_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    require_jwt_session(&auth)?;
     let ok = state
         .storage
         .governance()

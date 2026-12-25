@@ -93,11 +93,8 @@ impl FlowEvent {
 /// 将 `zhuye-protocol::Event` 投影为标准 [`FlowEvent`] 的辅助函数。
 pub fn from_zhuye_event(run_id: Uuid, node_id: &str, ev: &zhuye_protocol::Event) -> FlowEvent {
     let payload = serde_json::to_value(&ev.msg).unwrap_or(serde_json::Value::Null);
-    let event_type = payload
-        .get("type")
-        .and_then(|v| v.as_str())
-        .unwrap_or("zhuye.unknown")
-        .to_string();
+    // 优先使用协议枚举的稳定判别串，避免 serde 序列化异常时退化为 `zhuye.zhuye.unknown`
+    let event_type = ev.msg.discriminant();
 
     let (category, stream) = match &ev.msg {
         zhuye_protocol::EventMsg::ToolCallBegin(_)
@@ -105,9 +102,12 @@ pub fn from_zhuye_event(run_id: Uuid, node_id: &str, ev: &zhuye_protocol::Event)
         | zhuye_protocol::EventMsg::ToolCallArgsDelta(_)
         | zhuye_protocol::EventMsg::ToolCallOutputDelta(_)
         | zhuye_protocol::EventMsg::ToolExecutionRequest(_)
+        | zhuye_protocol::EventMsg::ToolExecutionCancel(_)
+        | zhuye_protocol::EventMsg::ToolExecutionUncertain(_)
         | zhuye_protocol::EventMsg::McpToolInvoked(_) => (FlowEventCategory::Tool, None),
         zhuye_protocol::EventMsg::TokenCount(_)
-        | zhuye_protocol::EventMsg::ContextComposition(_) => (FlowEventCategory::Usage, None),
+        | zhuye_protocol::EventMsg::ContextComposition(_)
+        | zhuye_protocol::EventMsg::TaskBudgetSnapshot(_) => (FlowEventCategory::Usage, None),
         zhuye_protocol::EventMsg::ThinkingDelta(_) => {
             (FlowEventCategory::Model, Some("thinking".to_string()))
         }
@@ -122,27 +122,73 @@ pub fn from_zhuye_event(run_id: Uuid, node_id: &str, ev: &zhuye_protocol::Event)
         | zhuye_protocol::EventMsg::AskUserInput(_)
         | zhuye_protocol::EventMsg::PermissionBubble(_)
         | zhuye_protocol::EventMsg::PlanRequest(_)
-        | zhuye_protocol::EventMsg::McpElicitation(_) => (FlowEventCategory::Control, None),
+        | zhuye_protocol::EventMsg::PlanReady(_)
+        | zhuye_protocol::EventMsg::PlanApproved(_)
+        | zhuye_protocol::EventMsg::PlanRejected(_)
+        | zhuye_protocol::EventMsg::PlanDraftUpdated(_)
+        | zhuye_protocol::EventMsg::PlanStep(_)
+        | zhuye_protocol::EventMsg::PermissionModeChanged(_)
+        | zhuye_protocol::EventMsg::McpElicitation(_)
+        | zhuye_protocol::EventMsg::SteerQueued(_)
+        | zhuye_protocol::EventMsg::SteerDrained(_)
+        | zhuye_protocol::EventMsg::PendingInteractions(_)
+        | zhuye_protocol::EventMsg::HookStarted(_)
+        | zhuye_protocol::EventMsg::HookFinished(_)
+        | zhuye_protocol::EventMsg::HookInvocationRequest(_) => (FlowEventCategory::Control, None),
         zhuye_protocol::EventMsg::Error(_)
         | zhuye_protocol::EventMsg::StreamError(_)
         | zhuye_protocol::EventMsg::McpServerFailed(_)
-        | zhuye_protocol::EventMsg::LspServerFailed(_) => {
+        | zhuye_protocol::EventMsg::LspServerFailed(_)
+        | zhuye_protocol::EventMsg::QuotaExhausted(_) => {
             (FlowEventCategory::Log, Some("stderr".to_string()))
         }
         zhuye_protocol::EventMsg::SubagentProgress(_)
+        | zhuye_protocol::EventMsg::SubagentStatus(_)
+        | zhuye_protocol::EventMsg::SideChannelStarted(_)
+        | zhuye_protocol::EventMsg::SideChannelFinished(_)
+        | zhuye_protocol::EventMsg::SideChannelStatus(_)
         | zhuye_protocol::EventMsg::ContextCompacted(_)
         | zhuye_protocol::EventMsg::Routing(_)
         | zhuye_protocol::EventMsg::McpServerStarted(_)
         | zhuye_protocol::EventMsg::LspServerStarted(_)
-        | zhuye_protocol::EventMsg::ConfigReloaded(_) => {
+        | zhuye_protocol::EventMsg::ConfigReloaded(_)
+        | zhuye_protocol::EventMsg::PluginLoaded(_)
+        | zhuye_protocol::EventMsg::PluginsConfigured(_)
+        | zhuye_protocol::EventMsg::PluginState(_)
+        | zhuye_protocol::EventMsg::PromptList(_)
+        | zhuye_protocol::EventMsg::PromptSwitched(_)
+        | zhuye_protocol::EventMsg::ExtensionsRescanned(_)
+        | zhuye_protocol::EventMsg::GuardStats(_)
+        | zhuye_protocol::EventMsg::CacheWarming(_)
+        | zhuye_protocol::EventMsg::StreamRecoveryStarted(_)
+        | zhuye_protocol::EventMsg::StreamRecoveryAnchorSelected(_)
+        | zhuye_protocol::EventMsg::StreamRecoveryTailDiscarded(_)
+        | zhuye_protocol::EventMsg::StreamRecoveryRetryStarted(_)
+        | zhuye_protocol::EventMsg::BackgroundTaskUpdated(_)
+        | zhuye_protocol::EventMsg::WorkspaceChanges(_)
+        | zhuye_protocol::EventMsg::CollabStarted(_)
+        | zhuye_protocol::EventMsg::CollabMessage(_)
+        | zhuye_protocol::EventMsg::CollabFinished(_)
+        | zhuye_protocol::EventMsg::Custom(_) => {
             (FlowEventCategory::Log, Some("system".to_string()))
         }
-        _ => (FlowEventCategory::Lifecycle, None),
+        zhuye_protocol::EventMsg::SessionConfigured(_)
+        | zhuye_protocol::EventMsg::TurnStarted(_)
+        | zhuye_protocol::EventMsg::TurnComplete(_)
+        | zhuye_protocol::EventMsg::TurnAborted(_)
+        | zhuye_protocol::EventMsg::TurnRewound(_)
+        | zhuye_protocol::EventMsg::SubmissionClosed
+        | zhuye_protocol::EventMsg::ShutdownComplete
+        | zhuye_protocol::EventMsg::SessionTitleUpdated(_)
+        | zhuye_protocol::EventMsg::SessionForked(_) => (FlowEventCategory::Lifecycle, None),
     };
 
     let span_id = payload
         .get("call_id")
         .or_else(|| payload.get("request_id"))
+        .or_else(|| payload.get("plan_id"))
+        .or_else(|| payload.get("task_id"))
+        .or_else(|| payload.get("hook_id"))
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
 
@@ -160,5 +206,99 @@ pub fn from_zhuye_event(run_id: Uuid, node_id: &str, ev: &zhuye_protocol::Event)
         stream,
         truncated: false,
         full_output_uri: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zhuye_protocol::{
+        Event, EventMsg, PlanApprovedEvent, PlanId, QuotaExhaustedEvent, SteerQueuedEvent,
+        SteeringPriorityMirror, TaskBudgetSnapshotEvent, ToolExecutionCancelEvent, TurnId,
+    };
+
+    fn make_ev(msg: EventMsg) -> Event {
+        Event {
+            id: "sub-1".to_string(),
+            seq: 1,
+            msg,
+        }
+    }
+
+    #[test]
+    fn from_zhuye_event_uses_discriminant_and_maps_v0133_variants() {
+        let run_id = Uuid::new_v4();
+        let pid = PlanId::new();
+
+        let plan_ev = from_zhuye_event(
+            run_id,
+            "n1",
+            &make_ev(EventMsg::PlanApproved(PlanApprovedEvent { plan_id: pid })),
+        );
+        assert_eq!(plan_ev.event_type, "zhuye.plan_approved");
+        assert_eq!(plan_ev.category, FlowEventCategory::Control);
+        assert_eq!(plan_ev.span_id.as_deref(), Some(pid.0.to_string().as_str()));
+
+        let steer_ev = from_zhuye_event(
+            run_id,
+            "n1",
+            &make_ev(EventMsg::SteerQueued(SteerQueuedEvent {
+                priority: SteeringPriorityMirror::Now,
+                item_count: 1,
+                queue_depth: 2,
+            })),
+        );
+        assert_eq!(steer_ev.event_type, "zhuye.steer_queued");
+        assert_eq!(steer_ev.category, FlowEventCategory::Control);
+
+        let cancel_ev = from_zhuye_event(
+            run_id,
+            "n1",
+            &make_ev(EventMsg::ToolExecutionCancel(ToolExecutionCancelEvent {
+                call_id: "c-42".to_string(),
+                reason: Some("timeout".to_string()),
+            })),
+        );
+        assert_eq!(cancel_ev.event_type, "zhuye.tool_execution_cancel");
+        assert_eq!(cancel_ev.category, FlowEventCategory::Tool);
+        assert_eq!(cancel_ev.span_id.as_deref(), Some("c-42"));
+
+        let budget_ev = from_zhuye_event(
+            run_id,
+            "n1",
+            &make_ev(EventMsg::TaskBudgetSnapshot(TaskBudgetSnapshotEvent {
+                task_id: "t-1".to_string(),
+                turn_id: TurnId::new(),
+                estimated_tokens: 100,
+                actual_tokens: 90,
+                reserved_tokens: 10,
+                unknown_estimated_tokens: 0,
+                unknown_calls: 0,
+                estimate_overrun_tokens: 0,
+                dispatched_subagents: 1,
+            })),
+        );
+        assert_eq!(budget_ev.event_type, "zhuye.task_budget_snapshot");
+        assert_eq!(budget_ev.category, FlowEventCategory::Usage);
+
+        let quota_ev = from_zhuye_event(
+            run_id,
+            "n1",
+            &make_ev(EventMsg::QuotaExhausted(QuotaExhaustedEvent {
+                provider: "openai".to_string(),
+                label: "default".to_string(),
+                used_tokens: 1000,
+                max_tokens: 1000,
+                window_ends_secs: 60,
+            })),
+        );
+        assert_eq!(quota_ev.event_type, "zhuye.quota_exhausted");
+        assert_eq!(quota_ev.category, FlowEventCategory::Log);
+        assert_eq!(quota_ev.stream.as_deref(), Some("stderr"));
+
+        let shutdown_ev = from_zhuye_event(run_id, "n1", &make_ev(EventMsg::ShutdownComplete));
+        assert_eq!(shutdown_ev.event_type, "zhuye.shutdown_complete");
+        assert!(!shutdown_ev.event_type.starts_with("zhuye.zhuye."));
+        assert_eq!(shutdown_ev.category, FlowEventCategory::Lifecycle);
     }
 }

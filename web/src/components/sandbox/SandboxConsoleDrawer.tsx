@@ -209,7 +209,15 @@ export function SandboxConsoleDrawer({ dict, sandbox, onClose, onRefresh }: Prop
               <input type="checkbox" checked={followLogs} onChange={(e) => setFollowLogs(e.target.checked)} />
               实时 follow
             </label>
-            <button className="zf-btn" onClick={() => void flowExtApi.getSandboxLogs(sandbox.id, 300, true).then((r) => setLogs(r.items ?? []))}>
+            <button
+              className="zf-btn"
+              onClick={() =>
+                void flowExtApi
+                  .getSandboxLogs(sandbox.id, 300, true)
+                  .then((r) => setLogs(r.items ?? []))
+                  .catch((e) => ui.error(e instanceof Error ? e.message : String(e)))
+              }
+            >
               拉取最新 300 行
             </button>
           </div>

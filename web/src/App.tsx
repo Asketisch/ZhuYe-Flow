@@ -120,14 +120,14 @@ export function App() {
       const parsed = parseHashRoute(window.location.hash);
       if (parsed) {
         setTabState(parsed.tab);
-        if (parsed.tab === "runs" && parsed.resourceId) {
-          setSelectedRunId(parsed.resourceId);
+        if (parsed.tab === "runs") {
+          setSelectedRunId(parsed.resourceId ?? null);
         }
-        if (parsed.tab === "studio" && parsed.resourceId) {
-          setSelectedWfId(parsed.resourceId);
+        if (parsed.tab === "studio") {
+          setSelectedWfId(parsed.resourceId ?? null);
         }
-        if (parsed.tab === "sandboxes" && parsed.resourceId) {
-          setSelectedSandboxId(parsed.resourceId);
+        if (parsed.tab === "sandboxes") {
+          setSelectedSandboxId(parsed.resourceId ?? null);
         }
       }
     };
@@ -295,7 +295,9 @@ export function App() {
     { key: "account", icon: <IconAccount size={16} />, label: dict.navAccount },
   ];
 
-  const activeRuns = runs.filter((r) => ["running", "queued", "waiting_approval", "paused"].includes(r.status));
+  const activeRuns = runs.filter((r) =>
+    ["running", "queued", "waiting_approval", "waiting_input", "paused"].includes(r.status),
+  );
   const currentTabMeta =
     railNav.find((n) => n.key === tab) ??
     (tab === "projects" ? { key: "projects" as TabKey, icon: <IconProjects size={16} />, label: dict.navProjects } : undefined);

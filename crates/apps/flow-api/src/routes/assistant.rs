@@ -125,7 +125,24 @@ pub async fn create_session(
             req.permission_mode.as_deref().unwrap_or("auto"),
         )
         .await?;
-    Ok(Json(json!(row)))
+    // 同步附带标准化 usage 汇总对象，与 list_sessions 契约保持一致。
+    let mut out = json!(row);
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert(
+            "usage".to_string(),
+            json!(TokenUsage {
+                input_tokens: row.total_input_tokens.max(0) as u64,
+                output_tokens: row.total_output_tokens.max(0) as u64,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                cost_usd: row.total_cost_usd,
+                provider: row.executor_id.clone(),
+                model: row.model,
+            }),
+        );
+    }
+    Ok(Json(out))
 }
 
 pub async fn delete_session(
@@ -169,6 +186,9 @@ pub async fn assistant_chat(
     auth: AuthUser,
     Json(req): Json<AssistantChatRequest>,
 ) -> Result<Json<Value>, ApiError> {
+    if let Some(pid) = req.project_id {
+        require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
+    }
     let session = match req.session_id {
         Some(sid) => state
             .storage
@@ -199,6 +219,11 @@ pub async fn assistant_chat(
                 .await?
         }
     };
+    if let Some(spid) = session.project_id
+        && req.project_id != Some(spid)
+    {
+        require_project_permission(&state, &auth, spid, RbacAction::ReadProject).await?;
+    }
 
     let executor_id = req
         .executor_id
@@ -392,14 +417,20 @@ pub async fn stream_session_events(
 
 pub async fn steer_generation(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(gen_id): Path<Uuid>,
     Json(req): Json<SteerGenReq>,
 ) -> Result<Json<Value>, ApiError> {
     let ok = state
         .storage
         .assistant()
-        .steer_or_decide_generation(gen_id, "running", Some(req.steer_text.trim()), None)
+        .steer_or_decide_generation(
+            gen_id,
+            auth.user_id,
+            "running",
+            Some(req.steer_text.trim()),
+            None,
+        )
         .await?;
     if !ok {
         return Err(ApiError::NotFound("生成任务不存在".to_string()));
@@ -409,13 +440,13 @@ pub async fn steer_generation(
 
 pub async fn cancel_generation(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(gen_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let ok = state
         .storage
         .assistant()
-        .steer_or_decide_generation(gen_id, "cancelled", None, None)
+        .steer_or_decide_generation(gen_id, auth.user_id, "cancelled", None, None)
         .await?;
     if !ok {
         return Err(ApiError::NotFound("生成任务不存在".to_string()));
@@ -425,14 +456,20 @@ pub async fn cancel_generation(
 
 pub async fn confirm_generation(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(gen_id): Path<Uuid>,
     Json(req): Json<ConfirmGenReq>,
 ) -> Result<Json<Value>, ApiError> {
     let ok = state
         .storage
         .assistant()
-        .steer_or_decide_generation(gen_id, "completed", None, Some(req.decision.trim()))
+        .steer_or_decide_generation(
+            gen_id,
+            auth.user_id,
+            "completed",
+            None,
+            Some(req.decision.trim()),
+        )
         .await?;
     if !ok {
         return Err(ApiError::NotFound("生成任务不存在".to_string()));

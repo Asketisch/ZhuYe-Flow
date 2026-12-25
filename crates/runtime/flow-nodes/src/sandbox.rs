@@ -61,6 +61,28 @@ impl ActiveSandbox {
         self.driver == SandboxDriver::Docker && self.container_name.is_some()
     }
 
+    /// 将节点级 [`flow_protocol::SandboxOverridePatch`] 合并到当前沙箱上下文与运行期环境变量。
+    pub fn apply_override(
+        &self,
+        patch: &flow_protocol::SandboxOverridePatch,
+        base_env: &BTreeMap<String, String>,
+    ) -> (Self, BTreeMap<String, String>) {
+        let mut next = self.clone();
+        if let Some(domains) = &patch.allowed_domains {
+            next.allowed_domains = domains.clone();
+        }
+        let mut env = base_env.clone();
+        for (k, v) in &patch.env.plain {
+            env.insert(k.clone(), v.clone());
+        }
+        for (env_key, cred_name) in &patch.env.secret_refs {
+            if let Some(secret_val) = base_env.get(cred_name) {
+                env.insert(env_key.clone(), secret_val.clone());
+            }
+        }
+        (next, env)
+    }
+
     /// 构建本沙箱待执行的子进程 [`Command`]（driver 分派收口点）。
     ///
     /// 新增沙箱驱动时在此 match 中追加一个分支即可，调用方不再感知 driver 差异。
@@ -168,12 +190,23 @@ impl ActiveSandbox {
     }
 }
 
-/// 同步写入权限为 `0600` 的 Docker `--env-file` 临时文件（防止密钥进入宿主机 argv）。
+/// 临时文件 RAII 清理守卫（Drop 时自动删除，防止超时/取消/异常路径泄漏密钥环境文件）。
+pub struct TempFileGuard(pub PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// 同步原子写入权限为 `0600` 的 Docker `--env-file` 临时文件（防止密钥进入宿主机 argv 或短窗泄漏）。
 pub fn write_sync_docker_env_file(
     scratch_dir: &Path,
     system_env: &[(&str, &str)],
     extra_env: &BTreeMap<String, String>,
 ) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+
     std::fs::create_dir_all(scratch_dir)?;
     let path = scratch_dir.join(format!(".cmd_env_{}", Uuid::new_v4().simple()));
     let mut content = String::new();
@@ -187,30 +220,38 @@ pub fn write_sync_docker_env_file(
             content.push_str(&format!("{k}={v}\n"));
         }
     }
-    std::fs::write(&path, content.as_bytes())?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
+    let mut file = opts.open(&path)?;
+    file.write_all(content.as_bytes())?;
     Ok(path)
 }
 
-/// 构造 `docker exec` 命令，隔离注入环境变量并在容器 `/workspace` 下执行命令。
+/// 构造 `docker exec` 命令并返回临时环境文件 RAII 守卫，确保命令结束/取消后立即删除临时密钥文件。
 pub fn build_docker_exec_command(
     container_name: &str,
     extra_env: &BTreeMap<String, String>,
     system_env: &[(&str, &str)],
     prog: &str,
     args: &[&str],
-) -> Command {
+) -> (Command, Option<TempFileGuard>) {
     let mut cmd = Command::new("docker");
     cmd.args(["exec", "-i", "-w", "/workspace"]);
-    if let Ok(env_path) =
-        write_sync_docker_env_file(&std::env::temp_dir().join("zhuye-flow-env"), system_env, extra_env)
-    {
-        cmd.arg("--env-file").arg(env_path);
-    }
+    let guard = write_sync_docker_env_file(
+        &std::env::temp_dir().join("zhuye-flow-env"),
+        system_env,
+        extra_env,
+    )
+    .ok()
+    .map(|env_path| {
+        cmd.arg("--env-file").arg(&env_path);
+        TempFileGuard(env_path)
+    });
     cmd.arg(container_name).arg(prog).args(args);
-    cmd
+    (cmd, guard)
 }

@@ -6,7 +6,7 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use flow_domain::{PlatformRole, RbacAction, UsageSlice};
+use flow_domain::{RbacAction, UsageSlice};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -59,9 +59,7 @@ pub async fn create_pricing(
     auth: AuthUser,
     Json(req): Json<CreatePricingReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅平台管理员可维护费率卡".to_string()));
-    }
+    crate::authz::require_platform_admin(&auth)?;
     let provider = req.provider.trim().to_string();
     let model = req.model.trim().to_string();
     if provider.is_empty() || model.is_empty() {
@@ -69,10 +67,18 @@ pub async fn create_pricing(
             "provider 与 model 不能为空".to_string(),
         ));
     }
-    if req.input_per_m_usd < 0.0 || req.output_per_m_usd < 0.0 {
-        return Err(ApiError::BadRequest("费率不能为负数".to_string()));
+    for price in [
+        req.input_per_m_usd,
+        req.output_per_m_usd,
+        req.cache_read_per_m_usd,
+        req.cache_write_per_m_usd,
+    ] {
+        if !price.is_finite() || price < 0.0 {
+            return Err(ApiError::BadRequest("费率必须为非负有限数值".to_string()));
+        }
     }
     let entry = flow_domain::ModelPricing {
+        id: None,
         provider,
         model,
         input_per_m_usd: req.input_per_m_usd,
@@ -113,9 +119,7 @@ pub async fn delete_pricing(
     auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden("仅平台管理员可维护费率卡".to_string()));
-    }
+    crate::authz::require_platform_admin(&auth)?;
     let ok = state
         .storage
         .pricing()
@@ -133,18 +137,25 @@ pub async fn get_cost_report(
     auth: AuthUser,
     Query(q): Query<CostReportQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if let Some(pid) = q.project_id {
+    let effective_pid = match (auth.token_project_id, q.project_id) {
+        (Some(bound), Some(req_pid)) if bound != req_pid => {
+            return Err(ApiError::Forbidden(
+                "当前 Token 仅绑定至指定项目".to_string(),
+            ));
+        }
+        (Some(bound), _) => Some(bound),
+        (None, req_pid) => req_pid,
+    };
+    if let Some(pid) = effective_pid {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
-    } else if auth.platform_role != PlatformRole::PlatformAdmin {
-        return Err(ApiError::Forbidden(
-            "全局成本报告仅平台管理员可读，请指定项目".to_string(),
-        ));
+    } else {
+        crate::authz::require_platform_admin(&auth)?;
     }
     let days = q.days.unwrap_or(30).clamp(1, 365);
     let repo = state.storage.pricing();
     let pricing_rows = repo.list_pricing().await?;
     let table = flow_domain::PricingTable::new(pricing_rows);
-    let slices: Vec<UsageSlice> = repo.usage_by_model(q.project_id, days).await?;
+    let slices: Vec<UsageSlice> = repo.usage_by_model(effective_pid, days).await?;
     let at = chrono::Utc::now().to_rfc3339();
     let report = flow_domain::build_cost_report(&slices, &table, &at);
     Ok(Json(serde_json::json!({

@@ -193,6 +193,13 @@ pub async fn ensure_egress_network_and_proxy(
     Some((net_name, proxy_url))
 }
 
+/// 查询指定容器的受控出口代理当前是否在本进程存活。
+pub fn is_proxy_active(container_name: &str) -> bool {
+    proxy_registry()
+        .lock()
+        .is_ok_and(|reg| reg.contains_key(container_name))
+}
+
 /// 停止容器对应的出口代理监听（保留 `--internal` 网络以支持后续重启）。
 pub fn stop_egress_proxy(container_name: &str) {
     if let Ok(mut reg) = proxy_registry().lock()
@@ -221,13 +228,30 @@ pub async fn cleanup_egress_for_container(container_name: &str) {
         .await;
 }
 
+fn is_allowed_egress_port(port: u16) -> bool {
+    if let Ok(raw) = std::env::var("ZHUYE_FLOW_EGRESS_ALLOWED_PORTS")
+        && !raw.trim().is_empty()
+    {
+        return raw
+            .split(',')
+            .filter_map(|p| p.trim().parse::<u16>().ok())
+            .any(|p| p == port);
+    }
+    matches!(port, 80 | 443)
+}
+
 async fn handle_client(
     mut client: TcpStream,
     allowlist: &[String],
     on_block: Option<EgressBlockCallback>,
 ) -> std::io::Result<()> {
+    let io_timeout = std::time::Duration::from_secs(15);
+    let tunnel_timeout = std::time::Duration::from_secs(300);
     let mut buf = vec![0u8; 8192];
-    let n = client.read(&mut buf).await?;
+    let n = match tokio::time::timeout(io_timeout, client.read(&mut buf)).await {
+        Ok(res) => res?,
+        Err(_) => return Ok(()),
+    };
     if n == 0 {
         return Ok(());
     }
@@ -239,13 +263,39 @@ async fn handle_client(
 
     if method.eq_ignore_ascii_case("CONNECT") {
         let (host, port) = split_host_port(target, 443);
+        if !is_allowed_egress_port(port) {
+            let reason = format!("端口 {port} 不在受控出口允许范围（默认仅 80/443）");
+            if let Some(cb) = on_block {
+                cb(host.to_string(), reason.clone());
+            }
+            let resp = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\n\r\n{reason}",
+                reason.len()
+            );
+            let _ = client.write_all(resp.as_bytes()).await;
+            return Ok(());
+        }
         match resolve_and_check_target(host, port, allowlist).await {
             Ok(addr) => {
-                let mut upstream = TcpStream::connect(addr).await?;
+                let mut upstream = match tokio::time::timeout(io_timeout, TcpStream::connect(addr))
+                    .await
+                {
+                    Ok(Ok(s)) => s,
+                    _ => {
+                        let _ = client
+                            .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 19\r\n\r\nupstream connect er")
+                            .await;
+                        return Ok(());
+                    }
+                };
                 client
                     .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                     .await?;
-                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                let _ = tokio::time::timeout(
+                    tunnel_timeout,
+                    tokio::io::copy_bidirectional(&mut client, &mut upstream),
+                )
+                .await;
             }
             Err(reason) => {
                 if let Some(cb) = on_block {
@@ -270,11 +320,37 @@ async fn handle_client(
     };
     let authority = stripped.split('/').next().unwrap_or_default();
     let (host, port) = split_host_port(authority, 80);
+    if !is_allowed_egress_port(port) {
+        let reason = format!("端口 {port} 不在受控出口允许范围（默认仅 80/443）");
+        if let Some(cb) = on_block {
+            cb(host.to_string(), reason.clone());
+        }
+        let resp = format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\n\r\n{reason}",
+            reason.len()
+        );
+        let _ = client.write_all(resp.as_bytes()).await;
+        return Ok(());
+    }
     match resolve_and_check_target(host, port, allowlist).await {
         Ok(addr) => {
-            let mut upstream = TcpStream::connect(addr).await?;
+            let mut upstream = match tokio::time::timeout(io_timeout, TcpStream::connect(addr))
+                .await
+            {
+                Ok(Ok(s)) => s,
+                _ => {
+                    let _ = client
+                        .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 19\r\n\r\nupstream connect er")
+                        .await;
+                    return Ok(());
+                }
+            };
             upstream.write_all(&buf[..n]).await?;
-            let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            let _ = tokio::time::timeout(
+                tunnel_timeout,
+                tokio::io::copy_bidirectional(&mut client, &mut upstream),
+            )
+            .await;
         }
         Err(reason) => {
             if let Some(cb) = on_block {

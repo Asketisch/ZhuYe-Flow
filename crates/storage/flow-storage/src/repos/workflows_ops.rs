@@ -91,23 +91,32 @@ impl WorkflowsRepo {
         .await
     }
 
-    /// 安全删除工作流（存在活跃 Run、待处理审批或启用中的定时调度时拒绝）。
+    /// 安全删除工作流（事务行锁保护，存在活跃 Run、待处理审批或启用中的定时调度时拒绝）。
     pub async fn delete_workflow(&self, id: Uuid) -> Result<(), StorageError> {
-        let client = self
+        let mut client = self
             .pool()
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let cur = self
-            .get_by_id(id)
-            .await?
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = tx
+            .query_opt(
+                "SELECT is_blueprint FROM workflows WHERE id = $1 FOR UPDATE",
+                &[&id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?
             .ok_or_else(|| StorageError::NotFound("工作流不存在".to_string()))?;
-        if cur.is_blueprint {
+        let is_blueprint: bool = row.get("is_blueprint");
+        if is_blueprint {
             return Err(StorageError::Conflict(
                 "平台内置通用蓝图不允许删除".to_string(),
             ));
         }
-        let has_active_runs: bool = client
+        let has_active_runs: bool = tx
             .query_one(
                 "SELECT EXISTS (SELECT 1 FROM runs WHERE workflow_id = $1 AND status IN ('queued', 'running', 'paused', 'waiting_input', 'waiting_approval'))",
                 &[&id],
@@ -120,7 +129,7 @@ impl WorkflowsRepo {
                 "该工作流仍有运行中或待审批的 Run，请先取消后再删除".to_string(),
             ));
         }
-        let has_schedules: bool = client
+        let has_schedules: bool = tx
             .query_one(
                 "SELECT EXISTS (SELECT 1 FROM schedules WHERE workflow_id = $1 AND enabled = TRUE)",
                 &[&id],
@@ -133,12 +142,13 @@ impl WorkflowsRepo {
                 "该工作流仍绑定启用中的定时任务，请先停用或删除定时任务".to_string(),
             ));
         }
-        client
-            .execute("DELETE FROM runs WHERE workflow_id = $1", &[&id])
+        tx.execute("DELETE FROM runs WHERE workflow_id = $1", &[&id])
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        client
-            .execute("DELETE FROM workflows WHERE id = $1", &[&id])
+        tx.execute("DELETE FROM workflows WHERE id = $1", &[&id])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        tx.commit()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(())

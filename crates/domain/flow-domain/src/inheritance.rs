@@ -90,7 +90,10 @@ fn apply_policy_patch(
     }
 }
 
-fn apply_single_override(node: &mut NodeSpec, patch: &NodeOverridePatch) {
+fn apply_single_override(
+    node: &mut NodeSpec,
+    patch: &NodeOverridePatch,
+) -> Result<(), InheritanceError> {
     if let Some(title) = &patch.title {
         node.title = title.clone();
     }
@@ -109,6 +112,59 @@ fn apply_single_override(node: &mut NodeSpec, patch: &NodeOverridePatch) {
     deep_merge_json_map(&mut node.config, &patch.config);
     deep_merge_json_map(&mut node.inject_variables, &patch.inject_variables);
     apply_policy_patch(&mut node.policy, &patch.policy);
+
+    // 若补丁声明了目标节点类型，先切换 `node.kind` 再写入该类型字段。
+    if let Some(kind_name) = patch
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match kind_name {
+            "task" if !matches!(node.kind, NodeKind::Task { .. }) => {
+                node.kind = NodeKind::Task {
+                    executor: patch
+                        .executor
+                        .clone()
+                        .unwrap_or_else(|| "shell".to_string()),
+                };
+            }
+            "agent" if !matches!(node.kind, NodeKind::Agent { .. }) => {
+                node.kind = NodeKind::Agent {
+                    role_ref: None,
+                    harness: None,
+                    model: None,
+                    effort: None,
+                    node_prompt: None,
+                    verification: vec![],
+                    self_loop: None,
+                };
+            }
+            "approval" if !matches!(node.kind, NodeKind::Approval { .. }) => {
+                node.kind = NodeKind::Approval {
+                    prompt: patch.title.clone().unwrap_or_else(|| node.title.clone()),
+                    assignee_roles: vec![],
+                    assignee_users: vec![],
+                    reject_to: None,
+                };
+            }
+            "sub_flow" | "subflow" if !matches!(node.kind, NodeKind::SubFlow { .. }) => {
+                node.kind = NodeKind::SubFlow {
+                    workflow_ref: String::new(),
+                    version_pin: None,
+                    input_mapping: BTreeMap::new(),
+                };
+            }
+            "join" => node.kind = NodeKind::Join,
+            "task" | "agent" | "approval" | "sub_flow" | "subflow" => {}
+            other => {
+                return Err(InheritanceError::OverrideFailed {
+                    node_id: node.id.clone(),
+                    reason: format!("不支持的节点类型覆盖 kind=`{other}`"),
+                });
+            }
+        }
+    }
 
     match &mut node.kind {
         NodeKind::Task { executor } => {
@@ -142,6 +198,7 @@ fn apply_single_override(node: &mut NodeSpec, patch: &NodeOverridePatch) {
         }
         NodeKind::Approval { .. } | NodeKind::SubFlow { .. } | NodeKind::Join => {}
     }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -154,28 +211,38 @@ fn apply_node_list_delta(
     appends: &[NodeSpec],
     append_after: &[AnchoredNodeSpec],
     prepend_before: &[AnchoredNodeSpec],
-) -> Vec<NodeSpec> {
+) -> Result<Vec<NodeSpec>, InheritanceError> {
     let mut nodes = base_nodes.to_vec();
 
-    // 1. 节点属性覆写
+    // 1. 节点属性覆写（缺失锚点立即显式报错，防止静默失效）
     for (anchor, patch) in overrides {
-        if let Some(idx) = find_anchor_index(&nodes, anchor) {
-            apply_single_override(&mut nodes[idx], patch);
-        }
+        let idx =
+            find_anchor_index(&nodes, anchor).ok_or_else(|| InheritanceError::OverrideFailed {
+                node_id: anchor.clone(),
+                reason: "node_overrides 锚点不存在".to_string(),
+            })?;
+        apply_single_override(&mut nodes[idx], patch)?;
     }
 
     // 2. 移除指定节点
     for rm in removals {
-        if let Some(idx) = find_anchor_index(&nodes, rm) {
-            nodes.remove(idx);
-        }
+        let idx =
+            find_anchor_index(&nodes, rm).ok_or_else(|| InheritanceError::OverrideFailed {
+                node_id: rm.clone(),
+                reason: "remove_nodes 锚点不存在".to_string(),
+            })?;
+        nodes.remove(idx);
     }
 
     // 3. 原位替换（允许在 Task 与 Agent 节点之间无缝切换）
     for repl in replacements {
-        if let Some(idx) = find_anchor_index(&nodes, &repl.anchor) {
-            nodes[idx] = repl.node.clone();
-        }
+        let idx = find_anchor_index(&nodes, &repl.anchor).ok_or_else(|| {
+            InheritanceError::OverrideFailed {
+                node_id: repl.anchor.clone(),
+                reason: "replace_nodes 锚点不存在".to_string(),
+            }
+        })?;
+        nodes[idx] = repl.node.clone();
     }
 
     // 4. 头尾追加
@@ -197,25 +264,36 @@ fn apply_node_list_delta(
             .push(item.node.clone());
     }
     for anchor in anchor_order {
-        if let Some(idx) = find_anchor_index(&merged, &anchor)
-            && let Some(group) = grouped_after.remove(&anchor)
-        {
+        let idx = find_anchor_index(&merged, &anchor).ok_or_else(|| {
+            InheritanceError::OverrideFailed {
+                node_id: anchor.clone(),
+                reason: "append_after 锚点不存在".to_string(),
+            }
+        })?;
+        if let Some(group) = grouped_after.remove(&anchor) {
             merged.splice((idx + 1)..(idx + 1), group);
         }
     }
 
     // 6. 锚点前置插入
     for item in prepend_before {
-        if let Some(idx) = find_anchor_index(&merged, &item.anchor) {
-            merged.insert(idx, item.node.clone());
-        }
+        let idx = find_anchor_index(&merged, &item.anchor).ok_or_else(|| {
+            InheritanceError::OverrideFailed {
+                node_id: item.anchor.clone(),
+                reason: "prepend_before 锚点不存在".to_string(),
+            }
+        })?;
+        merged.insert(idx, item.node.clone());
     }
 
-    merged
+    Ok(merged)
 }
 
 /// 将已解析完成的父级 [`WorkflowIr`] 与子级增量 [`WorkflowDeltaSpec`] 合并。
-pub fn merge_workflow_inheritance(parent: &WorkflowIr, delta: &WorkflowDeltaSpec) -> WorkflowIr {
+pub fn merge_workflow_inheritance(
+    parent: &WorkflowIr,
+    delta: &WorkflowDeltaSpec,
+) -> Result<WorkflowIr, InheritanceError> {
     let mut out = parent.clone();
     out.schema_version = delta
         .schema_version
@@ -252,7 +330,7 @@ pub fn merge_workflow_inheritance(parent: &WorkflowIr, delta: &WorkflowDeltaSpec
         &delta.append_nodes,
         &delta.append_after,
         &delta.prepend_before,
-    );
+    )?;
 
     if !delta.edges.is_empty() {
         out.edges = delta.edges.clone();
@@ -267,13 +345,13 @@ pub fn merge_workflow_inheritance(parent: &WorkflowIr, delta: &WorkflowDeltaSpec
         &delta.append_finally_nodes,
         &[],
         &[],
-    );
+    )?;
 
     if let Some(manager) = &delta.manager {
         out.manager = Some(manager.clone());
     }
 
-    out
+    Ok(out)
 }
 
 /// 解析工作流继承链，循环继承时返回 [`InheritanceError::CircularInheritance`]。
@@ -287,8 +365,8 @@ where
 {
     let mut visited = BTreeSet::new();
     visited.insert(root_key.to_string());
-    resolve_recursive(&delta.extends, &mut visited, loader)
-        .map(|parent| merge_workflow_inheritance(&parent, delta))
+    let parent = resolve_recursive(&delta.extends, &mut visited, loader)?;
+    merge_workflow_inheritance(&parent, delta)
 }
 
 fn resolve_recursive<F>(
@@ -318,7 +396,7 @@ where
         }
         flow_protocol::WorkflowTomlDocument::Delta(d) => {
             let parent = resolve_recursive(&d.extends, visited, loader)?;
-            merge_workflow_inheritance(&parent, &d)
+            merge_workflow_inheritance(&parent, &d)?
         }
     };
     visited.remove(key);
@@ -326,108 +404,5 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use flow_protocol::{NodeKind, WorkflowMetadata, WorkflowTomlDocument};
-
-    fn task_node(id: &str, executor: &str) -> NodeSpec {
-        NodeSpec {
-            id: id.to_string(),
-            title: id.to_string(),
-            kind: NodeKind::Task {
-                executor: executor.to_string(),
-            },
-            enabled: true,
-            config: BTreeMap::new(),
-            inject_variables: BTreeMap::new(),
-            skip_condition: None,
-            artifact_outputs: vec![],
-            join_rule: Default::default(),
-            policy: NodeExecutionPolicy::default(),
-            ui: None,
-            interaction: Default::default(),
-            sandbox: None,
-        }
-    }
-
-    fn base_ir() -> WorkflowIr {
-        WorkflowIr {
-            schema_version: "v1".to_string(),
-            key: "base".to_string(),
-            name: "基础流程".to_string(),
-            description: String::new(),
-            extends: None,
-            metadata: WorkflowMetadata::default(),
-            requirements: vec![],
-            defaults: BTreeMap::new(),
-            sandbox: Default::default(),
-            nodes: vec![task_node("step_a", "shell"), task_node("step_b", "shell")],
-            edges: vec![],
-            finally_nodes: vec![task_node("fin_a", "transform")],
-            manager: None,
-        }
-    }
-
-    #[test]
-    fn merge_supports_override_replace_and_append_after() {
-        let mut overrides = BTreeMap::new();
-        overrides.insert(
-            "step_a".to_string(),
-            NodeOverridePatch {
-                title: Some("准备环境".to_string()),
-                ..Default::default()
-            },
-        );
-        let mut repl_agent = task_node("step_b", "shell");
-        repl_agent.kind = NodeKind::Agent {
-            role_ref: Some("reviewer".to_string()),
-            harness: Some("zhuye".to_string()),
-            model: None,
-            effort: None,
-            node_prompt: None,
-            verification: vec![],
-            self_loop: None,
-        };
-        let delta = WorkflowDeltaSpec {
-            key: "child".to_string(),
-            extends: "base".to_string(),
-            node_overrides: overrides,
-            replace_nodes: vec![AnchoredNodeSpec {
-                anchor: "step_b".to_string(),
-                node: repl_agent,
-            }],
-            append_after: vec![AnchoredNodeSpec {
-                anchor: "step_a".to_string(),
-                node: task_node("step_mid", "http"),
-            }],
-            ..Default::default()
-        };
-
-        let merged = merge_workflow_inheritance(&base_ir(), &delta);
-        let ids: Vec<_> = merged.nodes.iter().map(|n| n.id.as_str()).collect();
-        assert_eq!(ids, vec!["step_a", "step_mid", "step_b"]);
-        assert_eq!(merged.nodes[0].title, "准备环境");
-        assert!(matches!(merged.nodes[2].kind, NodeKind::Agent { .. }));
-    }
-
-    #[test]
-    fn circular_inheritance_is_rejected() {
-        let delta_a = WorkflowDeltaSpec {
-            key: "a".to_string(),
-            extends: "b".to_string(),
-            ..Default::default()
-        };
-        let delta_b = WorkflowDeltaSpec {
-            key: "b".to_string(),
-            extends: "a".to_string(),
-            ..Default::default()
-        };
-        let mut loader = |k: &str| match k {
-            "b" => Ok(Some(WorkflowTomlDocument::Delta(delta_b.clone()))),
-            "a" => Ok(Some(WorkflowTomlDocument::Delta(delta_a.clone()))),
-            _ => Ok(None),
-        };
-        let err = resolve_inheritance_chain("a", &delta_a, &mut loader).unwrap_err();
-        assert!(matches!(err, InheritanceError::CircularInheritance(_)));
-    }
-}
+#[path = "inheritance_tests.rs"]
+mod tests;

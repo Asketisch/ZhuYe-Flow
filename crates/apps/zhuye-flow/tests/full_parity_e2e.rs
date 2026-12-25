@@ -94,21 +94,24 @@ async fn full_platform_parity_e2e() {
     let client = reqwest::Client::new();
     let sfx = Uuid::new_v4().simple().to_string();
 
-    // 本 E2E 测试自助注册流程，显式开启开发注册开关。
-    unsafe {
-        std::env::set_var("ZHUYE_FLOW_ALLOW_SIGNUP", "true");
-    }
-    // 1. 注册管理员与普通成员
+    // 1. 创建平台管理员并登录（避免依赖空库首个注册用户获授 platform_admin）。
+    let admin_email = format!("admin-{sfx}@example.com");
+    let pw_hash = flow_api::auth::hash_password_for_cli("Password123!").unwrap();
+    storage
+        .users()
+        .create_user(&admin_email, "ParityAdmin", &pw_hash, "platform_admin")
+        .await
+        .unwrap();
     let reg_admin = client
-        .post(format!("{base}/api/v1/auth/register"))
+        .post(format!("{base}/api/v1/auth/login"))
         .json(&json!({
-            "email": format!("admin-{sfx}@example.com"),
-            "password": "Password123!",
-            "display_name": "ParityAdmin"
+            "email": admin_email,
+            "password": "Password123!"
         }))
         .send()
         .await
         .unwrap();
+    assert_eq!(reg_admin.status(), 200);
     let admin_jwt = reg_admin.json::<Value>().await.unwrap()["access_token"]
         .as_str()
         .unwrap()
@@ -142,7 +145,7 @@ async fn full_platform_parity_e2e() {
         .await
         .unwrap();
     let models_json: Value = ex_models.json().await.unwrap();
-    assert_eq!(models_json["items"].as_array().unwrap().len(), 12);
+    assert_eq!(models_json["items"].as_array().unwrap().len(), 14);
 
     // 3. 业务域、项目、入组申请与 Git/Host 信任
     let dom: Value = client
@@ -367,13 +370,14 @@ config = { command = "mkdir -p dist && echo '<h1>ZhuYe-Flow Preview Live</h1>' >
     let runner_id = reg_runner["runner"]["id"].as_str().unwrap();
     let runner_tok = reg_runner["runner_token"].as_str().unwrap();
 
-    client
+    let enq = client
         .post(format!("{base}/api/v1/runners/{runner_id}/tasks"))
         .bearer_auth(&admin_jwt)
         .json(&json!({ "action": "probe_runtimes" }))
         .send()
         .await
         .unwrap();
+    assert_eq!(enq.status(), 200);
     let polled: Value = client
         .post(format!("{base}/api/v1/runners/tasks/poll"))
         .header("X-Runner-Token", runner_tok)

@@ -5,15 +5,17 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
-use flow_harness::external::{ExternalCliHarness, ExternalProvider};
+use flow_harness::external::{CustomCliHarness, ExternalCliHarness, ExternalProvider};
 use flow_harness::{AgentHarness, HarnessInvocation, HarnessRegistry, MemoryGateSink};
-use flow_protocol::{FlowEventCategory, GateDecision};
+use flow_protocol::{
+    AgentHookSpec, AgentRoleSpec, CustomHarnessSpec, FlowEventCategory, GateDecision,
+};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 #[test]
-fn registry_includes_native_mock_and_four_external_providers() {
+fn registry_includes_native_mock_and_all_external_providers() {
     let reg = HarnessRegistry::with_defaults();
     let ids: Vec<String> = reg.list_capabilities().into_iter().map(|c| c.id).collect();
     for expected in [
@@ -23,6 +25,8 @@ fn registry_includes_native_mock_and_four_external_providers() {
         "codex",
         "cursor",
         "opencode",
+        "gemini-cli",
+        "acp",
     ] {
         assert!(
             ids.contains(&expected.to_string()),
@@ -32,10 +36,11 @@ fn registry_includes_native_mock_and_four_external_providers() {
 }
 
 #[tokio::test]
-async fn external_cli_isolates_home_scrubs_env_and_normalizes_events() {
+async fn external_cli_isolates_home_scrubs_env_deduplicates_output_and_runs_hooks() {
     let dir = tempfile::tempdir().unwrap();
     let script_path = dir.path().join("mock-claude.sh");
     let leak_marker = dir.path().join("seen_host_secret.txt");
+    let hook_marker = dir.path().join("hook_ran.txt");
 
     let script = format!(
         r#"#!/usr/bin/env sh
@@ -43,9 +48,12 @@ set -eu
 if [ -n "${{HOST_SECRET_SHOULD_NOT_LEAK:-}}" ]; then
   echo "$HOST_SECRET_SHOULD_NOT_LEAK" > "{leak_marker}"
 fi
+printf '%s\n' '{{"type":"system","subtype":"init","session_id":"sess-e2e-42"}}'
 printf '%s\n' '{{"type":"tool_use","name":"read","input":{{"path":"README.md"}}}}'
-printf '%s\n' '{{"type":"assistant","text":"审校发现 1 项问题"}}'
-printf '%s\n' '{{"type":"result","result":"done_summary","usage":{{"input_tokens":80,"output_tokens":20}},"total_cost_usd":0.002}}'
+printf '%s\n' '{{"type":"content_block_delta","delta":{{"text":"done_"}}}}'
+printf '%s\n' '{{"type":"content_block_delta","delta":{{"text":"summary"}}}}'
+printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"done_summary"}}],"usage":{{"input_tokens":80,"output_tokens":20}}}}}}'
+printf '%s\n' '{{"type":"result","session_id":"sess-e2e-42","result":"done_summary","usage":{{"input_tokens":80,"output_tokens":20}},"total_cost_usd":0.002}}'
 cat <<'EOF' > "$ZHUYE_FLOW_GATE_FILE"
 {{"decision":"rework","reason":"补充回归测试","findings":[],"route":["fix_branch"]}}
 EOF
@@ -64,7 +72,7 @@ EOF
     }
 
     let sink = Arc::new(MemoryGateSink::new());
-    let (tx, mut rx) = mpsc::channel(32);
+    let (tx, mut rx) = mpsc::channel(64);
     let scratch = dir.path().join("scratch");
     let inv = HarnessInvocation {
         run_id: Uuid::new_v4(),
@@ -73,8 +81,23 @@ EOF
         workspace_dir: dir.path().to_path_buf(),
         scratch_dir: scratch.clone(),
         model: Some("claude-sonnet".to_string()),
-        effort: None,
-        role: None,
+        effort: Some("high".to_string()),
+        resume_session_id: None,
+        extra_args: vec![],
+        role: Some(AgentRoleSpec {
+            key: "rev".to_string(),
+            name: "Reviewer".to_string(),
+            hooks: vec![AgentHookSpec {
+                id: "h1".to_string(),
+                name: "precheck".to_string(),
+                event: "session_start".to_string(),
+                matcher: None,
+                language: "shell".to_string(),
+                script: format!("echo ok > '{}'", hook_marker.display()),
+                timeout_secs: 10,
+            }],
+            ..AgentRoleSpec::default()
+        }),
         readonly: true,
         skills: vec![],
         mcp_servers: vec![],
@@ -101,10 +124,13 @@ EOF
         !leak_marker.exists(),
         "宿主未授权环境变量不得透传给外部 CLI"
     );
+    assert!(hook_marker.exists(), "role.hooks session_start 必须执行");
     assert!(scratch.join("isolated_home/claude_mcp.json").exists());
-    assert!(outcome.final_output.contains("done_summary"));
+    // 校验终态结果去重、用量防双计及 session_id 捕获
+    assert_eq!(outcome.final_output, "done_summary");
     assert_eq!(outcome.usage.input_tokens, 80);
     assert_eq!(outcome.usage.output_tokens, 20);
+    assert_eq!(outcome.session_id.as_deref(), Some("sess-e2e-42"));
 
     let gate = sink.take().unwrap();
     assert_eq!(gate.decision, GateDecision::Rework);
@@ -121,4 +147,56 @@ EOF
         }
     }
     assert!(seen_tool && seen_model);
+}
+
+#[tokio::test]
+async fn custom_cli_harness_supports_stdin_prompt_and_plain_text_parser() {
+    let dir = tempfile::tempdir().unwrap();
+    let script_path = dir.path().join("custom-agent.sh");
+    std::fs::write(
+        &script_path,
+        "#!/usr/bin/env sh\nset -eu\nINPUT=$(cat)\necho \"echo:$INPUT\"\n",
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script_path, perms).unwrap();
+
+    let spec = CustomHarnessSpec {
+        id: "my-custom-cli".to_string(),
+        display_name: "My Custom CLI".to_string(),
+        binary: script_path.to_string_lossy().into_owned(),
+        args_template: vec![],
+        prompt_mode: "stdin".to_string(),
+        mcp_config_mode: "none".to_string(),
+        stream_parser: "plain_text".to_string(),
+        ..CustomHarnessSpec::default()
+    };
+    let harness = CustomCliHarness::new(spec);
+    let sink = Arc::new(MemoryGateSink::new());
+    let (tx, _rx) = mpsc::channel(16);
+    let inv = HarnessInvocation {
+        run_id: Uuid::new_v4(),
+        node_id: "n_custom".to_string(),
+        prompt: "hello-from-stdin".to_string(),
+        workspace_dir: dir.path().to_path_buf(),
+        scratch_dir: dir.path().join("scratch"),
+        model: None,
+        effort: None,
+        resume_session_id: None,
+        extra_args: vec![],
+        role: None,
+        readonly: false,
+        skills: vec![],
+        mcp_servers: vec![],
+        rules: vec![],
+        docker_container: None,
+        workflow_vars: BTreeMap::new(),
+        env: BTreeMap::new(),
+        gate_sink: sink,
+        event_tx: tx,
+        cancel: CancellationToken::new(),
+    };
+    let out = harness.execute(inv).await.unwrap();
+    assert_eq!(out.final_output, "echo:hello-from-stdin");
 }

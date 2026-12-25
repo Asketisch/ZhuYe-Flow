@@ -306,6 +306,33 @@ impl UsersRepo {
         Ok(row.map(|r| (r.get(0), r.get(1))))
     }
 
+    /// 原子吊销并返回有效刷新会话（防并发 Refresh Token 重放竞态）。
+    pub async fn consume_active_session_user(
+        &self,
+        refresh_token_hash: &str,
+    ) -> Result<Option<(Uuid, Uuid)>, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let row = client
+            .query_opt(
+                r#"
+                UPDATE user_sessions
+                SET revoked_at = NOW()
+                WHERE refresh_token_hash = $1
+                  AND revoked_at IS NULL
+                  AND expires_at > NOW()
+                RETURNING id, user_id
+                "#,
+                &[&refresh_token_hash],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(row.map(|r| (r.get(0), r.get(1))))
+    }
+
     pub async fn revoke_session(&self, session_id: Uuid) -> Result<(), StorageError> {
         let client = self
             .pool

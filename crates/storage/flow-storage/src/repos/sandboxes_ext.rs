@@ -147,10 +147,7 @@ impl SandboxesRepo {
     ) -> Result<(), StorageError> {
         let snap_json =
             serde_json::to_value(snapshot).map_err(|e| StorageError::Backend(e.to_string()))?;
-        let health = snapshot
-            .health_status
-            .as_deref()
-            .unwrap_or("unknown");
+        let health = snapshot.health_status.as_deref().unwrap_or("unknown");
         let client = self
             .pool()
             .get()
@@ -174,8 +171,7 @@ impl SandboxesRepo {
         sandbox_id: Uuid,
         stats: &SandboxStatsSample,
     ) -> Result<(), StorageError> {
-        let json =
-            serde_json::to_value(stats).map_err(|e| StorageError::Backend(e.to_string()))?;
+        let json = serde_json::to_value(stats).map_err(|e| StorageError::Backend(e.to_string()))?;
         let client = self
             .pool()
             .get()
@@ -235,7 +231,10 @@ impl SandboxesRepo {
     }
 
     /// 列出符合 GC 回收条件的已终态临时沙箱或过期错误沙箱。
-    pub async fn list_gc_candidates(&self, failed_ttl_hours: i32) -> Result<Vec<SandboxRow>, StorageError> {
+    pub async fn list_gc_candidates(
+        &self,
+        failed_ttl_hours: i32,
+    ) -> Result<Vec<SandboxRow>, StorageError> {
         let client = self
             .pool()
             .get()
@@ -267,5 +266,61 @@ impl SandboxesRepo {
         target: SandboxStatus,
     ) -> Result<Option<SandboxRow>, StorageError> {
         self.request_status(sandbox_id, target).await
+    }
+
+    /// 查询对指定项目可见的全部常驻沙盒键名（同时包含项目级与 `project_id IS NULL` 全局常驻沙盒）。
+    pub async fn list_visible_persistent_keys(
+        &self,
+        project_id: Option<Uuid>,
+    ) -> Result<std::collections::BTreeSet<String>, StorageError> {
+        let client = self
+            .pool()
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let rows = client
+            .query(
+                "SELECT key FROM sandboxes WHERE mode = 'persistent' AND status <> 'destroyed' \
+                 AND (project_id IS NULL OR project_id = $1)",
+                &[&project_id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| r.get::<_, String>("key"))
+            .collect())
+    }
+
+    /// 回收已过期租约且绑定 Run 不再运行中的常驻沙盒，将其从 `busy` 恢复为 `ready`。
+    pub async fn reclaim_expired_busy_sandboxes(&self) -> Result<u64, StorageError> {
+        let client = self
+            .pool()
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let n = client
+            .execute(
+                r#"
+                UPDATE sandboxes s
+                SET status = 'ready',
+                    active_run_id = NULL,
+                    lease_until = NULL,
+                    updated_at = NOW()
+                WHERE s.mode = 'persistent'
+                  AND s.status = 'busy'
+                  AND s.lease_until IS NOT NULL
+                  AND s.lease_until < NOW()
+                  AND NOT EXISTS (
+                      SELECT 1 FROM runs r
+                      WHERE r.id = s.active_run_id AND r.status = 'running'
+                        AND r.lease_until IS NOT NULL AND r.lease_until >= NOW()
+                  )
+                "#,
+                &[],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(n)
     }
 }

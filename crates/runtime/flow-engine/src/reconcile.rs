@@ -107,11 +107,17 @@ pub async fn reconcile_waiting_interactions(
     mut report_cache: Option<&mut RunReportCache>,
 ) -> Result<Option<String>, EngineError> {
     state.variables.remove("_manager_pending_human");
+    let already_reconciled_mgr_id = state
+        .variables
+        .get("_manager_reconciled_approval_id")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
     if let Some(mgr_app) = approvals
         .iter()
         .filter(|a| a.node_id == MANAGER_NODE_ID)
         .max_by_key(|a| (a.created_at, a.lock_version))
     {
+        let mgr_app_id = mgr_app.id.to_string();
         match mgr_app.status.as_str() {
             "pending" => {
                 let st = if mgr_app.interaction_kind == "input" {
@@ -123,13 +129,26 @@ pub async fn reconcile_waiting_interactions(
                     .variables
                     .insert("_manager_pending_human".to_string(), json!(st));
             }
-            "approved" | "submitted" | "continued" => {
+            "approved" | "submitted" | "continued"
+                if already_reconciled_mgr_id.as_deref() != Some(mgr_app_id.as_str()) =>
+            {
+                state.variables.insert(
+                    "_manager_reconciled_approval_id".to_string(),
+                    json!(mgr_app_id),
+                );
                 state.manager_completion_done = true;
                 state
                     .variables
                     .insert("_manager_completion_approved".to_string(), json!(true));
             }
-            "rejected" | "jumped" => {
+            "rejected" | "jumped"
+                if already_reconciled_mgr_id.as_deref() != Some(mgr_app_id.as_str()) =>
+            {
+                // 仅消费一次该审批 ID，避免后续暂停/恢复再次重放同一条历史驳回引发死循环。
+                state.variables.insert(
+                    "_manager_reconciled_approval_id".to_string(),
+                    json!(mgr_app_id),
+                );
                 let reason = mgr_app
                     .feedback
                     .clone()
@@ -191,6 +210,14 @@ pub async fn reconcile_waiting_interactions(
             && let Some(child_run) = engine.storage().runs().get_by_id(child_id).await?
         {
             if child_run.status == "succeeded" {
+                let extra_out = BTreeMap::from([
+                    ("child_run_id".to_string(), json!(child_run.id)),
+                    ("child_status".to_string(), json!(child_run.status)),
+                    (
+                        "child_variables".to_string(),
+                        redact_json_value(&child_run.variables),
+                    ),
+                ]);
                 finalize_resumed_pass(
                     engine,
                     run.id,
@@ -199,14 +226,19 @@ pub async fn reconcile_waiting_interactions(
                     state,
                     None,
                     "子工作流通过",
-                    BTreeMap::new(),
+                    extra_out,
                     BTreeMap::new(),
                 )
                 .await?;
                 continue;
             } else if matches!(child_run.status.as_str(), "failed" | "cancelled") {
+                let detail = child_run
+                    .error
+                    .as_deref()
+                    .map(|e| format!(": {e}"))
+                    .unwrap_or_default();
                 return Ok(Some(format!(
-                    "子工作流 `{child_id}` 已终止（{}）",
+                    "子工作流 `{child_id}` 已终止（{}）{detail}",
                     child_run.status
                 )));
             }

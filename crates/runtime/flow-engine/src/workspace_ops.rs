@@ -61,6 +61,7 @@ async fn handle_workspace_op(
     match row.target_type.as_str() {
         "repository" => handle_repository_op(engine, row).await,
         "mcp" => handle_mcp_op(engine, row).await,
+        "harness" => handle_harness_op(engine, row).await,
         "run" => {
             let (ws, sbx, base_branch, env) = resolve_run_workspace(engine, row.target_id).await?;
             handle_dir_op(
@@ -112,8 +113,16 @@ async fn handle_sandbox_console_op(
             Ok(json!({ "items": items }))
         }
         "logs" => {
-            let tail = row.payload.get("tail").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
-            let ts = row.payload.get("timestamps").and_then(|v| v.as_bool()).unwrap_or(true);
+            let tail = row
+                .payload
+                .get("tail")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(200) as usize;
+            let ts = row
+                .payload
+                .get("timestamps")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
             let items = crate::sandbox_console::read_docker_logs(cname, tail, ts).await?;
             Ok(json!({ "items": items }))
         }
@@ -130,7 +139,11 @@ async fn handle_sandbox_console_op(
         }
         "stats" => {
             let sample = crate::sandbox_console::sample_docker_stats(cname).await?;
-            let _ = engine.storage().sandboxes().update_stats(sbx.id, &sample).await;
+            let _ = engine
+                .storage()
+                .sandboxes()
+                .update_stats(sbx.id, &sample)
+                .await;
             serde_json::to_value(sample).map_err(|e| e.to_string())
         }
         other => Err(format!("不支持的沙箱控制台操作 `{other}`")),
@@ -224,6 +237,145 @@ async fn handle_mcp_op(engine: &WorkflowEngine, row: &WorkspaceOpRow) -> Result<
     }))
 }
 
+async fn handle_harness_op(engine: &WorkflowEngine, row: &WorkspaceOpRow) -> Result<Value, String> {
+    if row.op != "probe" {
+        return Err(format!("harness 不支持的操作 `{}`", row.op));
+    }
+    let harness_id = row
+        .payload
+        .get("harness_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "缺少 harness_id 参数".to_string())?;
+
+    if matches!(harness_id, "zhuye" | "mock") {
+        return Ok(json!({
+            "ok": true,
+            "harness_id": harness_id,
+            "available": true,
+            "binary": "in-process",
+            "version": env!("CARGO_PKG_VERSION"),
+            "location": "in-process",
+            "message": "内置进程引擎就绪",
+        }));
+    }
+
+    let bin = flow_harness::ExternalProvider::from_id(harness_id)
+        .map_or_else(|| harness_id.to_string(), |p| p.default_binary());
+
+    let sandbox_id = row
+        .payload
+        .get("sandbox_id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .or_else(|| (row.target_id != Uuid::nil()).then_some(row.target_id));
+
+    if let Some(sid) = sandbox_id {
+        let sbx = engine
+            .storage()
+            .sandboxes()
+            .get_by_id(sid)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "目标沙箱不存在".to_string())?;
+        let cname = sbx
+            .container_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "目标沙箱未绑定运行中的 Docker 容器".to_string())?;
+        if matches!(sbx.status.as_str(), "stopped" | "destroyed" | "paused") {
+            return Ok(json!({
+                "ok": true,
+                "harness_id": harness_id,
+                "available": false,
+                "binary": bin,
+                "version": Value::Null,
+                "location": format!("docker:{cname}"),
+                "message": format!("沙箱容器当前状态为 `{}`，请先启动沙箱后再探测", sbx.status),
+            }));
+        }
+        let out = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::process::Command::new("docker")
+                .args([
+                    "exec",
+                    cname,
+                    "sh",
+                    "-lc",
+                    "command -v \"$1\" >/dev/null 2>&1 && (\"$1\" --version 2>&1 | head -n 1 || echo installed)",
+                    "_",
+                    &bin,
+                ])
+                .output(),
+        )
+        .await
+        .map_err(|_| "沙箱容器内探测 CLI 超时".to_string())?
+        .map_err(|e| format!("调用 docker exec 探测失败: {e}"))?;
+        let available = out.status.success();
+        let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Ok(json!({
+            "ok": true,
+            "harness_id": harness_id,
+            "available": available,
+            "binary": bin,
+            "version": if available && !ver.is_empty() { Value::String(ver) } else { Value::Null },
+            "location": format!("docker:{cname}"),
+            "message": if available { "容器内 CLI 已就绪".to_string() } else { format!("容器 `{cname}` 内未找到 `{bin}`") },
+        }));
+    }
+
+    let harness = engine
+        .config()
+        .harnesses
+        .get(harness_id)
+        .map_err(|e| format!("未注册的 Harness `{harness_id}`: {e}"))?;
+    match harness.health_check().await {
+        Ok(()) => {
+            let ver = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::process::Command::new(&bin).arg("--version").output(),
+            )
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .map(|o| {
+                let txt = String::from_utf8_lossy(&o.stdout);
+                let line = txt.lines().next().unwrap_or("").trim().to_string();
+                if line.is_empty() {
+                    String::from_utf8_lossy(&o.stderr)
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                } else {
+                    line
+                }
+            })
+            .filter(|s| !s.is_empty());
+            Ok(json!({
+                "ok": true,
+                "harness_id": harness_id,
+                "available": true,
+                "binary": bin,
+                "version": ver,
+                "location": "worker_host",
+                "message": "执行节点 CLI 已就绪",
+            }))
+        }
+        Err(err) => Ok(json!({
+            "ok": true,
+            "harness_id": harness_id,
+            "available": false,
+            "binary": bin,
+            "version": Value::Null,
+            "location": "worker_host",
+            "message": err.to_string(),
+        })),
+    }
+}
+
 async fn resolve_run_workspace(
     engine: &WorkflowEngine,
     run_id: Uuid,
@@ -283,10 +435,16 @@ async fn resolve_run_workspace(
             || ActiveSandbox::from_spec(&SandboxSpec::default(), &ws_dir),
             |spec| ActiveSandbox::from_spec(&spec, &ws_dir),
         );
-    if let Some(ref row) = sbx_row
-        && row.status != "stopped"
-        && row.status != "destroyed"
-    {
+    if let Some(ref row) = sbx_row {
+        if row.driver == "docker"
+            && matches!(row.status.as_str(), "stopped" | "destroyed" | "paused")
+        {
+            // Docker 沙箱非运行态时 fail-closed，严禁静默清空 container_name 回退宿主机执行。
+            return Err(format!(
+                "Docker 沙箱当前处于 `{}` 状态，已拒绝回退宿主机操作",
+                row.status
+            ));
+        }
         active.container_name = row.container_name.clone();
     }
     let env = engine.resolve_env_secrets(&run).await.unwrap_or_default();
@@ -314,8 +472,12 @@ async fn resolve_sandbox_workspace(
     }
     let spec: SandboxSpec = serde_json::from_value(row.spec_json.clone()).unwrap_or_default();
     let mut active = ActiveSandbox::from_spec(&spec, &ws);
-    if row.status != "stopped" && row.status != "destroyed" {
-        active.container_name = row.container_name;
+    if row.driver == "docker" && matches!(row.status.as_str(), "stopped" | "destroyed" | "paused") {
+        return Err(format!(
+            "Docker 沙箱当前处于 `{}` 状态，已拒绝回退宿主机操作",
+            row.status
+        ));
     }
+    active.container_name = row.container_name;
     Ok((ws, active))
 }

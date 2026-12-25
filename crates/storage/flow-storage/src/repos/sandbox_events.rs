@@ -61,6 +61,7 @@ impl SandboxEventsRepo {
             "debug" | "info" | "warn" | "error" => level,
             _ => "info",
         };
+        let safe_message = flow_domain::redact_secrets(message);
         let safe_payload = redact_json_value(&payload);
         let client = self
             .pool
@@ -72,7 +73,7 @@ impl SandboxEventsRepo {
                 "INSERT INTO sandbox_events (sandbox_id, run_id, event_type, level, message, payload) \
                  VALUES ($1, $2, $3, $4, $5, $6) \
                  RETURNING seq, sandbox_id, run_id, event_type, level, message, payload, created_at",
-                &[&sandbox_id, &run_id, &event_type, &safe_level, &message, &safe_payload],
+                &[&sandbox_id, &run_id, &event_type, &safe_level, &safe_message, &safe_payload],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;

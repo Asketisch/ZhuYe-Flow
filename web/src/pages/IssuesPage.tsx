@@ -602,6 +602,7 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
                           .then(() => flowApi.getIssue(drawerIssue.id))
                           .then((d) => {
                             setComments(d.comments || []);
+                            setEditDraft((prev) => ({ ...prev, description: d.issue.description }));
                             return loadIssues();
                           })
                           .then(() => ui.success("已生成需求澄清建议"))
@@ -671,12 +672,17 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
                     <button
                       className="zf-btn zf-btn-primary"
                       onClick={() => {
-                        if (!mrUrlInput.trim()) return;
+                        const rawUrl = mrUrlInput.trim();
+                        if (!rawUrl) return;
+                        if (!/^https?:\/\//i.test(rawUrl)) {
+                          ui.error("MR URL 必须以 http:// 或 https:// 开头");
+                          return;
+                        }
                         void flowExtApi
                           .createMr(activeProjectId, {
                             issue_id: drawerIssue.id,
                             run_id: drawerIssue.latest_run_id || undefined,
-                            mr_url: mrUrlInput.trim(),
+                            mr_url: rawUrl,
                             title: mrTitleInput.trim() || drawerIssue.title,
                             source_branch: mrSourceBranch.trim() || undefined,
                             target_branch: mrTargetBranch.trim() || undefined,
@@ -697,12 +703,18 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
 
                 {mrs
                   .filter((m) => m.issue_id === drawerIssue.id)
-                  .map((mr) => (
+                  .map((mr) => {
+                    const safeMrUrl = /^https?:\/\//i.test(mr.mr_url.trim()) ? mr.mr_url.trim() : null;
+                    return (
                     <div key={mr.id} className="zf-card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                       <div>
-                        <a href={mr.mr_url} target="_blank" rel="noreferrer" style={{ color: "var(--accent-amber)", fontWeight: 600 }}>
-                          {mr.title || mr.mr_url} ↗
-                        </a>
+                        {safeMrUrl ? (
+                          <a href={safeMrUrl} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent-amber)", fontWeight: 600 }}>
+                            {mr.title || mr.mr_url} ↗
+                          </a>
+                        ) : (
+                          <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>{mr.title || mr.mr_url}</span>
+                        )}
                         <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
                           {mr.source_branch || "?"} → {mr.target_branch || "main"} · 状态: {mr.status}
                         </div>
@@ -724,7 +736,8 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
                         <option value="conflict">conflict</option>
                       </select>
                     </div>
-                  ))}
+                  );
+                  })}
               </div>
             )}
           </div>

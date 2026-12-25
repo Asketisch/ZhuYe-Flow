@@ -146,10 +146,11 @@ impl SandboxConsoleRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let sql = format!(
             "WITH picked AS ( \
-                SELECT id FROM sandbox_console_sessions WHERE status = 'pending' \
+                SELECT id FROM sandbox_console_sessions \
+                WHERE status = 'pending' OR (status = 'active' AND lease_until IS NOT NULL AND lease_until < NOW()) \
                 ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED \
              ) UPDATE sandbox_console_sessions s \
-             SET status = 'active', worker_id = $1, updated_at = NOW() \
+             SET status = 'active', worker_id = $1, lease_until = NOW() + INTERVAL '10 minutes', updated_at = NOW() \
              FROM picked WHERE s.id = picked.id RETURNING {}",
             SESSION_COLS
                 .split(", ")
@@ -177,7 +178,7 @@ impl SandboxConsoleRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         client
             .execute(
-                "UPDATE sandbox_console_sessions SET status = $2, error = $3, closed_at = NOW(), updated_at = NOW() WHERE id = $1",
+                "UPDATE sandbox_console_sessions SET status = $2, error = $3, lease_until = NULL, closed_at = NOW(), updated_at = NOW() WHERE id = $1",
                 &[&id, &status, &error],
             )
             .await

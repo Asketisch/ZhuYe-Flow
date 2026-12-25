@@ -22,7 +22,27 @@ pub enum WorkflowCodecError {
 }
 
 /// 解析 TOML 文档（可为完整 IR 或 `extends` 增量定义）。
+///
+/// 按顶层表结构显式判别：若含 `extends` 且未声明非空 `[[nodes]]` 则按增量 `Delta` 解析，
+/// 避免带 `extends` 溯源标记的完整 IR 被 untagged 枚举静默丢弃 `[[nodes]]`。
 pub fn parse_toml_document(src: &str) -> Result<WorkflowTomlDocument, WorkflowCodecError> {
+    let val: toml::Value = toml::from_str(src)?;
+    if let Some(table) = val.as_table() {
+        let has_extends = table
+            .get("extends")
+            .and_then(toml::Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_full_nodes = table
+            .get("nodes")
+            .and_then(toml::Value::as_array)
+            .is_some_and(|arr| !arr.is_empty());
+        if has_extends && !has_full_nodes {
+            let delta: flow_protocol::WorkflowDeltaSpec = toml::from_str(src)?;
+            return Ok(WorkflowTomlDocument::Delta(delta));
+        }
+        let full: WorkflowIr = toml::from_str(src)?;
+        return Ok(WorkflowTomlDocument::Full(full));
+    }
     Ok(toml::from_str(src)?)
 }
 
@@ -80,6 +100,31 @@ mod tests {
         assert_eq!(ir.key, reparsed.key);
         assert_eq!(ir.nodes.len(), reparsed.nodes.len());
     }
+
+    #[test]
+    fn full_ir_with_extends_and_nodes_preserves_nodes() {
+        let src = r#"
+schema_version = "v1"
+key = "derived-full"
+name = "Derived Full"
+extends = "parent-base"
+
+[[nodes]]
+id = "n1"
+title = "Step 1"
+kind = "task"
+executor = "shell"
+"#;
+        let doc = parse_toml_document(src).unwrap();
+        match doc {
+            WorkflowTomlDocument::Full(ir) => {
+                assert_eq!(ir.extends.as_deref(), Some("parent-base"));
+                assert_eq!(ir.nodes.len(), 1);
+                assert_eq!(ir.nodes[0].id, "n1");
+            }
+            WorkflowTomlDocument::Delta(_) => panic!("含非空 [[nodes]] 的文档不应退化为 Delta"),
+        }
+    }
 }
 
 /// 链式解析的父蓝图来源：源 TOML（Delta/Full 皆可）或已解析 IR（二选一非空）。
@@ -97,6 +142,8 @@ pub enum ChainResolveError {
     ParentMissing(String),
     #[error("检测到工作流循环继承: {0}")]
     Cycle(String),
+    #[error("工作流继承合并失败: {0}")]
+    Merge(String),
 }
 
 /// 链解析推进器的单步结果。
@@ -194,7 +241,8 @@ impl ChainResolver {
     ) -> Result<(WorkflowIr, Option<String>), ChainResolveError> {
         let mut base = base;
         for delta in self.deltas.into_iter().rev() {
-            base = crate::merge_workflow_inheritance(&base, &delta);
+            base = crate::merge_workflow_inheritance(&base, &delta)
+                .map_err(|e| ChainResolveError::Merge(e.to_string()))?;
         }
         Ok((base, self.top_extends))
     }

@@ -277,10 +277,10 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
         },
     );
 
-    // 1. 首次认领运行：到达 human_gate 并挂起为 WaitingApproval
+    // 1. 首次认领运行：到达 human_gate 并挂起为 WaitingApproval（按 run_id 精确认领，避免共享库残留过期租约干扰）
     let run1 = storage
         .runs()
-        .claim_next_run("worker-test-1", 60)
+        .claim_specific_run(created_run.id, "worker-test-1", 60)
         .await
         .unwrap()
         .unwrap();

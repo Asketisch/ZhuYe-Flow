@@ -57,6 +57,8 @@ pub enum ManagerCallOutcome {
         fallback: String,
         reason: String,
     },
+    /// 管理 Agent 调用被外部取消信号中断（严禁按 on_manager_error 吞掉取消）。
+    Cancelled,
 }
 
 /// 激活管理 Agent 的输入上下文。
@@ -328,6 +330,8 @@ pub async fn invoke_manager_agent(
         scratch_dir,
         model: resolved_model.clone(),
         effort: resolved_effort,
+        resume_session_id: None,
+        extra_args: vec![],
         role,
         readonly: spec.readonly,
         skills,
@@ -342,20 +346,37 @@ pub async fn invoke_manager_agent(
     };
 
     let timeout = Duration::from_secs(spec.timeout_secs.unwrap_or(300));
+    let exec_cancel = params.cancel.child_token();
+    let mut inv = inv;
+    inv.cancel = exec_cancel.clone();
     let exec_res = tokio::select! {
-        _ = params.cancel.cancelled() => Err("管理 Agent 调用被取消".to_string()),
+        _ = params.cancel.cancelled() => {
+            exec_cancel.cancel();
+            Err((true, "管理 Agent 调用被取消".to_string()))
+        }
         res = tokio::time::timeout(timeout, harness_impl.execute(inv)) => match res {
             Ok(Ok(out)) => Ok(out),
-            Ok(Err(HarnessError::Cancelled)) => Err("管理 Agent 调用被取消".to_string()),
-            Ok(Err(e)) => Err(e.to_string()),
-            Err(_) => Err(format!("管理 Agent 执行超时（{}s）", timeout.as_secs())),
+            Ok(Err(HarnessError::Cancelled)) => Err((true, "管理 Agent 调用被取消".to_string())),
+            Ok(Err(e)) => Err((false, e.to_string())),
+            Err(_) => {
+                exec_cancel.cancel();
+                Err((false, format!("管理 Agent 执行超时（{}s）", timeout.as_secs())))
+            }
         }
     };
     let _ = fwd_handle.await;
 
     let out = match exec_res {
         Ok(o) => o,
-        Err(msg) => {
+        Err((true, msg)) => {
+            let _ = engine
+                .storage()
+                .manager_interventions()
+                .mark_terminal(intervention_id, "cancelled", None, &msg, &json!({}))
+                .await;
+            return ManagerCallOutcome::Cancelled;
+        }
+        Err((false, msg)) => {
             return finish_error_fallback(
                 engine,
                 run.id,
@@ -369,8 +390,12 @@ pub async fn invoke_manager_agent(
     };
 
     let mut usage = out.usage;
-    usage.provider = harness_id;
-    usage.model = resolved_model.unwrap_or_default();
+    if usage.provider.trim().is_empty() {
+        usage.provider = harness_id;
+    }
+    if usage.model.trim().is_empty() {
+        usage.model = resolved_model.unwrap_or_default();
+    }
     state.usage_totals.add_assign(&usage);
 
     let file_raw = tokio::fs::read_to_string(&decision_file).await.ok();

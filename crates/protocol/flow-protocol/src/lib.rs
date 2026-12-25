@@ -26,8 +26,8 @@ pub use assistant::{
     AssistantRef, AssistantSessionSummary, ExecutorDescriptor, ExecutorModelOption,
 };
 pub use catalog::{
-    AgentHookSpec, AgentRoleSpec, McpServerSpec, McpTransport, RepositorySpec, RuleSpec,
-    SUPPORTED_HARNESSES, SkillSpec, supported_harness_keys,
+    AgentHookSpec, AgentRoleSpec, CustomHarnessSpec, McpServerSpec, McpTransport, RepositorySpec,
+    RuleSpec, SUPPORTED_HARNESSES, SkillSpec, supported_harness_keys,
 };
 pub use eval_runner::{
     RunEvalDimension, RunEvalRecommendation, RunEvaluationReport, RunnerRuntimeInfo,

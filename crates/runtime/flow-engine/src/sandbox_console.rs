@@ -129,12 +129,21 @@ pub async fn sample_docker_stats(container_name: &str) -> Result<SandboxStatsSam
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
-    let val: serde_json::Value = serde_json::from_slice(&out.stdout)
-        .map_err(|e| format!("解析 stats JSON 失败: {e}"))?;
+    let val: serde_json::Value =
+        serde_json::from_slice(&out.stdout).map_err(|e| format!("解析 stats JSON 失败: {e}"))?;
     let cpu_str = val.get("CPUPerc").and_then(|v| v.as_str()).unwrap_or("0%");
-    let mem_str = val.get("MemUsage").and_then(|v| v.as_str()).unwrap_or("0B / 0B");
-    let net_str = val.get("NetIO").and_then(|v| v.as_str()).unwrap_or("0B / 0B");
-    let blk_str = val.get("BlockIO").and_then(|v| v.as_str()).unwrap_or("0B / 0B");
+    let mem_str = val
+        .get("MemUsage")
+        .and_then(|v| v.as_str())
+        .unwrap_or("0B / 0B");
+    let net_str = val
+        .get("NetIO")
+        .and_then(|v| v.as_str())
+        .unwrap_or("0B / 0B");
+    let blk_str = val
+        .get("BlockIO")
+        .and_then(|v| v.as_str())
+        .unwrap_or("0B / 0B");
     let pids = val
         .get("PIDs")
         .and_then(|v| v.as_str())
@@ -144,7 +153,11 @@ pub async fn sample_docker_stats(container_name: &str) -> Result<SandboxStatsSam
     let (net_rx, net_tx) = parse_pair_bytes(net_str);
     let (blk_r, blk_w) = parse_pair_bytes(blk_str);
     Ok(SandboxStatsSample {
-        cpu_percent: cpu_str.trim().trim_end_matches('%').parse::<f64>().unwrap_or(0.0),
+        cpu_percent: cpu_str
+            .trim()
+            .trim_end_matches('%')
+            .parse::<f64>()
+            .unwrap_or(0.0),
         memory_used_bytes: mem_used,
         memory_limit_bytes: mem_limit,
         net_rx_bytes: net_rx,
@@ -266,7 +279,11 @@ pub async fn run_sandbox_gc(
             let _ = engine.storage().sandboxes().mark_destroyed(row.id).await;
         }
     }
-    let _ = engine.storage().sandbox_console().prune_old_sessions(24).await;
+    let _ = engine
+        .storage()
+        .sandbox_console()
+        .prune_old_sessions(24)
+        .await;
     Ok(report)
 }
 

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { flowApi } from "../api/client";
 import { computePredecessorIds } from "../studio/dagControls";
 import type {
   AgentRoleRow,
@@ -10,6 +11,7 @@ import type {
 } from "../types/flow";
 import { InteractionSpecEditor } from "./InteractionSpecEditor";
 import { IconMaximize, IconTrash, IconX } from "./ui/Icons";
+import { useUiFeedback } from "./ui/ToastProvider";
 
 interface Props {
   selectedNode: NodeSpec | null;
@@ -44,10 +46,28 @@ export function WorkflowInspectorDrawer({
   onPatchEdge,
   onDeleteEdge,
 }: Props) {
+  const ui = useUiFeedback();
   const [subTab, setSubTab] = useState<"basic" | "exec" | "interaction" | "sandbox" | "gates" | "advanced">("basic");
   const [promptModalOpen, setPromptModalOpen] = useState(false);
   const [draftId, setDraftId] = useState("");
   const [editingIdFor, setEditingIdFor] = useState<string | null>(null);
+  const [probingHarness, setProbingHarness] = useState(false);
+
+  async function handleProbeHarness(harnessId: string) {
+    setProbingHarness(true);
+    try {
+      const res = await flowApi.probeHarness(harnessId);
+      if (res.available) {
+        ui.success(`${harnessId} 可用${res.version ? ` (${res.version})` : ""}`);
+      } else {
+        ui.error(`${harnessId} 不可用: ${res.error || "未检测到可执行文件"}`);
+      }
+    } catch (e) {
+      ui.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setProbingHarness(false);
+    }
+  }
 
   if (selectedEdge) {
     const cond = selectedEdge.condition;
@@ -351,7 +371,13 @@ export function WorkflowInspectorDrawer({
             </label>
           </div>
 
-          {selectedNode.kind === "agent" && (
+          {selectedNode.kind === "agent" && (() => {
+            const effHarnessId =
+              selectedNode.harness ||
+              roles.find((r) => r.key === selectedNode.role_ref)?.default_harness ||
+              "zhuye";
+            const activeHarness = harnesses.find((h) => h.id === effHarnessId);
+            return (
             <div style={{ display: "grid", gap: "0.55rem", padding: "0.65rem", borderRadius: 8, background: "var(--bg-subtle)" }}>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "0.5rem" }}>
                 <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
@@ -370,7 +396,18 @@ export function WorkflowInspectorDrawer({
                   </select>
                 </label>
                 <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
-                  <span>执行器 Harness</span>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span>执行器 Harness</span>
+                    <button
+                      type="button"
+                      className="zf-btn"
+                      style={{ padding: "0.06rem 0.4rem", fontSize: "0.69rem" }}
+                      disabled={probingHarness}
+                      onClick={() => void handleProbeHarness(effHarnessId)}
+                    >
+                      {probingHarness ? "探测中…" : "探测可用性"}
+                    </button>
+                  </div>
                   <select
                     className="zf-select"
                     value={selectedNode.harness || ""}
@@ -388,10 +425,16 @@ export function WorkflowInspectorDrawer({
                   <span>覆盖模型 Model</span>
                   <input
                     className="zf-input"
+                    list="inspector-harness-models"
                     placeholder="如 claude-sonnet-4-5 / mock"
                     value={selectedNode.model || ""}
                     onChange={(e) => onPatchNode({ model: e.target.value || null })}
                   />
+                  <datalist id="inspector-harness-models">
+                    {(activeHarness?.models ?? []).map((m) => (
+                      <option key={m.id} value={m.id}>{m.label}</option>
+                    ))}
+                  </datalist>
                 </label>
                 <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
                   <span>推理深度 (effort)</span>
@@ -407,6 +450,30 @@ export function WorkflowInspectorDrawer({
                     <option value="max">max (极限推理)</option>
                   </select>
                 </label>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", fontSize: "0.74rem" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(cfg.readonly)}
+                    onChange={(e) => setCfg({ readonly: e.target.checked })}
+                  />
+                  <span>只读规划模式 (config.readonly)</span>
+                </label>
+                {activeHarness && (
+                  <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center", color: "var(--text-muted)" }}>
+                    {activeHarness.supports_streaming && <span className="zf-badge">流式</span>}
+                    {activeHarness.supports_mcp && <span className="zf-badge">MCP</span>}
+                    {activeHarness.supports_hooks && <span className="zf-badge">Hooks</span>}
+                    {activeHarness.supports_effort && <span className="zf-badge">推理强度</span>}
+                    {activeHarness.supports_resume && <span className="zf-badge">续聊</span>}
+                    {activeHarness.supports_readonly && <span className="zf-badge">只读</span>}
+                    {activeHarness.supports_tool_policy && <span className="zf-badge">工具策略</span>}
+                    {(activeHarness.required_env_keys?.length ?? 0) > 0 && (
+                      <span>凭据: <code>{activeHarness.required_env_keys!.join(", ")}</code></span>
+                    )}
+                  </div>
+                )}
               </div>
               <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -427,7 +494,8 @@ export function WorkflowInspectorDrawer({
                 />
               </label>
             </div>
-          )}
+            );
+          })()}
 
           {selectedNode.kind === "task" && (
             <div style={{ display: "grid", gap: "0.55rem", padding: "0.65rem", borderRadius: 8, background: "var(--bg-subtle)" }}>

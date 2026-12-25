@@ -57,7 +57,8 @@ pub async fn get_run_preview(
     auth: AuthUser,
     Path(run_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    crate::routes::runs::load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject).await?;
+    crate::routes::runs::load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject)
+        .await?;
     let prev = state
         .storage
         .previews_mrs()
@@ -86,7 +87,13 @@ pub async fn stop_run_preview(
     auth: AuthUser,
     Path(run_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    crate::routes::runs::load_authorized_run(&state, &auth, run_id, RbacAction::TriggerAndOperateRun).await?;
+    crate::routes::runs::load_authorized_run(
+        &state,
+        &auth,
+        run_id,
+        RbacAction::TriggerAndOperateRun,
+    )
+    .await?;
     let ok = state
         .storage
         .previews_mrs()
@@ -103,7 +110,8 @@ pub async fn serve_preview_index(
     auth: AuthUser,
     Path(run_id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
-    crate::routes::runs::load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject).await?;
+    crate::routes::runs::load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject)
+        .await?;
     serve_preview_file_inner(&state, run_id, "").await
 }
 
@@ -112,7 +120,8 @@ pub async fn serve_preview_path(
     auth: AuthUser,
     Path((run_id, rel_path)): Path<(Uuid, String)>,
 ) -> Result<Response, ApiError> {
-    crate::routes::runs::load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject).await?;
+    crate::routes::runs::load_authorized_run(&state, &auth, run_id, RbacAction::ReadProject)
+        .await?;
     serve_preview_file_inner(&state, run_id, &rel_path).await
 }
 
@@ -140,15 +149,16 @@ async fn serve_preview_file_inner(
         return Err(ApiError::BadRequest("非法路径".to_string()));
     }
     let uri = format!("{}/{}", prev.storage_prefix, rel);
-    let bytes = match state.storage.blob_store().read_uri(&uri).await {
-        Ok(b) => b,
+    let (bytes, served_path) = match state.storage.blob_store().read_uri(&uri).await {
+        Ok(b) => (b, rel.as_str()),
         Err(_) if prev.spa_fallback => {
             let fallback_uri = format!("{}/{}", prev.storage_prefix, prev.index_file);
-            state.storage.blob_store().read_uri(&fallback_uri).await?
+            let b = state.storage.blob_store().read_uri(&fallback_uri).await?;
+            (b, prev.index_file.as_str())
         }
         Err(_) => return Err(ApiError::NotFound("预览文件不存在".to_string())),
     };
-    let mime = guess_mime(&rel);
+    let mime = guess_mime(served_path);
     Ok(Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
@@ -387,8 +397,11 @@ pub async fn create_mr(
     Json(req): Json<CreateMrReq>,
 ) -> Result<Json<Value>, ApiError> {
     require_project_permission(&state, &auth, project_id, RbacAction::TriggerAndOperateRun).await?;
-    if req.mr_url.trim().is_empty() {
-        return Err(ApiError::BadRequest("mr_url 不能为空".to_string()));
+    let mr_url = req.mr_url.trim();
+    if !(mr_url.starts_with("http://") || mr_url.starts_with("https://")) {
+        return Err(ApiError::BadRequest(
+            "mr_url 必须以 http:// 或 https:// 开头".to_string(),
+        ));
     }
     let row = state
         .storage
@@ -398,7 +411,7 @@ pub async fn create_mr(
             req.issue_id,
             req.run_id,
             req.repository_id,
-            req.mr_url.trim(),
+            mr_url,
             req.source_branch.trim(),
             req.target_branch.trim(),
             req.title.trim(),
@@ -420,8 +433,13 @@ pub async fn sync_mr_status(
         .get_mr_delivery(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("MR 交付记录不存在".to_string()))?;
-    require_project_permission(&state, &auth, mr.project_id, RbacAction::TriggerAndOperateRun)
-        .await?;
+    require_project_permission(
+        &state,
+        &auth,
+        mr.project_id,
+        RbacAction::TriggerAndOperateRun,
+    )
+    .await?;
     let status = req.status.as_deref().unwrap_or("merged");
     if !matches!(status, "open" | "merged" | "closed" | "conflict") {
         return Err(ApiError::BadRequest(

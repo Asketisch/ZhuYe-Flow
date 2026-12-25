@@ -63,7 +63,11 @@ pub fn extract_activity_summary(ev: &FlowEvent) -> Option<String> {
                 .and_then(|v| v.as_str())
                 .unwrap_or(&ev.event_type);
             if ev.event_type.contains("http") {
-                let st = ev.payload.get("status").and_then(|v| v.as_u64()).unwrap_or(0);
+                let st = ev
+                    .payload
+                    .get("status")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
                 Some(format!("HTTP 请求完成（{st}）"))
             } else {
                 Some(format!("工具调用: {name}"))
@@ -267,7 +271,10 @@ pub async fn drain_pending_steers_into_prompt(
     node_id: &str,
     augmented: &mut String,
 ) {
-    if let Ok(steers) = storage.node_steers().claim_queued_for_node(run_id, node_id).await
+    if let Ok(steers) = storage
+        .node_steers()
+        .claim_queued_for_node(run_id, node_id)
+        .await
         && !steers.is_empty()
     {
         let lines: Vec<String> = steers

@@ -3,8 +3,8 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use flow_domain::{
-    RbacAction, derive_repo_name, normalize_work_branch_prefix, validate_branch_name,
-    validate_repo_url,
+    RbacAction, allow_private_http_from_env, derive_repo_name, normalize_work_branch_prefix,
+    validate_branch_name, validate_outbound_url_static, validate_repo_url_with_policy,
 };
 use flow_protocol::RepositorySpec;
 use serde::Deserialize;
@@ -53,7 +53,33 @@ pub async fn upsert_repository(
         RbacAction::EditWorkflowAndCatalog,
     )
     .await?;
-    let repo_url = validate_repo_url(&req.repo_url).map_err(ApiError::BadRequest)?;
+    let is_admin = crate::authz::require_platform_admin(&auth).is_ok();
+    // 若指定已有仓库 ID，校验其必须归属当前项目，防止跨项目覆盖。
+    if let Some(existing_id) = req.id
+        && let Some(existing) = state.storage.repositories().get_by_id(existing_id).await?
+        && existing.project_id != project_id
+    {
+        return Err(ApiError::Forbidden(
+            "禁止跨项目修改代码仓库配置".to_string(),
+        ));
+    }
+    let repo_url =
+        validate_repo_url_with_policy(&req.repo_url, is_admin).map_err(ApiError::BadRequest)?;
+    if !is_admin && (repo_url.starts_with("http://") || repo_url.starts_with("https://")) {
+        validate_outbound_url_static(&repo_url, allow_private_http_from_env())
+            .map_err(ApiError::BadRequest)?;
+    }
+    let local_path = req
+        .local_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    if local_path.is_some() && !is_admin {
+        return Err(ApiError::Forbidden(
+            "仅平台管理员可绑定宿主机本地仓库路径".to_string(),
+        ));
+    }
     let default_branch = validate_branch_name(
         req.default_branch
             .as_deref()
@@ -70,15 +96,25 @@ pub async fn upsert_repository(
         .filter(|s| !s.is_empty())
         .map_or_else(|| derive_repo_name(&repo_url), ToString::to_string);
 
-    if let Some(cid) = req.credential_id
-        && state
+    if let Some(cid) = req.credential_id {
+        let cred = state
             .storage
             .credentials()
             .get_summary(cid)
             .await?
-            .is_none()
-    {
-        return Err(ApiError::BadRequest("关联的凭据不存在".to_string()));
+            .ok_or_else(|| ApiError::BadRequest("关联的凭据不存在".to_string()))?;
+        // 校验凭据归属：仅允许平台共享、本项目或当前用户个人凭据，防止跨租户盗用他人凭据 ID。
+        let allowed = match cred.scope.as_str() {
+            "platform_shared" => true,
+            "project_shared" => cred.project_id == Some(project_id),
+            "user_personal" => cred.owner_user_id == Some(auth.user_id),
+            _ => false,
+        };
+        if !allowed {
+            return Err(ApiError::Forbidden(
+                "无权引用该凭据：仅可使用平台共享、本项目或本人个人凭据".to_string(),
+            ));
+        }
     }
 
     let spec = RepositorySpec {
@@ -89,12 +125,7 @@ pub async fn upsert_repository(
         default_branch,
         work_branch_prefix: prefix,
         credential_id: req.credential_id,
-        local_path: req
-            .local_path
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string),
+        local_path,
     };
     let row = state.storage.repositories().upsert(&spec).await?;
     let _ = state

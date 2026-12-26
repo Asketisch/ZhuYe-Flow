@@ -129,6 +129,7 @@ async fn docker_container_persistent_and_ephemeral_lifecycle() {
         edges: vec![],
         finally_nodes: vec![],
         manager: None,
+        capability_policy: None,
     };
     let wf_p = storage
         .workflows()
@@ -149,6 +150,7 @@ async fn docker_container_persistent_and_ephemeral_lifecycle() {
         skills: BTreeMap::new(),
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::new(),
+        toolhub_tools: BTreeMap::new(),
         frozen_at: chrono::Utc::now(),
     };
     let r1 = storage
@@ -220,6 +222,7 @@ async fn docker_container_persistent_and_ephemeral_lifecycle() {
         edges: vec![],
         finally_nodes: vec![],
         manager: None,
+        capability_policy: None,
     };
     let wf_e = storage
         .workflows()
@@ -240,6 +243,7 @@ async fn docker_container_persistent_and_ephemeral_lifecycle() {
         skills: BTreeMap::new(),
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::new(),
+        toolhub_tools: BTreeMap::new(),
         frozen_at: chrono::Utc::now(),
     };
     let r2 = storage

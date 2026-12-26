@@ -11,22 +11,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::Utc;
 use flow_domain::validate_branch_name;
 use flow_protocol::{
-    AgentRoleSpec, McpServerSpec, PreflightReport, RuleSpec, SkillSpec, WorkflowIr,
+    AgentRoleSpec, McpServerSpec, PreflightReport, RuleSpec, SkillSpec, ToolHubSpec, WorkflowIr,
     WorkflowSnapshot,
 };
 use uuid::Uuid;
 
 use crate::repos::catalog::CatalogRepo;
+use crate::repos::toolhub::{ToolHubListFilter, ToolHubRepo};
 use crate::repos::workflows::WorkflowRow;
 use crate::{PgStorage, StorageError};
 
-/// 冻结快照所需的目录资产清单（roles/skills/mcp/rules 装配中间态）。
+/// 冻结快照所需的目录资产清单（roles/skills/mcp/rules/toolhub 装配中间态）。
 #[derive(Default)]
 pub struct CatalogSpecs {
     pub roles: BTreeMap<String, AgentRoleSpec>,
     pub skills: BTreeMap<String, SkillSpec>,
     pub mcp_servers: BTreeMap<String, McpServerSpec>,
     pub rules: BTreeMap<String, RuleSpec>,
+    pub toolhub_tools: BTreeMap<String, ToolHubSpec>,
 }
 
 /// 从目录仓储加载项目作用域的资产清单（装配的唯一实现）。
@@ -71,6 +73,21 @@ pub async fn load_catalog_specs(
             },
         );
     }
+    let toolhub_repo = ToolHubRepo::new(catalog.pool().clone());
+    if let Ok(tools) = toolhub_repo
+        .list_tools(ToolHubListFilter {
+            project_id,
+            published_only: true,
+            ..Default::default()
+        })
+        .await
+    {
+        for t in tools {
+            if let Ok(spec) = serde_json::from_value::<ToolHubSpec>(t.spec_json) {
+                specs.toolhub_tools.insert(t.key, spec);
+            }
+        }
+    }
     Ok(specs)
 }
 
@@ -86,6 +103,7 @@ pub fn assemble_snapshot(
         skills: specs.skills,
         mcp_servers: specs.mcp_servers,
         rules: specs.rules,
+        toolhub_tools: specs.toolhub_tools,
         frozen_at,
     }
 }
@@ -242,23 +260,28 @@ pub async fn extended_preflight(
         None
     };
 
-    Ok(flow_domain::run_preflight_extended(
-        flow_domain::ExtendedPreflightInput {
-            ir,
-            available_roles: &available_roles,
-            role_skills: &role_skills,
-            role_mcps: &role_mcps,
-            role_rules: &role_rules,
-            role_default_harnesses: Some(&role_default_harnesses),
-            available_skills: &available_skills,
-            available_mcps: &available_mcps,
-            available_rules: &available_rules,
-            available_harnesses,
-            available_credentials: &available_creds,
-            available_persistent_sandboxes: Some(&available_sandboxes),
-            available_repositories: available_repos.as_ref(),
-        },
-    ))
+    let mut report = flow_domain::run_preflight_extended(flow_domain::ExtendedPreflightInput {
+        ir,
+        available_roles: &available_roles,
+        role_skills: &role_skills,
+        role_mcps: &role_mcps,
+        role_rules: &role_rules,
+        role_default_harnesses: Some(&role_default_harnesses),
+        available_skills: &available_skills,
+        available_mcps: &available_mcps,
+        available_rules: &available_rules,
+        available_harnesses,
+        available_credentials: &available_creds,
+        available_persistent_sandboxes: Some(&available_sandboxes),
+        available_repositories: available_repos.as_ref(),
+    });
+    let tool_issues =
+        flow_domain::check_toolhub_preflight(ir, &specs.toolhub_tools, &available_creds);
+    if !tool_issues.is_empty() {
+        report.issues.extend(tool_issues);
+        report.ready = !report.issues.iter().any(|i| i.severity == "error");
+    }
+    Ok(report)
 }
 
 /// 统一启动请求：各触发口（HTTP/端点/webhook/定时/子流/worker）只需按各自

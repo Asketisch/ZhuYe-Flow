@@ -3,11 +3,11 @@
 
 use std::path::Path;
 
-use flow_domain::{parse_toml_document, resolve_and_validate_toml};
-use flow_protocol::{AgentRoleSpec, RuleSpec, WorkflowIr};
-use flow_storage::PgStorage;
+use flow_domain::{parse_toml_document, resolve_and_validate_toml, validate_toolhub_spec};
+use flow_protocol::{AgentRoleSpec, RuleSpec, ToolHubSpec, WorkflowIr};
+use flow_storage::{PgStorage, UpsertToolHubParams};
 
-/// 将 `templates/roles/*.toml`、`templates/rules/*.toml` 与 `templates/sops/*.toml` 幂等写入全局目录。
+/// 将 `templates/roles/*.toml`、`templates/rules/*.toml`、`templates/tools/*.toml` 与 `templates/sops/*.toml` 幂等写入全局目录。
 pub async fn seed_templates_dir(
     storage: &PgStorage,
     templates_dir: &Path,
@@ -41,6 +41,43 @@ pub async fn seed_templates_dir(
             let src = std::fs::read_to_string(&path)?;
             let rule: RuleSpec = toml::from_str(&src)?;
             storage.catalog().upsert_rule(None, &rule, true).await?;
+        }
+    }
+
+    let tools_dir = templates_dir.join("tools");
+    if tools_dir.exists() {
+        let mut entries: Vec<_> = std::fs::read_dir(&tools_dir)?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("toml"))
+            .collect();
+        entries.sort();
+        for path in entries {
+            let src = std::fs::read_to_string(&path)?;
+            let spec: ToolHubSpec = toml::from_str(&src)?;
+            if let Err(errs) = validate_toolhub_spec(&spec, None) {
+                return Err(format!(
+                    "内置 ToolHub 工具 `{}` 校验失败: {}",
+                    path.display(),
+                    errs.join("; ")
+                )
+                .into());
+            }
+            storage
+                .toolhub()
+                .upsert_tool_and_version(UpsertToolHubParams {
+                    project_id: None,
+                    spec: &spec,
+                    artifact_uri: None,
+                    artifact_sha256: None,
+                    test_report: serde_json::json!({ "seeded_builtin": true }),
+                    changelog: "内置 ToolHub 种子工具",
+                    source_run_id: None,
+                    actor_id: None,
+                    is_builtin: true,
+                    publish_now: true,
+                })
+                .await?;
         }
     }
 

@@ -68,6 +68,7 @@ impl NodeExecutor for TransformExecutor {
                 ..Default::default()
             }),
             usage: Default::default(),
+            capability_request: None,
         })
     }
 }

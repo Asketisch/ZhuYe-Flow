@@ -26,6 +26,7 @@ pub mod sanitize;
 pub mod security;
 pub mod template;
 pub mod toml_codec;
+pub mod toolhub_validation;
 pub mod vault;
 
 pub use executors::{builtin_executor_catalog, is_supported_executor};
@@ -86,5 +87,11 @@ pub use template::{
 pub use toml_codec::{
     ChainResolveError, ChainResolver, ChainStep, ParentWorkflowSource, WorkflowCodecError,
     parse_and_validate_toml, parse_toml_document, resolve_and_validate_toml, to_toml_pretty,
+};
+pub use toolhub_validation::{
+    CAPABILITY_FORGE_GUARD_VAR, CapabilityGuardInput, CapabilityGuardOutcome,
+    MAX_COMPOSITE_TOOL_DEPTH, RESERVED_HOST_TOOL_NAMES, check_toolhub_preflight,
+    evaluate_capability_request_guard, resolve_bound_toolhub_specs, validate_semver,
+    validate_tool_key, validate_toolhub_spec,
 };
 pub use vault::{CredentialVault, VaultError, mask_secret_preview};

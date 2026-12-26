@@ -33,6 +33,7 @@ fn git_ctx(work: &Path, scratch: &Path, cfg: serde_json::Value) -> NodeRunContex
         edges: vec![],
         finally_nodes: vec![],
         manager: None,
+        capability_policy: None,
     };
     NodeRunContext {
         run_id: uuid::Uuid::new_v4(),
@@ -46,10 +47,12 @@ fn git_ctx(work: &Path, scratch: &Path, cfg: serde_json::Value) -> NodeRunContex
             skills: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             rules: BTreeMap::new(),
+            toolhub_tools: BTreeMap::new(),
             frozen_at: Utc::now(),
         },
         workspace_dir: work.to_path_buf(),
         scratch_dir: scratch.to_path_buf(),
+        artifact_root_dir: None,
         sandbox: ActiveSandbox::from_spec(&SandboxSpec::default(), work),
         harnesses: Arc::new(HarnessRegistry::with_defaults()),
         event_tx: tx,

@@ -184,6 +184,30 @@ pub async fn run_node_attempt(
             )
             .await;
         }
+        NodeKind::Task { executor } if executor == "toolhub_publish" => {
+            return crate::toolhub_publish::execute_toolhub_publish_node(
+                engine,
+                run,
+                node,
+                &rendered_config_val,
+                &prompt_vars,
+                scope.promoted_variables,
+                workspace_dir,
+                git_head_sha,
+            )
+            .await;
+        }
+        NodeKind::Task { executor } if executor == "toolhub_bind" => {
+            return crate::toolhub_publish::execute_toolhub_bind_node(
+                engine,
+                run,
+                &rendered_config_val,
+                &prompt_vars,
+                scope.promoted_variables,
+                git_head_sha,
+            )
+            .await;
+        }
         _ => {}
     }
 
@@ -212,30 +236,13 @@ pub async fn run_node_attempt(
             node.title.clone()
         };
         let mut augmented = build_prompt_with_feedback(&node.id, &base_prompt, &prompt_vars);
-        if let Ok(connectors) = engine
-            .storage()
-            .knowledge()
-            .list_connectors(run.project_id, run.triggered_by)
-            .await
-        {
-            let active: Vec<String> = connectors
-                .into_iter()
-                .filter(|c| c.enabled)
-                .take(8)
-                .map(|c| {
-                    format!(
-                        "- {} [{}]: {} (kb_id={})",
-                        c.name, c.provider, c.description, c.kb_id
-                    )
-                })
-                .collect();
-            if !active.is_empty() {
-                augmented.push_str(&format!(
-                    "\n\n# 可用只读知识库上下文连接器\n{}",
-                    active.join("\n")
-                ));
-            }
-        }
+        crate::toolhub_publish::append_knowledge_connectors_prompt(
+            engine.storage(),
+            run.project_id,
+            run.triggered_by,
+            &mut augmented,
+        )
+        .await;
         crate::phase_watchdog::drain_pending_steers_into_prompt(
             engine.storage(),
             run.id,
@@ -295,6 +302,11 @@ pub async fn run_node_attempt(
             snapshot: snapshot.clone(),
             workspace_dir: workspace_dir.to_path_buf(),
             scratch_dir,
+            artifact_root_dir: engine
+                .storage()
+                .blob_store()
+                .local_root_dir()
+                .map(Path::to_path_buf),
             sandbox: effective_sandbox.clone(),
             harnesses: engine.config().harnesses.clone(),
             event_tx: tx,
@@ -331,11 +343,7 @@ pub async fn run_node_attempt(
                         Some(&node.id),
                         FlowEventCategory::Lifecycle,
                         "node.retrying",
-                        json!({
-                            "retry": retry_idx + 1,
-                            "max_retries": node.policy.max_retries,
-                            "error": last_err,
-                        }),
+                        json!({ "retry": retry_idx + 1, "max_retries": node.policy.max_retries, "error": last_err }),
                     )
                     .await;
                 }
@@ -392,6 +400,25 @@ pub async fn run_node_attempt(
                 });
             }
         };
+
+    // 若 Agent 节点在执行期发起了动态能力扩展请求，则交由独立造工具编排器处理（双模式挂起或异步）。
+    if let Some(cap_req) = out.capability_request.take() {
+        return crate::capability_forge::handle_capability_request(
+            engine,
+            run,
+            snapshot,
+            node,
+            attempt,
+            cap_req,
+            out.outputs,
+            scope.promoted_variables,
+            out.usage,
+            artifacts_json,
+            git_head_sha,
+            global_vars,
+        )
+        .await;
+    }
 
     if let Some(gate) = &out.gate_result
         && gate.decision == GateDecision::Human

@@ -28,12 +28,13 @@ pub use event_bus::{
 pub use repos::{
     AgentRoleRow, AnalyticsRepo, ApiTokenRow, ApplyJumpParams, ApprovalRow, ApprovalsRepo,
     ArtifactRow, ArtifactsRepo, AssistantGenerationRow, AssistantMessageRow, AssistantRepo,
-    AssistantSessionRow, AuditLogRow, BusinessDomainRow, CatalogRepo, CompleteDecisionParams,
-    CredentialSecretRow, CredentialSummaryRow, CredentialsRepo, DomainAssignmentRow,
-    EvalEvolutionRepo, EvolutionFindingRow, EvolutionProposalRow, GovernanceRepo, HostTrustRow,
-    IssueAttachmentRow, IssueCommentRow, IssueRow, IssuesRepo, KnowledgeConnectorRow,
-    KnowledgeRepo, KnowledgeUsageRow, ManagerInterventionRow, ManagerInterventionsRepo,
-    McpServerRow, MrDeliveryRow, NewInterventionParams, NewSandboxParams, NodeRunRow,
+    AssistantSessionRow, AuditLogRow, BusinessDomainRow, CapabilityRequestRow,
+    CapabilityRequestsRepo, CatalogRepo, CompleteDecisionParams, CredentialSecretRow,
+    CredentialSummaryRow, CredentialsRepo, DomainAssignmentRow, EvalEvolutionRepo,
+    EvolutionFindingRow, EvolutionProposalRow, GovernanceRepo, HostTrustRow, IssueAttachmentRow,
+    IssueCommentRow, IssueRow, IssuesRepo, KnowledgeConnectorRow, KnowledgeRepo, KnowledgeUsageRow,
+    ManagerInterventionRow, ManagerInterventionsRepo, McpServerRow, MrDeliveryRow,
+    NewCapabilityRequestParams, NewInterventionParams, NewSandboxParams, NodeRunRow,
     NodeSteersRepo, NotificationBotRow, NotificationDeliveryRow, NotificationsRepo, OpsRepo,
     PreviewsMrsRepo, PricingRepo, ProjectJoinRequestRow, ProjectMemberRow, ProjectRow,
     ProjectsRepo, RepositoriesRepo, RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow,
@@ -42,9 +43,9 @@ pub use repos::{
     SandboxConsoleSessionRow, SandboxEventRow, SandboxEventsRepo, SandboxProfileRow,
     SandboxProfilesRepo, SandboxRow, SandboxRuntimeMeta, SandboxesRepo, ScheduleExecRow,
     ScheduleExtRow, SchedulesExtRepo, SharedScheduleTaskRow, SharedScheduleVersionRow,
-    SharedSchedulesRepo, SkillRow, TeamRoomRow, TokensCredsRepo, UserGitCredRow, UserRow,
-    UsersRepo, WebhookRow, WorkflowRevisionRow, WorkflowRow, WorkflowsRepo, WorkspaceOpRow,
-    WorkspaceOpsRepo,
+    SharedSchedulesRepo, SkillRow, TeamRoomRow, TokensCredsRepo, ToolHubListFilter, ToolHubRepo,
+    ToolHubToolRow, ToolHubVersionRow, UpsertToolHubParams, UserGitCredRow, UserRow, UsersRepo,
+    WebhookRow, WorkflowRevisionRow, WorkflowRow, WorkflowsRepo, WorkspaceOpRow, WorkspaceOpsRepo,
 };
 
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -112,6 +113,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "016_integrity_and_leases",
         include_str!("../../../../migrations/016_integrity_and_leases.sql"),
     ),
+    (
+        "017_toolhub_and_capability_requests",
+        include_str!("../../../../migrations/017_toolhub_and_capability_requests.sql"),
+    ),
 ];
 
 /// 存储层统一错误类型。
@@ -160,6 +165,11 @@ pub trait ArtifactBlobStore: Send + Sync {
     /// （本地实现为 `local://`，对象存储后端如 S3 使用自己的 scheme），
     /// 读方只经本接口访问，不感知具体实现。
     async fn read_uri(&self, storage_uri: &str) -> Result<Vec<u8>, StorageError>;
+
+    /// 若底层为本地文件系统存储，返回根目录路径（供 ToolHub WASM 运行时只读解析 `local://` 产物）。
+    fn local_root_dir(&self) -> Option<&std::path::Path> {
+        None
+    }
 }
 
 /// PostgreSQL 存储门面：封装连接池与各领域 Repo 访问入口。
@@ -402,5 +412,13 @@ impl PgStorage {
 
     pub fn node_steers(&self) -> NodeSteersRepo {
         NodeSteersRepo::new(self.pool.clone())
+    }
+
+    pub fn toolhub(&self) -> ToolHubRepo {
+        ToolHubRepo::new(self.pool.clone())
+    }
+
+    pub fn capability_requests(&self) -> CapabilityRequestsRepo {
+        CapabilityRequestsRepo::new(self.pool.clone())
     }
 }

@@ -11,7 +11,9 @@ mod mcp_http;
 pub mod mock;
 pub mod native_endpoints;
 pub mod sandbox_agent_exec;
+pub mod toolhub_runtime;
 pub mod zhuye_native;
+pub mod zhuye_toolhub_tools;
 pub mod zhuye_tools;
 
 use std::collections::BTreeMap;
@@ -26,7 +28,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use flow_protocol::{
-    AgentRoleSpec, FlowEvent, GateResult, McpServerSpec, RuleSpec, SkillSpec, TokenUsage,
+    AgentRoleSpec, CapabilityRequestPayload, FlowEvent, GateResult, McpServerSpec, RuleSpec,
+    SkillSpec, TokenUsage, ToolHubCatalogEntry, ToolHubSpec,
 };
 
 pub use external::{CustomCliHarness, ExternalCliHarness, ExternalProvider};
@@ -103,6 +106,37 @@ impl GateResultSink for MemoryGateSink {
     }
 }
 
+/// Harness 向外上报动态能力扩展请求（[`CapabilityRequestPayload`]）的异步接收通道。
+#[async_trait]
+pub trait CapabilityRequestSink: Send + Sync {
+    /// 提交动态能力扩展需求。
+    async fn submit(&self, request: CapabilityRequestPayload) -> Result<(), HarnessError>;
+}
+
+/// 基于内存锁的默认 [`CapabilityRequestSink`] 实现。
+#[derive(Default)]
+pub struct MemoryCapabilityRequestSink {
+    slot: Mutex<Option<CapabilityRequestPayload>>,
+}
+
+impl MemoryCapabilityRequestSink {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn take(&self) -> Option<CapabilityRequestPayload> {
+        self.slot.lock().take()
+    }
+}
+
+#[async_trait]
+impl CapabilityRequestSink for MemoryCapabilityRequestSink {
+    async fn submit(&self, request: CapabilityRequestPayload) -> Result<(), HarnessError> {
+        *self.slot.lock() = Some(request);
+        Ok(())
+    }
+}
+
 /// Harness 错误枚举。
 #[derive(Debug, thiserror::Error)]
 pub enum HarnessError {
@@ -148,6 +182,14 @@ pub struct HarnessInvocation {
     pub mcp_servers: Vec<McpServerSpec>,
     /// 按优先级解析后的角色工程规则清单。
     pub rules: Vec<RuleSpec>,
+    /// 当前节点激活的 ToolHub 可复用工具清单（支持热加载注入）。
+    pub toolhub_tools: Vec<ToolHubSpec>,
+    /// 供 `toolhub_search` 检索的全量已发布 ToolHub 工具摘要。
+    pub toolhub_catalog: Vec<ToolHubCatalogEntry>,
+    /// 是否允许节点通过 `request_capability_extension` 触发独立造工具流。
+    pub allow_dynamic_tool_request: bool,
+    /// 可选：本地产物卷根目录（用于解析 WASM 工具 `local://` 产物路径）。
+    pub artifact_root_dir: Option<PathBuf>,
     /// 可选：若在 Docker 沙箱容器内运行，则指定目标容器名。
     pub docker_container: Option<String>,
     /// 供原生工具 `workflow_get_var` 读取的工作流只读变量快照。
@@ -156,6 +198,8 @@ pub struct HarnessInvocation {
     pub env: BTreeMap<String, String>,
     /// 门禁提交回调。
     pub gate_sink: Arc<dyn GateResultSink>,
+    /// 可选：动态能力扩展请求提交回调。
+    pub capability_sink: Option<Arc<dyn CapabilityRequestSink>>,
     /// 标准事件流发送通道。
     pub event_tx: mpsc::Sender<FlowEvent>,
     /// 协作取消令牌。

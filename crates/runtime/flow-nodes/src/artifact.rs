@@ -129,6 +129,7 @@ impl NodeExecutor for ArtifactExecutor {
                 ..Default::default()
             }),
             usage: Default::default(),
+            capability_request: None,
         })
     }
 }

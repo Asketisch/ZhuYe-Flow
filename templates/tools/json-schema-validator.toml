@@ -1,0 +1,51 @@
+key = "json-schema-validator"
+name = "JSON 必填字段与结构校验器"
+description = "在隔离沙箱内快速校验 JSON 对象是否包含全部必填键并输出结构摘要与规范化 JSON。"
+version = "1.0.0"
+category = "data"
+tags = ["json", "validation", "builtin"]
+status = "published"
+risk_level = "low"
+readonly = true
+shared = true
+export_as_mcp = true
+
+[input_schema]
+type = "object"
+required = ["payload", "required_keys"]
+
+[input_schema.properties.payload]
+type = "object"
+
+[input_schema.properties.required_keys]
+type = "array"
+
+[runtime]
+runtime_kind = "script"
+language = "python"
+timeout_secs = 15
+entrypoint_code = """
+import sys, json
+
+data = json.load(sys.stdin)
+payload = data.get("payload") or {}
+req = data.get("required_keys") or []
+missing = [k for k in req if k not in payload or payload[k] in (None, "")]
+print(json.dumps({
+    "valid": len(missing) == 0,
+    "missing_keys": missing,
+    "present_count": len(payload.keys()),
+}, ensure_ascii=False))
+"""
+
+[[test_cases]]
+name = "all_keys_present"
+expect_ok = true
+[test_cases.input]
+required_keys = ["id", "name"]
+[test_cases.input.payload]
+id = 1
+name = "demo"
+[test_cases.expect_json_subset]
+valid = true
+missing_keys = []

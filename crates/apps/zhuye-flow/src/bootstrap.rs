@@ -121,6 +121,7 @@ pub async fn run_exec_command(
         skills: Default::default(),
         mcp_servers: Default::default(),
         rules: Default::default(),
+        toolhub_tools: Default::default(),
         frozen_at: chrono::Utc::now(),
     };
     let run = storage

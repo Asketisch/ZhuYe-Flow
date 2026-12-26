@@ -17,7 +17,7 @@ L5 控制面（Axum），只做协议适配与编排入口：**严禁依赖 `flo
 |---|---|
 | Run 生命周期与协作 | `runs` `run_control` `approvals` `ops` `previews_issues` |
 | 目录资产与凭据 | `catalog` `assets_extra` `credentials` `projects` |
-| 平台扩展（个人/治理/市场/Issue/Runner 等） | `account_settings` `analytics` `assistant` `assistant_drafts` `bots_rooms` `eval_evolution` `governance` `issues` `knowledge_markets` `mcp_tools_ext` `runners` `schedules_ext` |
+| 平台扩展（个人/治理/市场/ToolHub/Issue/Runner 等） | `account_settings` `analytics` `assistant` `assistant_drafts` `bots_rooms` `capability_requests` `eval_evolution` `governance` `issues` `knowledge_markets` `mcp_tools_ext` `runners` `schedules_ext` `toolhub` |
 | 执行基建 | `mcp_gateway` `repositories` `sandboxes` `workspace` |
 
 > `routes/` 已超 20 个平铺文件：新增模块时沿既有分组就近落位；目录按功能拆子目录的重组提案另行审批（见根篇），未批准前保持平铺。

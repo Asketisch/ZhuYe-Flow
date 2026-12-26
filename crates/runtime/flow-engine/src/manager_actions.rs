@@ -233,6 +233,18 @@ pub async fn handle_batch_failure(
                 );
             Ok(ManagerLoopDirective::Fail(msg))
         }
+        ManagerDecisionAction::RequestToolForge => {
+            crate::toolhub_publish::handle_manager_request_tool_forge(
+                engine,
+                run,
+                snapshot,
+                state,
+                &target_id,
+                primary.attempt,
+                &decision,
+            )
+            .await
+        }
         _ => Ok(ManagerLoopDirective::Fail(primary.error.clone())),
     }
 }
@@ -445,6 +457,18 @@ pub async fn handle_workflow_completion(
                 .await?;
                 ManagerLoopDirective::ContinueLoop
             }
+        }
+        ManagerDecisionAction::RequestToolForge => {
+            crate::toolhub_publish::handle_manager_request_tool_forge(
+                engine,
+                run,
+                snapshot,
+                state,
+                MANAGER_NODE_ID,
+                1,
+                &decision,
+            )
+            .await?
         }
         _ => {
             mark_completion_done(state);

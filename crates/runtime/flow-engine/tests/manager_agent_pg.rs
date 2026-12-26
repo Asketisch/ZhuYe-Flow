@@ -41,6 +41,7 @@ async fn create_and_enqueue(
         skills: BTreeMap::new(),
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::new(),
+        toolhub_tools: BTreeMap::new(),
         frozen_at: chrono::Utc::now(),
     };
     let run = storage
@@ -125,6 +126,7 @@ async fn normal_nodes_cache_only_and_manager_activates_once_on_complete_pg() {
             "[[mock:manager_complete={\"action\":\"complete\",\"reason\":\"全部正常\",\"summary\":\"### 运行正常\",\"next_steps\":[\"观察监控\"]}]]",
             3,
         )),
+        capability_policy: None,
     };
 
     let (_, run_id) = create_and_enqueue(&storage, proj, owner, ir).await;
@@ -190,6 +192,7 @@ async fn static_on_failure_edge_takes_precedence_over_manager_pg() {
             r#"[[mock:manager_complete={"action":"complete","reason":"补偿完成"}]]"#,
             3,
         )),
+        capability_policy: None,
     };
 
     let (_, run_id) = create_and_enqueue(&storage, proj, owner, ir).await;
@@ -232,6 +235,8 @@ async fn failure_triggers_manager_retry_with_guidance_and_completes_pg() {
             ),
             verification: vec![],
             self_loop: None,
+            toolhub_tools: vec![],
+            capability_policy: None,
         },
         enabled: true,
         config: BTreeMap::new(),
@@ -269,6 +274,7 @@ async fn failure_triggers_manager_retry_with_guidance_and_completes_pg() {
             r#"[[mock:manager_round_1={"action":"retry_node","target_node_id":"flaky","guidance":"fix-it","reason":"首次失败可重试"}]] [[mock:manager_complete={"action":"complete","reason":"自愈后完成","summary":"ok"}]]"#,
             3,
         )),
+        capability_policy: None,
     };
 
     let (_, run_id) = create_and_enqueue(&storage, proj, owner, ir).await;
@@ -328,6 +334,7 @@ async fn manager_budget_exhausted_and_trigger_downstream_workflow_pg() {
             r#"[[mock:manager={"action":"retry_node","target_node_id":"always_fail","reason":"继续重试"}]]"#,
             1,
         )),
+        capability_policy: None,
     };
     let (_, fail_run_id) = create_and_enqueue(&storage, proj, owner, fail_ir).await;
     let out_fail = claim_and_run(&storage, &engine, fail_run_id, &wid).await;
@@ -361,6 +368,7 @@ async fn manager_budget_exhausted_and_trigger_downstream_workflow_pg() {
         edges: vec![],
         finally_nodes: vec![],
         manager: None,
+        capability_policy: None,
     };
     let _ = storage
         .workflows()
@@ -401,6 +409,7 @@ async fn manager_budget_exhausted_and_trigger_downstream_workflow_pg() {
         edges: vec![],
         finally_nodes: vec![],
         manager: Some(trig_mgr),
+        capability_policy: None,
     };
     let (_, up_run_id) = create_and_enqueue(&storage, proj, owner, upstream_ir).await;
     let out_up = claim_and_run(&storage, &engine, up_run_id, &wid).await;

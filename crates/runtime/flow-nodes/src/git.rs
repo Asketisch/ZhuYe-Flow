@@ -476,6 +476,7 @@ impl NodeExecutor for GitExecutor {
                 ..Default::default()
             }),
             usage: Default::default(),
+            capability_request: None,
         })
     }
 }

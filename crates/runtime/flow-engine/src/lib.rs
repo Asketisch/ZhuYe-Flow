@@ -4,6 +4,7 @@
 //! 职责边界：仅通过 `flow-storage`（PostgreSQL）与 Worker 协调状态，
 //! 严禁反向依赖 `flow-api` 或发起任何 HTTP 控制面回调。
 
+pub mod capability_forge;
 pub mod git_prep;
 pub mod interaction;
 pub mod manager_actions;
@@ -28,6 +29,7 @@ pub mod scheduler;
 pub mod state;
 pub mod step;
 pub mod subflow;
+pub mod toolhub_publish;
 pub mod workspace_fs;
 pub mod workspace_git;
 pub mod workspace_ops;

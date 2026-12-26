@@ -255,7 +255,7 @@ impl Tool for SubmitManagerDecisionTool {
     }
 
     fn description(&self) -> &str {
-        "提交工作流管理 Agent 的最终结构化决策（action: retry_node / jump_to / pass_node / ask_human / fail_run / complete / trigger_workflow）。"
+        "提交工作流管理 Agent 的最终结构化决策（action: retry_node / jump_to / pass_node / ask_human / fail_run / complete / trigger_workflow / request_tool_forge）。"
     }
 
     fn parameters_schema(&self) -> Value {
@@ -265,7 +265,7 @@ impl Tool for SubmitManagerDecisionTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["retry_node", "jump_to", "pass_node", "ask_human", "fail_run", "complete", "trigger_workflow"]
+                    "enum": ["retry_node", "jump_to", "pass_node", "ask_human", "fail_run", "complete", "trigger_workflow", "request_tool_forge"]
                 },
                 "reason": { "type": "string" },
                 "summary": { "type": "string" },
@@ -278,7 +278,8 @@ impl Tool for SubmitManagerDecisionTool {
                 "input_schema": { "type": "array", "items": { "type": "object" } },
                 "next_workflow_key": { "type": "string" },
                 "next_workflow_inputs": { "type": "object" },
-                "next_steps": { "type": "array", "items": { "type": "string" } }
+                "next_steps": { "type": "array", "items": { "type": "string" } },
+                "capability_request": { "type": "object" }
             }
         })
     }

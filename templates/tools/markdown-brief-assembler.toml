@@ -1,0 +1,48 @@
+key = "markdown-brief-assembler"
+name = "动态交付简报组装器"
+description = "基于严格模式 Jinja2 模板将多节点产出的标题、亮点与风险清单动态组装为规范 Markdown 交付简报。"
+version = "1.0.0"
+category = "content"
+tags = ["markdown", "content", "assembler", "builtin"]
+status = "published"
+risk_level = "low"
+readonly = true
+shared = true
+export_as_mcp = true
+
+[input_schema]
+type = "object"
+required = ["title", "highlights"]
+
+[input_schema.properties.title]
+type = "string"
+
+[input_schema.properties.highlights]
+type = "array"
+
+[input_schema.properties.risks]
+type = "array"
+
+[runtime]
+runtime_kind = "composite"
+steps = []
+output_template = """
+# {{ input.title }}
+
+## 核心亮点
+{% for item in input.highlights %}- {{ item }}
+{% endfor %}
+{% if input.risks is defined and input.risks | length > 0 %}
+## 关注风险
+{% for r in input.risks %}- {{ r }}
+{% endfor %}{% endif %}
+"""
+
+[[test_cases]]
+name = "assembles_markdown_brief"
+expect_ok = true
+expect_text_contains = ["# Sprint 12", "- 上线 ToolHub"]
+[test_cases.input]
+title = "Sprint 12"
+highlights = ["上线 ToolHub", "通过全部回归"]
+risks = []

@@ -133,6 +133,7 @@ pub fn hydrate_state(
             "paused" => NodeRunStatus::Paused,
             "waiting_input" => NodeRunStatus::WaitingInput,
             "waiting_approval" => NodeRunStatus::WaitingApproval,
+            "waiting_capability" => NodeRunStatus::WaitingCapability,
             "cancelled" => NodeRunStatus::Cancelled,
             // 崩溃恢复场景：此前处于 running 且被新 Worker 接管，重置为 Pending 重跑。
             _ => NodeRunStatus::Pending,

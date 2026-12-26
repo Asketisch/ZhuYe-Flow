@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use flow_domain::preview_truncate::{DEFAULT_COMMAND_PREVIEW_BYTES, truncate_preview_utf8};
 use flow_protocol::{
-    AgentRoleSpec, FlowEvent, FlowEventCategory, GateResult, McpServerSpec, RuleSpec, SkillSpec,
-    TokenUsage,
+    AgentRoleSpec, CapabilityRequestPayload, FlowEvent, FlowEventCategory, GateResult,
+    McpServerSpec, RuleSpec, SkillSpec, TokenUsage, ToolHubCatalogEntry, ToolHubSpec,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -50,6 +50,12 @@ pub struct SandboxAgentRequest {
     pub skills: Vec<SkillSpec>,
     pub mcp_servers: Vec<McpServerSpec>,
     pub rules: Vec<RuleSpec>,
+    #[serde(default)]
+    pub toolhub_tools: Vec<ToolHubSpec>,
+    #[serde(default)]
+    pub toolhub_catalog: Vec<ToolHubCatalogEntry>,
+    #[serde(default)]
+    pub allow_dynamic_tool_request: bool,
     pub workflow_vars: BTreeMap<String, serde_json::Value>,
     pub env: BTreeMap<String, String>,
 }
@@ -60,6 +66,7 @@ pub struct SandboxAgentRequest {
 pub enum SandboxAgentFrame {
     Event { event: FlowEvent },
     Gate { result: GateResult },
+    CapabilityRequest { request: CapabilityRequestPayload },
     Outcome { outcome: HarnessOutcome },
     Error { message: String },
 }
@@ -145,6 +152,9 @@ pub async fn execute_native_in_docker(
         skills: inv.skills.clone(),
         mcp_servers: inv.mcp_servers.clone(),
         rules: inv.rules.clone(),
+        toolhub_tools: inv.toolhub_tools.clone(),
+        toolhub_catalog: inv.toolhub_catalog.clone(),
+        allow_dynamic_tool_request: inv.allow_dynamic_tool_request,
         workflow_vars: inv.workflow_vars.clone(),
         env: mapped_env,
     };
@@ -240,6 +250,11 @@ pub async fn execute_native_in_docker(
                                 }
                                 SandboxAgentFrame::Gate { result } => {
                                     inv.gate_sink.submit(result).await?;
+                                }
+                                SandboxAgentFrame::CapabilityRequest { request } => {
+                                    if let Some(sink) = &inv.capability_sink {
+                                        sink.submit(request).await?;
+                                    }
                                 }
                                 SandboxAgentFrame::Outcome { outcome } => {
                                     final_outcome = Some(outcome);

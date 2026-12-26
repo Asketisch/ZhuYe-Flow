@@ -112,6 +112,8 @@ impl NodeExecutor for AgentNodeExecutor {
             node_prompt,
             verification,
             self_loop,
+            toolhub_tools: node_toolhub_selectors,
+            capability_policy: node_cap_policy,
         } = &node.kind
         else {
             return Err(NodeError::InvalidConfig(format!(
@@ -211,6 +213,43 @@ impl NodeExecutor for AgentNodeExecutor {
             }
         }
 
+        // 合并角色绑定、节点绑定与运行期热加载（`_dynamic_tools[node.id]`）的 ToolHub 工具集合。
+        let dynamic_keys: Vec<String> = ctx
+            .workflow_vars
+            .get("_dynamic_tools")
+            .and_then(|v| v.get(&node.id))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(ToString::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let bound_toolhub_tools = flow_domain::resolve_bound_toolhub_specs(
+            &ctx.snapshot.toolhub_tools,
+            role.as_ref(),
+            node_toolhub_selectors,
+            &dynamic_keys,
+        );
+        let toolhub_catalog: Vec<flow_protocol::ToolHubCatalogEntry> = ctx
+            .snapshot
+            .toolhub_tools
+            .values()
+            .map(flow_protocol::ToolHubCatalogEntry::from)
+            .collect();
+        let is_forge_run = ctx
+            .workflow_vars
+            .get(flow_domain::CAPABILITY_FORGE_GUARD_VAR)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let eff_cap_policy =
+            node_cap_policy
+                .as_ref()
+                .or(ctx.snapshot.workflow.capability_policy.as_ref());
+        let allow_dynamic_tool_request = !is_forge_run
+            && (eff_cap_policy.is_some_and(|p| p.enabled)
+                || role.as_ref().is_some_and(|r| r.allow_dynamic_tool_request));
+
         let max_self_loops = match self_loop {
             Some(sl) if sl.enabled => sl.max_iterations.max(1),
             _ => 1,
@@ -221,6 +260,7 @@ impl NodeExecutor for AgentNodeExecutor {
         let mut current_prompt = base_prompt.clone();
         let mut last_output = String::new();
         let mut last_gate: Option<GateResult> = None;
+        let mut last_cap_req: Option<flow_protocol::CapabilityRequestPayload> = None;
         let mut last_verify_log = String::new();
         let mut last_session_id: Option<String> = None;
 
@@ -230,6 +270,7 @@ impl NodeExecutor for AgentNodeExecutor {
                 return Err(NodeError::Timeout(timeout.as_secs()));
             }
             let sink = Arc::new(MemoryGateSink::new());
+            let cap_sink = Arc::new(flow_harness::MemoryCapabilityRequestSink::new());
             let iter_scratch = ctx.scratch_dir.join(format!("iter_{iter}"));
             tokio::fs::create_dir_all(&iter_scratch).await?;
             let route_file = iter_scratch.join("route.txt");
@@ -293,10 +334,15 @@ impl NodeExecutor for AgentNodeExecutor {
                 skills: skills.clone(),
                 mcp_servers: mcp_servers.clone(),
                 rules: rules.clone(),
+                toolhub_tools: bound_toolhub_tools.clone(),
+                toolhub_catalog: toolhub_catalog.clone(),
+                allow_dynamic_tool_request,
+                artifact_root_dir: ctx.artifact_root_dir.clone(),
                 docker_container: ctx.sandbox.container_name.clone(),
                 workflow_vars: ctx.workflow_vars.clone(),
                 env,
                 gate_sink: sink.clone(),
+                capability_sink: Some(cap_sink.clone()),
                 event_tx: ctx.event_tx.clone(),
                 cancel: iter_cancel.clone(),
             };
@@ -331,6 +377,11 @@ impl NodeExecutor for AgentNodeExecutor {
             total_usage.add_assign(&iter_usage);
             last_output = outcome.final_output;
             let mut gate = sink.take();
+            if let Some(cap_req) = cap_sink.take() {
+                last_cap_req = Some(cap_req);
+                last_gate = gate;
+                break;
+            }
             if gate.is_none() {
                 let file_routes = read_route_file(&route_file).await;
                 if !file_routes.is_empty() {
@@ -431,6 +482,7 @@ impl NodeExecutor for AgentNodeExecutor {
             outputs,
             gate_result: last_gate,
             usage: total_usage,
+            capability_request: last_cap_req,
         })
     }
 }

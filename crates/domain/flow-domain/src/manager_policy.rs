@@ -239,6 +239,7 @@ pub fn format_manager_prompt(input: ManagerPromptInput<'_>) -> String {
                 - `retry_node`: 原地重试失败节点（可填 `guidance` 与 `variables_patch`）\n\
                 - `jump_to`: 回跳至上述前置节点（必填 `target_node_id`，可选 `workspace_policy`: `keep`/`rollback_git`、`guidance`）\n\
                 - `pass_node`: 放行非阻塞失败节点继续推进下游（可选 `route`）\n\
+                - `request_tool_forge`: 检测到工具或能力缺口时触发独立造工具工作流（必填 `capability_request`）\n\
                 - `ask_human`: 暂停并转人工审批/输入（必填 `action_required` 或 `reason`，可选 `input_schema`）\n\
                 - `fail_run`: 判定不可恢复并终止整次 Run（请在 `summary` 中给出根因分析）"
                     .to_string(),
@@ -256,6 +257,7 @@ pub fn format_manager_prompt(input: ManagerPromptInput<'_>) -> String {
             let mut actions = vec![
                 "- `complete`: 确认工作流完成，填写 `summary`（Markdown 复盘）和 `next_steps`（下一步建议列表）".to_string(),
                 format!("- `trigger_workflow`: 自动触发下游工作流（必填 `next_workflow_key`，允许范围: {allow_wf}，可选 `next_workflow_inputs`）"),
+                "- `request_tool_forge`: 复盘发现值得沉淀的通用工具时异步触发独立造工具工作流（必填 `capability_request`）".to_string(),
                 "- `ask_human`: 挂起等待人工最终验收确认".to_string(),
             ];
             if input.spec.allow_completion_rework {
@@ -352,11 +354,24 @@ pub fn validate_manager_decision(
                     | ManagerDecisionAction::PassNode
                     | ManagerDecisionAction::AskHuman
                     | ManagerDecisionAction::FailRun
+                    | ManagerDecisionAction::RequestToolForge
             ) {
                 return Err(format!(
                     "节点失败场景不支持决策动作 `{}`",
                     decision.action.as_str()
                 ));
+            }
+            if decision.action == ManagerDecisionAction::RequestToolForge {
+                let req = decision
+                    .capability_request
+                    .as_ref()
+                    .ok_or_else(|| "request_tool_forge 决策缺少 capability_request".to_string())?;
+                if req.title.trim().is_empty() || req.problem_statement.trim().is_empty() {
+                    return Err(
+                        "request_tool_forge 的 capability_request 必须填写 title 与 problem_statement"
+                            .to_string(),
+                    );
+                }
             }
             if decision.action == ManagerDecisionAction::JumpTo {
                 let target = decision
@@ -387,6 +402,18 @@ pub fn validate_manager_decision(
         }
         ManagerTrigger::WorkflowCompleted => match decision.action {
             ManagerDecisionAction::Complete | ManagerDecisionAction::AskHuman => {}
+            ManagerDecisionAction::RequestToolForge => {
+                let req = decision
+                    .capability_request
+                    .as_ref()
+                    .ok_or_else(|| "request_tool_forge 决策缺少 capability_request".to_string())?;
+                if req.title.trim().is_empty() || req.problem_statement.trim().is_empty() {
+                    return Err(
+                        "request_tool_forge 的 capability_request 必须填写 title 与 problem_statement"
+                            .to_string(),
+                    );
+                }
+            }
             ManagerDecisionAction::TriggerWorkflow => {
                 let next_key = decision
                     .next_workflow_key

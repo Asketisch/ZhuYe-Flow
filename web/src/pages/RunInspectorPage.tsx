@@ -6,6 +6,7 @@ import { JumpBackModal } from "../components/JumpBackModal";
 import { NodeInteractionPanel } from "../components/NodeInteractionPanel";
 import { RunMacroProgressView } from "../components/run/RunMacroProgressView";
 import { RunManagerPanel } from "../components/RunManagerPanel";
+import { ToolForgeModal } from "../components/ToolForgeModal";
 import { DiffViewer } from "../components/ui/DiffViewer";
 import { RichMarkdown } from "../components/ui/RichMarkdown";
 import { useUiFeedback } from "../components/ui/ToastProvider";
@@ -22,6 +23,7 @@ import type {
   SandboxRecord,
 } from "../types/flow";
 import type {
+  CapabilityRequestItem,
   RunEvaluationItem,
   RunManagerOverview,
   RunPreviewItem,
@@ -66,6 +68,8 @@ export function RunInspectorPage({
   const [sandbox, setSandbox] = useState<SandboxRecord | null>(null);
   const [events, setEvents] = useState<RunEventRecord[]>([]);
   const [progressOverview, setProgressOverview] = useState<RunProgressOverview | null>(null);
+  const [capRequests, setCapRequests] = useState<CapabilityRequestItem[]>([]);
+  const [forgeModalOpen, setForgeModalOpen] = useState(false);
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
 
   const [runFilter, setRunFilter] = useState("");
@@ -124,6 +128,14 @@ export function RunInspectorPage({
         })
         .catch(() => {
           if (activeRunIdRef.current === id) setProgressOverview(null);
+        });
+      void flowExtApi
+        .listCapabilityRequests({ origin_run_id: id })
+        .then((r) => {
+          if (activeRunIdRef.current === id) setCapRequests(r.items);
+        })
+        .catch(() => {
+          if (activeRunIdRef.current === id) setCapRequests([]);
         });
       if (d.run.workflow_snapshot?.workflow?.metadata?.preview?.enabled) {
         void flowExtApi
@@ -435,6 +447,7 @@ export function RunInspectorPage({
           <option value="paused">paused</option>
           <option value="waiting_input">waiting_input</option>
           <option value="waiting_approval">waiting_approval</option>
+          <option value="waiting_capability">waiting_capability</option>
           <option value="succeeded">succeeded</option>
           <option value="failed">failed</option>
           <option value="cancelled">cancelled</option>
@@ -489,6 +502,41 @@ export function RunInspectorPage({
                 )}
               </div>
 
+              {(run.status === "waiting_capability" || capRequests.length > 0) && (
+                <div
+                  style={{
+                    padding: "0.6rem 0.75rem",
+                    borderRadius: 8,
+                    border: "1px solid var(--accent-color, #4f46e5)",
+                    background: "var(--bg-subtle)",
+                    display: "grid",
+                    gap: "0.45rem",
+                    fontSize: "0.82rem",
+                  }}
+                >
+                  <div>
+                    <strong>{dict.waitingCapabilityStatus}: </strong>
+                    {dict.waitingCapabilityBanner}
+                  </div>
+                  <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
+                    {capRequests.map((req) => (
+                      <div key={req.id} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <span className="zf-badge">{req.title} ({req.status})</span>
+                        {req.forge_run_id && (
+                          <button
+                            className="zf-btn zf-btn-primary"
+                            style={{ padding: "0.15rem 0.5rem", fontSize: "0.74rem" }}
+                            onClick={() => onSelectRun(req.forge_run_id!)}
+                          >
+                            {dict.openForgeRunBtn} #{req.forge_run_id.slice(0, 8)} ↗
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", alignItems: "center" }}>
                 <select
                   className="zf-select"
@@ -513,6 +561,12 @@ export function RunInspectorPage({
                   onClick={() => setJumpModalFromNode(filterNode || null)}
                 >
                   {dict.jumpBackAction}
+                </button>
+                <button
+                  className="zf-btn"
+                  onClick={() => setForgeModalOpen(true)}
+                >
+                  {dict.requestToolForgeBtn}
                 </button>
                 <button
                   className="zf-btn"
@@ -1021,6 +1075,19 @@ export function RunInspectorPage({
           <div className="zf-card" style={{ color: "var(--text-muted)" }}>暂无运行实例，请从左侧选择或去 Studio 触发运行。</div>
         )}
       </div>
+      {forgeModalOpen && run && (
+        <ToolForgeModal
+          dict={dict}
+          projectId={run.project_id ?? null}
+          originRunId={run.id}
+          originNodeId={filterNode}
+          onClose={() => setForgeModalOpen(false)}
+          onCreated={(forgeRunId) => {
+            void loadDetail(run.id);
+            onSelectRun(forgeRunId);
+          }}
+        />
+      )}
     </div>
   );
 }

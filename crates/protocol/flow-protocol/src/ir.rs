@@ -209,6 +209,12 @@ pub enum NodeKind {
         verification: Vec<VerificationGate>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         self_loop: Option<AgentSelfLoopPolicy>,
+        /// 节点级显式绑定的 ToolHub 工具选择器列表（与角色绑定合并生效）。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        toolhub_tools: Vec<String>,
+        /// 可选：节点级动态能力扩展策略（覆写工作流级默认策略）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capability_policy: Option<crate::toolhub::CapabilityExtensionPolicy>,
     },
     /// 人工审批关口。
     Approval {
@@ -313,4 +319,7 @@ pub struct WorkflowIr {
     /// 可选：工作流级管理 Agent 监督配置（故障决策与终态全量日志复盘）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager: Option<WorkflowManagerSpec>,
+    /// 可选：工作流级默认动态能力扩展策略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability_policy: Option<crate::toolhub::CapabilityExtensionPolicy>,
 }

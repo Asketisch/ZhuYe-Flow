@@ -6,9 +6,9 @@ use axum::routing::{delete, get, post, put};
 
 use crate::AppState;
 use crate::routes::{
-    account_settings, assistant, bots_rooms, eval_evolution, governance, knowledge_markets,
-    mcp_tools_ext, previews_issues, pricing, run_interactions, run_manager, run_progress, runners,
-    sandbox_console, sandbox_streams, schedules_ext, workspace,
+    account_settings, assistant, bots_rooms, capability_requests, eval_evolution, governance,
+    knowledge_markets, mcp_tools_ext, previews_issues, pricing, run_interactions, run_manager,
+    run_progress, runners, sandbox_console, sandbox_streams, schedules_ext, toolhub, workspace,
 };
 
 /// 将个人设置、治理、知识库、市场、通知通道、预览、AI 工作台、评估/进化与 Runners 路由挂载至 `/api/v1`。
@@ -134,6 +134,37 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/skillhub/install",
             post(knowledge_markets::install_skillhub),
+        )
+        // 内置 ToolHub 与动态能力扩展造工具工单
+        .route(
+            "/toolhub/tools",
+            get(toolhub::list_tools).post(toolhub::create_tool),
+        )
+        .route("/toolhub/tools/{id}", get(toolhub::get_tool))
+        .route(
+            "/toolhub/tools/{id}/versions",
+            get(toolhub::list_tool_versions),
+        )
+        .route("/toolhub/tools/{id}/publish", post(toolhub::publish_tool))
+        .route(
+            "/toolhub/tools/{id}/deprecate",
+            post(toolhub::deprecate_tool),
+        )
+        .route("/toolhub/tools/{id}/rollback", post(toolhub::rollback_tool))
+        .route("/toolhub/tools/{id}/install", post(toolhub::install_tool))
+        .route("/toolhub/validate", post(toolhub::validate_tool))
+        .route(
+            "/projects/{id}/toolhub-policy",
+            get(toolhub::get_project_policy).put(toolhub::update_project_policy),
+        )
+        .route(
+            "/capability-requests",
+            get(capability_requests::list_capability_requests)
+                .post(capability_requests::create_capability_request),
+        )
+        .route(
+            "/capability-requests/{id}",
+            get(capability_requests::get_capability_request),
         )
         // 通知机器人与团队协作室
         .route(

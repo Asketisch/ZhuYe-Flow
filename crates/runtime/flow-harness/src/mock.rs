@@ -144,6 +144,84 @@ impl AgentHarness for MockHarness {
 
         apply_mock_file_writes(&inv).await?;
 
+        // 支持离线测试动态能力扩展：仅当期望工具尚未热挂载到当前节点时触发请求，唤醒重跑后自然跳过并执行后续逻辑。
+        if let Some(req_raw) = extract_tag_value(&inv.prompt, "[[mock:request_tool=")
+            && let Ok(payload) =
+                serde_json::from_str::<flow_protocol::CapabilityRequestPayload>(req_raw.trim())
+        {
+            let target_key = payload
+                .reuse_existing_key
+                .as_deref()
+                .or(payload.desired_tool_key.as_deref());
+            let already_mounted =
+                target_key.is_some_and(|k| inv.toolhub_tools.iter().any(|t| t.key == k));
+            if !already_mounted && let Some(cap_sink) = &inv.capability_sink {
+                cap_sink.submit(payload).await?;
+                return Ok(HarnessOutcome {
+                    final_output: "已提交动态能力扩展请求".to_string(),
+                    usage: TokenUsage {
+                        input_tokens: 12,
+                        output_tokens: 6,
+                        ..TokenUsage::default()
+                    },
+                    ..Default::default()
+                });
+            }
+        }
+
+        // 支持离线测试直接调用已挂载的 ToolHub 工具并验证其真实输出。
+        if let Some(call_raw) = extract_tag_value(&inv.prompt, "[[mock:call_toolhub=")
+            && let Some((tool_key, args_raw)) = call_raw.split_once(':')
+            && let Some(spec) = inv.toolhub_tools.iter().find(|t| t.key == tool_key.trim())
+        {
+            let input_val: serde_json::Value =
+                serde_json::from_str(args_raw.trim()).unwrap_or_else(|_| serde_json::json!({}));
+            let th_ctx = crate::toolhub_runtime::ToolHubExecContext {
+                workspace_dir: inv.workspace_dir.clone(),
+                scratch_dir: inv.scratch_dir.clone(),
+                env: inv.env.clone(),
+                docker_container: inv.docker_container.clone(),
+                available_tools: inv
+                    .toolhub_tools
+                    .iter()
+                    .map(|t| (t.key.clone(), t.clone()))
+                    .collect(),
+                available_mcps: inv
+                    .mcp_servers
+                    .iter()
+                    .map(|m| (m.key.clone(), m.clone()))
+                    .collect(),
+                artifact_root_dir: inv.artifact_root_dir.clone(),
+                cancel: inv.cancel.clone(),
+                depth: 0,
+            };
+            let res = crate::toolhub_runtime::execute_toolhub_spec(spec, input_val, &th_ctx).await;
+            let gate = GateResult {
+                decision: if res.ok {
+                    GateDecision::Pass
+                } else {
+                    GateDecision::Fail
+                },
+                reason: if res.ok {
+                    format!("调用 ToolHub 工具 `{}` 成功", spec.key)
+                } else {
+                    res.error
+                        .clone()
+                        .unwrap_or_else(|| "ToolHub 工具执行失败".to_string())
+                },
+                summary: Some(res.output_text.clone()),
+                ..Default::default()
+            };
+            inv.gate_sink.submit(gate).await?;
+            return Ok(HarnessOutcome {
+                final_output: res.output_text,
+                tool_call_count: 1,
+                turn_count: 1,
+                duration_ms: res.duration_ms,
+                ..Default::default()
+            });
+        }
+
         if let Some(mgr_json) = extract_manager_mock_decision(&inv.prompt, &inv.env) {
             if let Some(dec_path) = inv.env.get("ZHUYE_FLOW_MANAGER_DECISION_FILE") {
                 let p = std::path::Path::new(dec_path);
@@ -337,80 +415,5 @@ impl AgentHarness for MockHarness {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-
-    use tokio::sync::mpsc;
-    use tokio_util::sync::CancellationToken;
-    use uuid::Uuid;
-
-    use super::*;
-    use crate::MemoryGateSink;
-
-    fn make_inv(prompt: &str, ws: std::path::PathBuf) -> (HarnessInvocation, Arc<MemoryGateSink>) {
-        let sink = Arc::new(MemoryGateSink::new());
-        let (tx, _rx) = mpsc::channel(32);
-        let inv = HarnessInvocation {
-            run_id: Uuid::new_v4(),
-            node_id: "n1".to_string(),
-            prompt: prompt.to_string(),
-            workspace_dir: ws.clone(),
-            scratch_dir: ws.join(".scratch"),
-            model: Some("mock".to_string()),
-            effort: None,
-            resume_session_id: None,
-            extra_args: vec![],
-            role: None,
-            readonly: false,
-            skills: vec![],
-            mcp_servers: vec![],
-            rules: vec![],
-            docker_container: None,
-            workflow_vars: BTreeMap::new(),
-            env: BTreeMap::new(),
-            gate_sink: sink.clone(),
-            event_tx: tx,
-            cancel: CancellationToken::new(),
-        };
-        (inv, sink)
-    }
-
-    #[tokio::test]
-    async fn mock_routes_writes_and_reports_usage() {
-        let dir = tempfile::tempdir().unwrap();
-        let (inv, sink) = make_inv(
-            "执行任务 [[mock:write:out/hello.txt:world]] [[mock:route=fast,docs]] [[mock:output=done]] [[mock:usage=120,45]]",
-            dir.path().to_path_buf(),
-        );
-        let out = MockHarness::new().execute(inv).await.unwrap();
-        assert_eq!(out.final_output, "done");
-        assert_eq!(out.usage.input_tokens, 120);
-        assert_eq!(out.usage.output_tokens, 45);
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("out/hello.txt")).unwrap(),
-            "world"
-        );
-        let gate = sink.take().unwrap();
-        assert_eq!(gate.decision, GateDecision::Pass);
-        assert_eq!(gate.route, vec!["fast", "docs"]);
-    }
-
-    #[tokio::test]
-    async fn mock_rework_and_cancel() {
-        let dir = tempfile::tempdir().unwrap();
-        let (inv, sink) = make_inv("[[mock:rework:单测失败]]", dir.path().to_path_buf());
-        MockHarness::new().execute(inv).await.unwrap();
-        let gate = sink.take().unwrap();
-        assert_eq!(gate.decision, GateDecision::Rework);
-        assert_eq!(gate.reason, "单测失败");
-        assert_eq!(gate.findings.len(), 1);
-
-        let (inv2, _) = make_inv("[[mock:delay_ms=5000]]", dir.path().to_path_buf());
-        let cancel = inv2.cancel.clone();
-        let h = tokio::spawn(async move { MockHarness::new().execute(inv2).await });
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        cancel.cancel();
-        assert!(matches!(h.await.unwrap(), Err(HarnessError::Cancelled)));
-    }
-}
+#[path = "mock_tests.rs"]
+mod tests;

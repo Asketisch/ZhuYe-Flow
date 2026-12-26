@@ -138,6 +138,8 @@ fn apply_single_override(
                     node_prompt: None,
                     verification: vec![],
                     self_loop: None,
+                    toolhub_tools: vec![],
+                    capability_policy: None,
                 };
             }
             "approval" if !matches!(node.kind, NodeKind::Approval { .. }) => {

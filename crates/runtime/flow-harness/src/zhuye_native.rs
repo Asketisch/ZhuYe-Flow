@@ -143,6 +143,8 @@ pub(crate) fn apply_tool_policy(
         "submit_gate_result",
         "workflow_get_var",
         "submit_manager_decision",
+        "toolhub_search",
+        "request_capability_extension",
     ]
     .into_iter()
     .collect();
@@ -321,6 +323,7 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
             tools_reg.register_with_source(zhuye_tools::ToolSource::Runtime, tool);
         }
     }
+    crate::zhuye_toolhub_tools::register_toolhub_tools_for_native(&inv, &tools_reg);
 
     let retained_tools = apply_tool_policy(&agent, inv.role.as_ref(), effective_readonly);
     if effective_readonly {

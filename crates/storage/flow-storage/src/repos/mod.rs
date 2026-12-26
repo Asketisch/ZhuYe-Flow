@@ -4,6 +4,7 @@ pub mod analytics;
 pub mod approvals;
 pub mod artifacts;
 pub mod assistant;
+pub mod capability_requests;
 pub mod catalog;
 pub mod credentials;
 pub mod eval_evolution;
@@ -34,6 +35,8 @@ pub mod sandboxes_ext;
 pub mod schedules_ext;
 pub mod shared_schedules;
 pub mod tokens_creds;
+pub mod toolhub;
+mod toolhub_policy;
 pub mod users;
 pub mod workflows;
 pub mod workflows_ops;
@@ -44,6 +47,9 @@ pub use approvals::{ApprovalRow, ApprovalsRepo};
 pub use artifacts::{ArtifactRow, ArtifactsRepo};
 pub use assistant::{
     AssistantGenerationRow, AssistantMessageRow, AssistantRepo, AssistantSessionRow,
+};
+pub use capability_requests::{
+    CapabilityRequestRow, CapabilityRequestsRepo, NewCapabilityRequestParams,
 };
 pub use catalog::{AgentRoleRow, CatalogRepo, McpServerRow, SkillRow};
 pub use credentials::{CredentialSecretRow, CredentialSummaryRow, CredentialsRepo};
@@ -81,6 +87,9 @@ pub use sandboxes_ext::SandboxRuntimeMeta;
 pub use schedules_ext::{ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo};
 pub use shared_schedules::{SharedScheduleTaskRow, SharedScheduleVersionRow, SharedSchedulesRepo};
 pub use tokens_creds::{HostTrustRow, TokensCredsRepo, UserGitCredRow};
+pub use toolhub::{
+    ToolHubListFilter, ToolHubRepo, ToolHubToolRow, ToolHubVersionRow, UpsertToolHubParams,
+};
 pub use users::{ApiTokenRow, UserRow, UsersRepo};
 pub use workflows::{WorkflowRevisionRow, WorkflowRow, WorkflowsRepo};
 pub use workspace_ops::{WorkspaceOpRow, WorkspaceOpsRepo};

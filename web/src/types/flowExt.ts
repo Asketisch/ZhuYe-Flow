@@ -729,3 +729,101 @@ export interface NodeDetailResponse {
   trace: AgentTraceItem[];
 }
 
+export type ToolRuntimeKind = "script" | "http_template" | "composite" | "mcp_adapter" | "wasm";
+export type ToolHubStatus = "draft" | "verifying" | "published" | "deprecated";
+export type ToolRiskLevel = "low" | "medium" | "high";
+export type CapabilityExtensionMode = "wait_and_resume" | "async";
+
+export interface CapabilityExtensionPolicy {
+  enabled: boolean;
+  default_mode: CapabilityExtensionMode;
+  allow_auto_trigger?: boolean;
+  max_requests_per_run?: number;
+  forge_workflow_key?: string;
+  auto_publish_on_green?: boolean | null;
+  skip_plan_approval_for_low_risk?: boolean | null;
+}
+
+export interface ToolHubSpec {
+  key: string;
+  name: string;
+  version: string;
+  description: string;
+  category?: string;
+  tags?: string[];
+  risk_level?: ToolRiskLevel;
+  status?: ToolHubStatus;
+  input_schema?: Record<string, unknown>;
+  output_schema?: Record<string, unknown>;
+  runtime: Record<string, unknown>;
+  test_cases?: Array<Record<string, unknown>>;
+  required_secrets?: string[];
+  timeout_secs?: number;
+  shared?: boolean;
+}
+
+export interface ToolHubToolItem {
+  id: string;
+  project_id?: string | null;
+  key: string;
+  name: string;
+  description: string;
+  category: string;
+  tags: string[];
+  runtime_kind: ToolRuntimeKind | string;
+  risk_level: ToolRiskLevel | string;
+  status: ToolHubStatus | string;
+  latest_version: string;
+  published_version?: string | null;
+  spec_json: ToolHubSpec;
+  shared: boolean;
+  is_builtin: boolean;
+  usage_count: number;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ToolHubVersionItem {
+  id: string;
+  tool_id: string;
+  version: string;
+  spec_json: ToolHubSpec;
+  artifact_uri?: string | null;
+  artifact_sha256?: string | null;
+  test_report: Record<string, unknown>;
+  changelog: string;
+  source_run_id?: string | null;
+  published_by?: string | null;
+  created_at: string;
+}
+
+export interface ToolHubGovernancePolicy {
+  auto_publish_on_green: boolean;
+  require_plan_approval: boolean;
+  allow_wasm: boolean;
+  allow_network_tools: boolean;
+  default_forge_workflow_key: string;
+}
+
+export interface CapabilityRequestItem {
+  id: string;
+  project_id?: string | null;
+  origin_run_id?: string | null;
+  origin_node_id?: string | null;
+  origin_attempt?: number | null;
+  forge_run_id?: string | null;
+  mode: CapabilityExtensionMode | string;
+  status: string;
+  title: string;
+  desired_tool_key?: string | null;
+  request_payload: Record<string, unknown>;
+  resolved_tool_key?: string | null;
+  resolved_tool_version?: string | null;
+  resolution_note?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+

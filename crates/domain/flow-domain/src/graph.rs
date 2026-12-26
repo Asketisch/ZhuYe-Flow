@@ -280,6 +280,7 @@ pub fn evaluate_join_readiness(
                 | NodeRunStatus::Paused
                 | NodeRunStatus::WaitingInput
                 | NodeRunStatus::WaitingApproval
+                | NodeRunStatus::WaitingCapability
                 | NodeRunStatus::Reworked
         )
     });
@@ -386,6 +387,7 @@ mod tests {
             edges: vec![],
             finally_nodes,
             manager: None,
+            capability_policy: None,
         }
     }
 

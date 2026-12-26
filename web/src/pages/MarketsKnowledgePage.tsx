@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { flowApi } from "../api/client";
 import { flowExtApi } from "../api/clientExt";
+import { ToolHubPanel } from "../components/ToolHubPanel";
 import { IconCheck, IconSearch, IconTrash, IconX } from "../components/ui/Icons";
 import { useUiFeedback } from "../components/ui/ToastProvider";
+import type { I18nDict } from "../i18n/translations";
 import type { McpServerRecord, SkillRecord } from "../types/flow";
 import type {
   KnowledgeConnectorItem,
@@ -13,7 +15,9 @@ import type {
 } from "../types/flowExt";
 
 interface Props {
+  dict: I18nDict;
   activeProjectId: string | null;
+  onOpenRun?: (runId: string) => void;
   onRefresh: () => void;
 }
 
@@ -27,9 +31,11 @@ const KB_PRESETS: Array<{ provider: string; label: string; defaultUrl: string; p
   { provider: "mcp", label: "MCP 检索源", defaultUrl: "stdio://knowledge-mcp", placeholder: "index" },
 ];
 
-export function MarketsKnowledgePage({ activeProjectId, onRefresh }: Props) {
+export function MarketsKnowledgePage({ dict, activeProjectId, onOpenRun, onRefresh }: Props) {
   const ui = useUiFeedback();
-  const [subTab, setSubTab] = useState<"knowledge" | "usage" | "mcp" | "skillhub">("knowledge");
+  const [subTab, setSubTab] = useState<
+    "toolhub" | "cap_requests" | "knowledge" | "usage" | "mcp" | "skillhub"
+  >("toolhub");
   const [connectors, setConnectors] = useState<KnowledgeConnectorItem[]>([]);
   const [usageLogs, setUsageLogs] = useState<KnowledgeUsageItem[]>([]);
   const [hits, setHits] = useState<KnowledgeSearchHitItem[]>([]);
@@ -123,6 +129,12 @@ export function MarketsKnowledgePage({ activeProjectId, onRefresh }: Props) {
   return (
     <div style={{ display: "grid", gap: "0.9rem" }}>
       <div className="zf-card" style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+        <button className={`zf-btn ${subTab === "toolhub" ? "zf-btn-primary" : ""}`} onClick={() => setSubTab("toolhub")}>
+          {dict.toolHubTab}
+        </button>
+        <button className={`zf-btn ${subTab === "cap_requests" ? "zf-btn-primary" : ""}`} onClick={() => setSubTab("cap_requests")}>
+          {dict.capabilityRequestsTab}
+        </button>
         <button className={`zf-btn ${subTab === "knowledge" ? "zf-btn-primary" : ""}`} onClick={() => setSubTab("knowledge")}>
           知识库连接器 ({connectors.length})
         </button>
@@ -136,6 +148,26 @@ export function MarketsKnowledgePage({ activeProjectId, onRefresh }: Props) {
           SkillHub 技能商店 ({skillItems.length})
         </button>
       </div>
+
+      {subTab === "toolhub" && (
+        <ToolHubPanel
+          dict={dict}
+          activeProjectId={activeProjectId}
+          mode="tools"
+          onOpenRun={onOpenRun}
+          onRefresh={onRefresh}
+        />
+      )}
+
+      {subTab === "cap_requests" && (
+        <ToolHubPanel
+          dict={dict}
+          activeProjectId={activeProjectId}
+          mode="requests"
+          onOpenRun={onOpenRun}
+          onRefresh={onRefresh}
+        />
+      )}
 
       {subTab === "knowledge" && (
         <div style={{ display: "grid", gap: "0.9rem" }}>

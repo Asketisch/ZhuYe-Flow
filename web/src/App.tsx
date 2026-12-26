@@ -620,7 +620,12 @@ export function App() {
             />
           )}
           {tab === "markets" && (
-            <MarketsKnowledgePage activeProjectId={activeProjectId} onRefresh={() => void refreshAll()} />
+            <MarketsKnowledgePage
+              dict={dict}
+              activeProjectId={activeProjectId}
+              onOpenRun={(rid) => navigate("runs", rid)}
+              onRefresh={() => void refreshAll()}
+            />
           )}
           {tab === "ops" && (
             <OpsCenterPage activeProjectId={activeProjectId} workflows={workflows} />

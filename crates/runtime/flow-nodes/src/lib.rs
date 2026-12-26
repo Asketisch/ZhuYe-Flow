@@ -9,6 +9,8 @@ pub mod git_auth;
 pub mod http;
 pub mod sandbox;
 pub mod shell;
+pub mod toolhub;
+pub mod toolhub_verify;
 pub mod transform;
 
 pub use sandbox::ActiveSandbox;
@@ -20,7 +22,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use flow_harness::HarnessRegistry;
-use flow_protocol::{FlowEvent, GateResult, NodeSpec, TokenUsage, WorkflowSnapshot};
+use flow_protocol::{
+    CapabilityRequestPayload, FlowEvent, GateResult, NodeSpec, TokenUsage, WorkflowSnapshot,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -62,6 +66,8 @@ pub struct NodeRunContext {
     pub workspace_dir: PathBuf,
     /// 节点级隔离临时目录。
     pub scratch_dir: PathBuf,
+    /// 可选：本地产物卷根目录（供 WASM 工具解析 `local://` 产物路径）。
+    pub artifact_root_dir: Option<PathBuf>,
     /// 当前节点生效的沙箱运行时上下文（常驻或即用即销毁）。
     pub sandbox: ActiveSandbox,
     /// 可用的 Agent Harness 注册中心。
@@ -81,6 +87,9 @@ pub struct NodeOutput {
     pub gate_result: Option<GateResult>,
     /// Token 与成本累计用量。
     pub usage: TokenUsage,
+    /// 可选：节点执行期间上报的动态能力扩展请求（触发独立造工具工作流）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability_request: Option<CapabilityRequestPayload>,
 }
 
 /// 节点执行器 Trait。
@@ -113,6 +122,8 @@ impl NodeRegistry {
         reg.register(Arc::new(git::GitExecutor));
         reg.register(Arc::new(artifact::ArtifactExecutor));
         reg.register(Arc::new(transform::TransformExecutor));
+        reg.register(Arc::new(toolhub::ToolHubExecExecutor));
+        reg.register(Arc::new(toolhub_verify::ToolHubVerifyExecutor));
         reg.register(Arc::new(agent::AgentNodeExecutor));
         reg.register(Arc::new(control::JoinExecutor));
         reg

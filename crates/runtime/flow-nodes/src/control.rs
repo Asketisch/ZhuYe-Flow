@@ -33,6 +33,7 @@ impl NodeExecutor for JoinExecutor {
                 ..Default::default()
             }),
             usage: Default::default(),
+            capability_request: None,
         })
     }
 }

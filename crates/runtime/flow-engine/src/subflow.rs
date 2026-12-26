@@ -195,6 +195,7 @@ pub async fn execute_subflow_node(
     let status = match child_out.status {
         RunStatus::Succeeded => NodeRunStatus::Succeeded,
         RunStatus::WaitingInput => NodeRunStatus::WaitingInput,
+        RunStatus::WaitingCapability => NodeRunStatus::WaitingCapability,
         RunStatus::WaitingApproval | RunStatus::Paused => NodeRunStatus::WaitingApproval,
         RunStatus::Cancelled => NodeRunStatus::Cancelled,
         _ => NodeRunStatus::Failed,
@@ -207,7 +208,9 @@ pub async fn execute_subflow_node(
         gate_result: Some(GateResult {
             decision: match status {
                 NodeRunStatus::Succeeded => GateDecision::Pass,
-                NodeRunStatus::WaitingInput | NodeRunStatus::WaitingApproval => GateDecision::Human,
+                NodeRunStatus::WaitingInput
+                | NodeRunStatus::WaitingApproval
+                | NodeRunStatus::WaitingCapability => GateDecision::Human,
                 _ => GateDecision::Fail,
             },
             reason: format!(

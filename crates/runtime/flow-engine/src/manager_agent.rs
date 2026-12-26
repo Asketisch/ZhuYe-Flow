@@ -337,10 +337,19 @@ pub async fn invoke_manager_agent(
         skills,
         mcp_servers,
         rules,
+        toolhub_tools: params.snapshot.toolhub_tools.values().cloned().collect(),
+        toolhub_catalog: vec![],
+        allow_dynamic_tool_request: false,
+        artifact_root_dir: engine
+            .storage()
+            .blob_store()
+            .local_root_dir()
+            .map(Path::to_path_buf),
         docker_container: params.sandbox_container.map(ToString::to_string),
         workflow_vars: state.variables.clone(),
         env,
         gate_sink: Arc::new(MemoryGateSink::new()),
+        capability_sink: None,
         event_tx: tx,
         cancel: params.cancel.clone(),
     };
@@ -420,6 +429,7 @@ pub async fn invoke_manager_agent(
                     next_workflow_key: None,
                     next_workflow_inputs: BTreeMap::new(),
                     next_steps: vec![],
+                    capability_request: None,
                 })
             } else {
                 Err(e)

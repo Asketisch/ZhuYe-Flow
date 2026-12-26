@@ -336,6 +336,7 @@ impl NodeExecutor for ShellExecutor {
             outputs,
             gate_result: Some(gate),
             usage: Default::default(),
+            capability_request: None,
         })
     }
 }
@@ -374,15 +375,18 @@ mod tests {
                     edges: vec![],
                     finally_nodes: vec![],
                     manager: None,
+                    capability_policy: None,
                 },
                 roles: BTreeMap::new(),
                 skills: BTreeMap::new(),
                 mcp_servers: BTreeMap::new(),
                 rules: BTreeMap::new(),
+                toolhub_tools: BTreeMap::new(),
                 frozen_at: Utc::now(),
             },
             workspace_dir: ws.to_path_buf(),
             scratch_dir: ws.join(".scratch"),
+            artifact_root_dir: None,
             sandbox: ActiveSandbox::from_spec(
                 &SandboxSpec {
                     driver: "passthrough".to_string(),

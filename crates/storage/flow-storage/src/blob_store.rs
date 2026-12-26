@@ -172,6 +172,10 @@ impl ArtifactBlobStore for LocalFsBlobStore {
             .map_err(|e| StorageError::Backend(format!("读取产物失败: {e}")))?;
         Ok(bytes)
     }
+
+    fn local_root_dir(&self) -> Option<&Path> {
+        Some(&self.root)
+    }
 }
 
 #[cfg(test)]

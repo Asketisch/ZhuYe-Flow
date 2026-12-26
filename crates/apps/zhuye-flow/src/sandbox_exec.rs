@@ -19,8 +19,8 @@ use flow_harness::sandbox_agent_exec::{
     SandboxAgentFrame, SandboxAgentRequest, SandboxHttpRequest, SandboxHttpResponse,
 };
 use flow_harness::zhuye_native::execute_local_native;
-use flow_harness::{GateResultSink, HarnessError, HarnessInvocation};
-use flow_protocol::{FlowEvent, GateResult};
+use flow_harness::{CapabilityRequestSink, GateResultSink, HarnessError, HarnessInvocation};
+use flow_protocol::{CapabilityRequestPayload, FlowEvent, GateResult};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -33,6 +33,18 @@ struct StdoutGateSink {
 impl GateResultSink for StdoutGateSink {
     async fn submit(&self, result: GateResult) -> Result<(), HarnessError> {
         write_frame(&self.out, &SandboxAgentFrame::Gate { result }).await;
+        Ok(())
+    }
+}
+
+struct StdoutCapabilityRequestSink {
+    out: Arc<Mutex<tokio::io::Stdout>>,
+}
+
+#[async_trait]
+impl CapabilityRequestSink for StdoutCapabilityRequestSink {
+    async fn submit(&self, request: CapabilityRequestPayload) -> Result<(), HarnessError> {
+        write_frame(&self.out, &SandboxAgentFrame::CapabilityRequest { request }).await;
         Ok(())
     }
 }
@@ -129,10 +141,15 @@ async fn run_agent_mode() -> Result<(), Box<dyn std::error::Error + Send + Sync>
         skills: req.skills,
         mcp_servers: req.mcp_servers,
         rules: req.rules,
+        toolhub_tools: req.toolhub_tools,
+        toolhub_catalog: req.toolhub_catalog,
+        allow_dynamic_tool_request: req.allow_dynamic_tool_request,
+        artifact_root_dir: None,
         docker_container: None, // 已位于容器内部，直接本地执行！
         workflow_vars: req.workflow_vars,
         env: req.env,
         gate_sink: Arc::new(StdoutGateSink { out: out.clone() }),
+        capability_sink: Some(Arc::new(StdoutCapabilityRequestSink { out: out.clone() })),
         event_tx: tx,
         cancel,
     };

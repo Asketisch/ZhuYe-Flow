@@ -46,6 +46,7 @@ async fn pause_modes_and_runtime_breakpoints_pg() {
         edges: vec![edge("step1", "step2"), edge("step2", "step3")],
         finally_nodes: vec![],
         manager: None,
+        capability_policy: None,
     };
     let wf_row = storage
         .workflows()
@@ -66,6 +67,7 @@ async fn pause_modes_and_runtime_breakpoints_pg() {
         skills: BTreeMap::new(),
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::new(),
+        toolhub_tools: BTreeMap::new(),
         frozen_at: chrono::Utc::now(),
     };
     let run = storage
@@ -243,6 +245,7 @@ async fn immediate_pause_and_git_rollback_on_jump_pg() {
         edges: vec![edge("step1", "step2"), edge("step2", "step3")],
         finally_nodes: vec![],
         manager: None,
+        capability_policy: None,
     };
     let wf_row = storage
         .workflows()
@@ -263,6 +266,7 @@ async fn immediate_pause_and_git_rollback_on_jump_pg() {
         skills: BTreeMap::new(),
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::new(),
+        toolhub_tools: BTreeMap::new(),
         frozen_at: chrono::Utc::now(),
     };
     let mut run = storage

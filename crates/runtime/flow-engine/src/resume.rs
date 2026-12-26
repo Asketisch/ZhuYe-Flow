@@ -365,10 +365,7 @@ pub async fn finalize_run_outcome(
     mut fatal_error: Option<String>,
 ) -> Result<EngineOutcome, EngineError> {
     if let Some(suspend) = suspend_status
-        && matches!(
-            suspend,
-            RunStatus::Paused | RunStatus::WaitingInput | RunStatus::WaitingApproval
-        )
+        && suspend.is_suspended()
     {
         let vars_json = redact_json_value(&json!(state.variables));
         let usage_json = json!(state.usage_totals);
@@ -385,12 +382,13 @@ pub async fn finalize_run_outcome(
                 None,
             )
             .await?;
+        let ev_name = format!("run.{}", suspend.as_str());
         emit_flow_event(
             engine.storage(),
             run.id,
             None,
             FlowEventCategory::Control,
-            &format!("run.{}", suspend.as_str()),
+            &ev_name,
             json!({}),
         )
         .await;

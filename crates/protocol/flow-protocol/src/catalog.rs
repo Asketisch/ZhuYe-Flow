@@ -157,6 +157,12 @@ pub struct AgentRoleSpec {
     /// 绑定 MCP Server 键列表。
     #[serde(default)]
     pub mcp_servers: Vec<String>,
+    /// 绑定内置 ToolHub 工具选择器列表（支持 `key`、`key@ver`、`tag:<tag>`、`*`）。
+    #[serde(default)]
+    pub toolhub_tools: Vec<String>,
+    /// 是否允许该角色在运行期间发起动态工具扩展需求。
+    #[serde(default)]
+    pub allow_dynamic_tool_request: bool,
     /// 工具白名单（空表示不限）。
     #[serde(default)]
     pub allowed_tools: Vec<String>,

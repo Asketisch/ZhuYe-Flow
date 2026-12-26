@@ -80,6 +80,8 @@ export interface AgentRoleSpec {
   default_model?: string;
   default_effort?: string;
   hooks?: AgentHookSpec[];
+  toolhub_tools?: string[];
+  allow_dynamic_tool_request?: boolean;
 }
 
 export interface AgentRoleRow {
@@ -329,6 +331,8 @@ export interface NodeSpec {
   node_prompt?: string | null;
   verification?: VerificationGate[];
   self_loop?: AgentSelfLoopPolicy | null;
+  toolhub_tools?: string[];
+  capability_policy?: import("./flowExt").CapabilityExtensionPolicy | null;
   prompt?: string;
   assignee_roles?: string[];
   assignee_users?: string[];
@@ -519,6 +523,7 @@ export interface WorkflowIr {
   edges: EdgeSpec[];
   finally_nodes: NodeSpec[];
   manager?: WorkflowManagerSpec | null;
+  capability_policy?: import("./flowExt").CapabilityExtensionPolicy | null;
 }
 
 export interface WorkflowRecord {

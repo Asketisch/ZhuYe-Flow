@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::catalog::{AgentRoleSpec, McpServerSpec, RuleSpec, SkillSpec};
 use crate::gate::GateResult;
 use crate::ir::WorkflowIr;
+use crate::toolhub::ToolHubSpec;
 
 /// 工作流 Run 整体状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +20,8 @@ pub enum RunStatus {
     Paused,
     WaitingInput,
     WaitingApproval,
+    /// 等待独立造工具工作流完成并热加载新工具。
+    WaitingCapability,
     Succeeded,
     Failed,
     Cancelled,
@@ -30,6 +33,14 @@ impl RunStatus {
         matches!(self, Self::Succeeded | Self::Failed | Self::Cancelled)
     }
 
+    /// 判断是否为等待恢复的非终态挂起状态。
+    pub fn is_suspended(self) -> bool {
+        matches!(
+            self,
+            Self::Paused | Self::WaitingInput | Self::WaitingApproval | Self::WaitingCapability
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Queued => "queued",
@@ -37,6 +48,7 @@ impl RunStatus {
             Self::Paused => "paused",
             Self::WaitingInput => "waiting_input",
             Self::WaitingApproval => "waiting_approval",
+            Self::WaitingCapability => "waiting_capability",
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
@@ -53,6 +65,8 @@ pub enum NodeRunStatus {
     Paused,
     WaitingInput,
     WaitingApproval,
+    /// 节点触发了动态能力扩展并正在等待独立造工具流完成。
+    WaitingCapability,
     Succeeded,
     Failed,
     Skipped,
@@ -68,6 +82,7 @@ impl NodeRunStatus {
             Self::Paused => "paused",
             Self::WaitingInput => "waiting_input",
             Self::WaitingApproval => "waiting_approval",
+            Self::WaitingCapability => "waiting_capability",
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Skipped => "skipped",
@@ -192,6 +207,9 @@ pub struct WorkflowSnapshot {
     /// 引用到的规则资产冻结快照。
     #[serde(default)]
     pub rules: BTreeMap<String, RuleSpec>,
+    /// 冻结（及运行期动态热挂载）的内置 ToolHub 工具快照。
+    #[serde(default)]
+    pub toolhub_tools: BTreeMap<String, ToolHubSpec>,
     /// 快照生成时间戳。
     pub frozen_at: DateTime<Utc>,
 }

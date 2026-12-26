@@ -206,6 +206,8 @@ pub enum ManagerDecisionAction {
     Complete,
     /// 完成当前工作流并触发指定下游工作流。
     TriggerWorkflow,
+    /// 检测到能力缺口，触发独立造工具工作流。
+    RequestToolForge,
 }
 
 impl ManagerDecisionAction {
@@ -218,6 +220,7 @@ impl ManagerDecisionAction {
             Self::FailRun => "fail_run",
             Self::Complete => "complete",
             Self::TriggerWorkflow => "trigger_workflow",
+            Self::RequestToolForge => "request_tool_forge",
         }
     }
 }
@@ -232,7 +235,7 @@ pub struct ManagerDecision {
     /// 根因诊断或终态复盘总结（Markdown）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    /// 目标节点 ID（用于 `retry_node` / `jump_to` / `pass_node` / `ask_human`）。
+    /// 目标节点 ID（用于 `retry_node` / `jump_to` / `pass_node` / `ask_human` / `request_tool_forge`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_node_id: Option<String>,
     /// 注入给目标节点执行的修复引导文本。
@@ -262,6 +265,9 @@ pub struct ManagerDecision {
     /// 推荐给人类或后续流程的下一步行动清单。
     #[serde(default)]
     pub next_steps: Vec<String>,
+    /// `request_tool_forge` 时附带的结构化能力扩展需求载荷。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability_request: Option<crate::toolhub::CapabilityRequestPayload>,
 }
 
 /// 供 API/前端消费的管理 Agent 介入记录 DTO。

@@ -114,6 +114,7 @@ async fn persistent_and_ephemeral_sandboxes_full_lifecycle() {
         edges: vec![],
         finally_nodes: vec![],
         manager: None,
+        capability_policy: None,
     };
 
     let wf_p = storage
@@ -135,6 +136,7 @@ async fn persistent_and_ephemeral_sandboxes_full_lifecycle() {
         skills: BTreeMap::new(),
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::new(),
+        toolhub_tools: BTreeMap::new(),
         frozen_at: chrono::Utc::now(),
     };
 
@@ -244,6 +246,7 @@ async fn persistent_and_ephemeral_sandboxes_full_lifecycle() {
         edges: vec![],
         finally_nodes: vec![],
         manager: None,
+        capability_policy: None,
     };
 
     let wf_e = storage
@@ -265,6 +268,7 @@ async fn persistent_and_ephemeral_sandboxes_full_lifecycle() {
         skills: BTreeMap::new(),
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::new(),
+        toolhub_tools: BTreeMap::new(),
         frozen_at: chrono::Utc::now(),
     };
     let r3 = storage

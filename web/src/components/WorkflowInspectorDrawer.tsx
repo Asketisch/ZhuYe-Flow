@@ -511,6 +511,10 @@ export function WorkflowInspectorDrawer({
                   <option value="http">http (Webhook/REST 请求)</option>
                   <option value="transform">transform (JSON 数据整形)</option>
                   <option value="artifact">artifact (产物注册/导出)</option>
+                  <option value="toolhub">toolhub (调用内置 ToolHub 工具)</option>
+                  <option value="toolhub_verify">toolhub_verify (工具沙箱确定性测试)</option>
+                  <option value="toolhub_publish">toolhub_publish (工具版本发布入库)</option>
+                  <option value="toolhub_bind">toolhub_bind (复用绑定已有工具)</option>
                 </select>
               </label>
 

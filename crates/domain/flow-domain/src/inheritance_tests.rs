@@ -38,6 +38,7 @@ fn base_ir() -> WorkflowIr {
         edges: vec![],
         finally_nodes: vec![task_node("fin_a", "transform")],
         manager: None,
+        capability_policy: None,
     }
 }
 
@@ -62,6 +63,8 @@ fn merge_supports_override_kind_switch_replace_and_append_after() {
         node_prompt: None,
         verification: vec![],
         self_loop: None,
+        toolhub_tools: vec![],
+        capability_policy: None,
     };
     let delta = WorkflowDeltaSpec {
         key: "child".to_string(),

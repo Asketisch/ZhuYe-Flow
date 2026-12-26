@@ -37,6 +37,7 @@ fn parse_node_status(raw: &str) -> NodeRunStatus {
         "paused" => NodeRunStatus::Paused,
         "waiting_input" => NodeRunStatus::WaitingInput,
         "waiting_approval" => NodeRunStatus::WaitingApproval,
+        "waiting_capability" => NodeRunStatus::WaitingCapability,
         "succeeded" => NodeRunStatus::Succeeded,
         "failed" => NodeRunStatus::Failed,
         "skipped" => NodeRunStatus::Skipped,
@@ -52,6 +53,7 @@ fn parse_run_status(raw: &str) -> RunStatus {
         "paused" => RunStatus::Paused,
         "waiting_input" => RunStatus::WaitingInput,
         "waiting_approval" => RunStatus::WaitingApproval,
+        "waiting_capability" => RunStatus::WaitingCapability,
         "succeeded" => RunStatus::Succeeded,
         "failed" => RunStatus::Failed,
         "cancelled" => RunStatus::Cancelled,
@@ -235,6 +237,7 @@ pub async fn get_run_progress(
                 NodeRunStatus::Paused
                     | NodeRunStatus::WaitingInput
                     | NodeRunStatus::WaitingApproval
+                    | NodeRunStatus::WaitingCapability
             )
         })
         .count();
@@ -255,6 +258,7 @@ pub async fn get_run_progress(
                 NodeRunStatus::Running
                     | NodeRunStatus::WaitingApproval
                     | NodeRunStatus::WaitingInput
+                    | NodeRunStatus::WaitingCapability
                     | NodeRunStatus::Paused
             )
         })

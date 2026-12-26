@@ -222,6 +222,7 @@ mod tests {
             ],
             finally_nodes: vec![],
             manager: None,
+            capability_policy: None,
         }
     }
 

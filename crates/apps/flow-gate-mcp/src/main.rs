@@ -4,13 +4,17 @@
 //! 仅通过本地 JSON 文件与父 Worker 交换门禁裁决（`submit_gate_result`）及只读上下文变量
 //! （`workflow_get_var`），绝不反向连接 `flow-api` 或持有数据库凭据。
 
+mod toolhub_mcp;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use clap::Parser;
-use flow_protocol::{GateDecision, GateFinding, GateResult, InputFieldSpec, ManagerDecision};
+use flow_protocol::{
+    GateDecision, GateFinding, GateResult, InputFieldSpec, ManagerDecision, ToolHubCatalogEntry,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -25,6 +29,10 @@ struct Args {
     vars_file: Option<PathBuf>,
     #[arg(long)]
     manager_decision_file: Option<PathBuf>,
+    #[arg(long)]
+    capability_request_file: Option<PathBuf>,
+    #[arg(long)]
+    toolhub_catalog_file: Option<PathBuf>,
 }
 
 fn load_vars(path: Option<&Path>) -> BTreeMap<String, Value> {
@@ -127,7 +135,11 @@ fn parse_gate_args(args: &Value) -> Result<GateResult, String> {
     })
 }
 
-fn tools_list_payload(include_manager_tool: bool) -> Value {
+fn tools_list_payload(
+    include_manager_tool: bool,
+    has_catalog: bool,
+    has_capability_file: bool,
+) -> Value {
     let mut tools = vec![
         json!({
             "name": "submit_gate_result",
@@ -184,14 +196,14 @@ fn tools_list_payload(include_manager_tool: bool) -> Value {
     if include_manager_tool {
         tools.push(json!({
             "name": "submit_manager_decision",
-            "description": "提交工作流管理 Agent 的最终结构化决策（action: retry_node / jump_to / pass_node / ask_human / fail_run / complete / trigger_workflow）。",
+            "description": "提交工作流管理 Agent 的最终结构化决策（action: retry_node / jump_to / pass_node / ask_human / fail_run / complete / trigger_workflow / request_tool_forge）。",
             "inputSchema": {
                 "type": "object",
                 "required": ["action", "reason"],
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["retry_node", "jump_to", "pass_node", "ask_human", "fail_run", "complete", "trigger_workflow"]
+                        "enum": ["retry_node", "jump_to", "pass_node", "ask_human", "fail_run", "complete", "trigger_workflow", "request_tool_forge"]
                     },
                     "reason": { "type": "string" },
                     "summary": { "type": "string" },
@@ -204,11 +216,13 @@ fn tools_list_payload(include_manager_tool: bool) -> Value {
                     "input_schema": { "type": "array", "items": { "type": "object" } },
                     "next_workflow_key": { "type": "string" },
                     "next_workflow_inputs": { "type": "object" },
-                    "next_steps": { "type": "array", "items": { "type": "string" } }
+                    "next_steps": { "type": "array", "items": { "type": "string" } },
+                    "capability_request": { "type": "object" }
                 }
             }
         }));
     }
+    toolhub_mcp::append_toolhub_tool_defs(&mut tools, has_catalog, has_capability_file);
     json!({ "tools": tools })
 }
 
@@ -216,7 +230,9 @@ fn handle_jsonrpc_request(
     req: &Value,
     output_file: &Path,
     manager_decision_file: Option<&Path>,
+    capability_request_file: Option<&Path>,
     vars: &BTreeMap<String, Value>,
+    toolhub_catalog: &[ToolHubCatalogEntry],
 ) -> Option<Value> {
     let id = req.get("id").cloned()?;
     if req.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
@@ -235,7 +251,11 @@ fn handle_jsonrpc_request(
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "flow-gate-mcp", "version": "0.1.0" }
         })),
-        "tools/list" => Ok(tools_list_payload(manager_decision_file.is_some())),
+        "tools/list" => Ok(tools_list_payload(
+            manager_decision_file.is_some(),
+            !toolhub_catalog.is_empty(),
+            capability_request_file.is_some(),
+        )),
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params
@@ -290,6 +310,28 @@ fn handle_jsonrpc_request(
                         "isError": false
                     }))
                 }
+                "toolhub_search" => Ok(toolhub_mcp::handle_toolhub_search(toolhub_catalog, &args)),
+                "request_capability_extension" => {
+                    let Some(cap_file) = capability_request_file else {
+                        return Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "当前节点未启用动态能力扩展通道" }
+                        }));
+                    };
+                    match toolhub_mcp::parse_capability_request(args)
+                        .and_then(|r| write_json_atomic(cap_file, &r).map(|()| r))
+                    {
+                        Ok(req) => Ok(json!({
+                            "content": [{ "type": "text", "text": serde_json::to_string(&req).unwrap_or_default() }],
+                            "isError": false
+                        })),
+                        Err(err) => Ok(json!({
+                            "content": [{ "type": "text", "text": err }],
+                            "isError": true
+                        })),
+                    }
+                }
                 other => Err((-32601, format!("未知工具: {other}"))),
             }
         }
@@ -310,6 +352,7 @@ fn handle_jsonrpc_request(
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let vars = load_vars(args.vars_file.as_deref());
+    let toolhub_catalog = toolhub_mcp::load_toolhub_catalog(args.toolhub_catalog_file.as_deref());
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
 
@@ -332,7 +375,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &req,
             &args.output_file,
             args.manager_decision_file.as_deref(),
+            args.capability_request_file.as_deref(),
             &vars,
+            &toolhub_catalog,
         ) {
             writeln!(stdout, "{resp}")?;
             stdout.flush()?;
@@ -342,109 +387,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use flow_protocol::ManagerDecisionAction;
-
-    #[test]
-    fn mcp_submit_gate_manager_decision_and_get_var_roundtrip() {
-        let dir = tempfile::tempdir().unwrap();
-        let out_file = dir.path().join("gate_result.json");
-        let dec_file = dir.path().join("manager_decision.json");
-        let vars = BTreeMap::from([("branch".to_string(), json!("develop"))]);
-
-        let invalid = handle_jsonrpc_request(
-            &json!({ "jsonrpc": "1.0", "id": 0, "method": "ping" }),
-            &out_file,
-            Some(&dec_file),
-            &vars,
-        )
-        .unwrap();
-        assert_eq!(invalid["error"]["code"], -32600);
-
-        let list = handle_jsonrpc_request(
-            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-            &out_file,
-            Some(&dec_file),
-            &vars,
-        )
-        .unwrap();
-        let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 3);
-        assert!(tools[0]["inputSchema"]["properties"]["findings"]["items"].is_object());
-        assert!(tools[0]["inputSchema"]["properties"]["input_schema"]["items"].is_object());
-
-        let get_var = handle_jsonrpc_request(
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": { "name": "workflow_get_var", "arguments": { "key": "branch" } }
-            }),
-            &out_file,
-            Some(&dec_file),
-            &vars,
-        )
-        .unwrap();
-        assert!(
-            get_var["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("develop")
-        );
-
-        let submit = handle_jsonrpc_request(
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "submit_gate_result",
-                    "arguments": {
-                        "decision": "rework",
-                        "reason": "单测未过",
-                        "jump_to": "implement",
-                        "route": ["fix"],
-                        "input_schema": [{"name": "note", "label": "备注"}]
-                    }
-                }
-            }),
-            &out_file,
-            Some(&dec_file),
-            &vars,
-        )
-        .unwrap();
-        assert_eq!(submit["result"]["isError"], false);
-
-        let persisted: GateResult =
-            serde_json::from_str(&std::fs::read_to_string(&out_file).unwrap()).unwrap();
-        assert_eq!(persisted.decision, GateDecision::Rework);
-        assert_eq!(persisted.jump_to.as_deref(), Some("implement"));
-
-        let mgr = handle_jsonrpc_request(
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {
-                    "name": "submit_manager_decision",
-                    "arguments": {
-                        "action": "retry_node",
-                        "reason": "重试构建",
-                        "guidance": "清理缓存后再跑"
-                    }
-                }
-            }),
-            &out_file,
-            Some(&dec_file),
-            &vars,
-        )
-        .unwrap();
-        assert_eq!(mgr["result"]["isError"], false);
-
-        let persisted_dec: ManagerDecision =
-            serde_json::from_str(&std::fs::read_to_string(&dec_file).unwrap()).unwrap();
-        assert_eq!(persisted_dec.action, ManagerDecisionAction::RetryNode);
-        assert_eq!(persisted_dec.guidance.as_deref(), Some("清理缓存后再跑"));
-    }
-}
+#[path = "main_tests.rs"]
+mod tests;

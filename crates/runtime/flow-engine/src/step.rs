@@ -272,10 +272,12 @@ pub async fn process_joined_outcome(
         }));
     }
 
-    // 处理执行期挂起等待（Approval 节点或 GateDecision::Human）
+    // 处理执行期挂起等待（Approval 节点、GateDecision::Human 或动态能力扩展 WaitingCapability）
     if matches!(
         outcome.status,
-        NodeRunStatus::WaitingApproval | NodeRunStatus::WaitingInput
+        NodeRunStatus::WaitingApproval
+            | NodeRunStatus::WaitingInput
+            | NodeRunStatus::WaitingCapability
     ) {
         if !outcome.promoted.is_empty() {
             let slot = state

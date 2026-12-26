@@ -71,6 +71,7 @@ async fn pg_migrations_lease_and_event_bus_end_to_end() {
         edges: vec![],
         finally_nodes: vec![],
         manager: None,
+        capability_policy: None,
     };
 
     let wf = store

@@ -697,4 +697,111 @@ export const flowExtApi = {
     const qs = new URLSearchParams({ shell, cols: String(cols), rows: String(rows) });
     return `${proto}//${window.location.host}/api/v1/sandboxes/${id}/terminal/ws?${qs.toString()}`;
   },
+  // 内置 ToolHub 与动态能力扩展造工具工单
+  listToolHubTools: (params?: {
+    project_id?: string | null;
+    q?: string;
+    runtime_kind?: string;
+    status?: string;
+    published_only?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.project_id) qs.set("project_id", params.project_id);
+    if (params?.q) qs.set("q", params.q);
+    if (params?.runtime_kind) qs.set("runtime_kind", params.runtime_kind);
+    if (params?.status) qs.set("status", params.status);
+    if (params?.published_only) qs.set("published_only", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<{ items: import("../types/flowExt").ToolHubToolItem[] }>(`/toolhub/tools${suffix}`);
+  },
+  getToolHubTool: (id: string) =>
+    apiFetch<{
+      tool: import("../types/flowExt").ToolHubToolItem;
+      versions: import("../types/flowExt").ToolHubVersionItem[];
+    }>(`/toolhub/tools/${id}`),
+  createToolHubTool: (payload: {
+    project_id?: string | null;
+    spec: import("../types/flowExt").ToolHubSpec;
+    changelog?: string;
+    publish_now?: boolean;
+  }) =>
+    apiFetch<import("../types/flowExt").ToolHubToolItem>("/toolhub/tools", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  publishToolHubTool: (id: string, version?: string) =>
+    apiFetch<import("../types/flowExt").ToolHubToolItem>(`/toolhub/tools/${id}/publish`, {
+      method: "POST",
+      body: JSON.stringify({ version }),
+    }),
+  deprecateToolHubTool: (id: string) =>
+    apiFetch<import("../types/flowExt").ToolHubToolItem>(`/toolhub/tools/${id}/deprecate`, {
+      method: "POST",
+    }),
+  rollbackToolHubTool: (id: string, version: string) =>
+    apiFetch<import("../types/flowExt").ToolHubToolItem>(`/toolhub/tools/${id}/rollback`, {
+      method: "POST",
+      body: JSON.stringify({ version }),
+    }),
+  installToolHubTool: (id: string, project_id: string, key_override?: string) =>
+    apiFetch<import("../types/flowExt").ToolHubToolItem>(`/toolhub/tools/${id}/install`, {
+      method: "POST",
+      body: JSON.stringify({ project_id, key_override }),
+    }),
+  validateToolHubSpec: (payload: {
+    project_id?: string | null;
+    spec?: import("../types/flowExt").ToolHubSpec;
+    toml?: string;
+  }) =>
+    apiFetch<{
+      valid: boolean;
+      warnings: string[];
+      errors: string[];
+      spec: import("../types/flowExt").ToolHubSpec;
+    }>("/toolhub/validate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getProjectToolHubPolicy: (projectId: string) =>
+    apiFetch<import("../types/flowExt").ToolHubGovernancePolicy>(`/projects/${projectId}/toolhub-policy`),
+  updateProjectToolHubPolicy: (
+    projectId: string,
+    policy: import("../types/flowExt").ToolHubGovernancePolicy,
+  ) =>
+    apiFetch<import("../types/flowExt").ToolHubGovernancePolicy>(`/projects/${projectId}/toolhub-policy`, {
+      method: "PUT",
+      body: JSON.stringify(policy),
+    }),
+  listCapabilityRequests: (params?: {
+    project_id?: string | null;
+    origin_run_id?: string;
+    status?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.project_id) qs.set("project_id", params.project_id);
+    if (params?.origin_run_id) qs.set("origin_run_id", params.origin_run_id);
+    if (params?.status) qs.set("status", params.status);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<{ items: import("../types/flowExt").CapabilityRequestItem[] }>(
+      `/capability-requests${suffix}`,
+    );
+  },
+  createCapabilityRequest: (payload: {
+    project_id?: string | null;
+    origin_run_id?: string | null;
+    origin_node_id?: string | null;
+    mode?: import("../types/flowExt").CapabilityExtensionMode;
+    title: string;
+    problem_statement: string;
+    desired_tool_key?: string | null;
+    suggested_runtime?: import("../types/flowExt").ToolRuntimeKind;
+    expected_output?: string;
+  }) =>
+    apiFetch<{
+      request: import("../types/flowExt").CapabilityRequestItem;
+      forge_run: RunRecord;
+    }>("/capability-requests", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

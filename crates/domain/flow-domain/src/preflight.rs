@@ -364,6 +364,7 @@ mod tests {
             edges: vec![],
             finally_nodes: vec![],
             manager: None,
+            capability_policy: None,
         }
     }
 
@@ -420,6 +421,8 @@ mod tests {
                 effort: None,
                 verification: vec![],
                 self_loop: Default::default(),
+                toolhub_tools: vec![],
+                capability_policy: None,
             },
             enabled: true,
             config: BTreeMap::new(),

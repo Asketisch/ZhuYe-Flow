@@ -31,7 +31,7 @@ npm run test    # vitest run
 | 核心页面 | `pages/AuthPage` `DashboardPage` `ProjectsPage` `StudioPage` `RunInspectorPage` `CatalogVaultPage` |
 | 平台页面 | `pages/WorkbenchPage` `OpsCenterPage` `SandboxesPage` `IssuesPage` `ApprovalsPage` `MarketsKnowledgePage` `AccountGovernancePage` |
 | 画布与编排 | `studio/graphCodec.ts`（画布 ↔ TOML 编解码）、`components/FlowCanvas.tsx` |
-| 通用组件 | `components/`（`CommandPalette` `WorkflowInspectorDrawer` `WorkspacePane` `ui/Icons` `ui/ToastProvider` `ui/RichMarkdown` `ui/DiffViewer` 等）、`utils/hashRoute.ts` |
+| 通用组件 | `components/`（`CommandPalette` `WorkflowInspectorDrawer` `WorkspacePane` `ToolHubPanel` `ToolForgeModal` `ui/Icons` `ui/ToastProvider` `ui/RichMarkdown` `ui/DiffViewer` 等）、`utils/hashRoute.ts` |
 
 ## 禁止事项
 

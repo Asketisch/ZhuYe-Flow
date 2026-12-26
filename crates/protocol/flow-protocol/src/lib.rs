@@ -19,6 +19,8 @@ pub mod observability;
 pub mod run;
 pub mod sandbox;
 pub mod sandbox_ext;
+pub mod toolhub;
+pub mod toolhub_governance;
 pub mod workspace;
 
 pub use assistant::{
@@ -72,6 +74,12 @@ pub use sandbox_ext::{
     SandboxLlmRelayMode, SandboxLogChunk, SandboxMountSpec, SandboxNetworkMode,
     SandboxOverridePatch, SandboxPortSpec, SandboxProcessEntry, SandboxPullPolicy,
     SandboxRuntimeSnapshot, SandboxSecuritySpec, SandboxStatsSample,
+};
+pub use toolhub::{
+    CapabilityExtensionMode, CapabilityExtensionPolicy, CapabilityRequestPayload,
+    CompositeToolStep, ScriptLanguage, ToolHubCatalogEntry, ToolHubGovernancePolicy, ToolHubSpec,
+    ToolHubStatus, ToolRiskLevel, ToolRuntimeKind, ToolRuntimeSpec, ToolTestCase,
+    ToolTestCaseResult, ToolVerificationReport,
 };
 pub use workspace::{
     AnalyticsSnapshot, AnalyticsTrendPoint, WorkflowMetricItem, WorkspaceDiffSummary,

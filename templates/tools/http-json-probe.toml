@@ -1,0 +1,29 @@
+key = "http-json-probe"
+name = "受控 HTTP JSON 探针"
+description = "按域名白名单与严格模板向远端只读 JSON 接口发起 GET 探测并抽取关键响应体。"
+version = "1.0.0"
+category = "integration"
+tags = ["http", "probe", "builtin"]
+status = "published"
+risk_level = "medium"
+readonly = true
+shared = true
+export_as_mcp = false
+allowed_domains = ["api.github.com"]
+
+[input_schema]
+type = "object"
+required = ["path"]
+
+[input_schema.properties.path]
+type = "string"
+
+[runtime]
+runtime_kind = "http_template"
+method = "GET"
+url_template = "https://api.github.com/{{ input.path }}"
+timeout_secs = 15
+
+[runtime.headers_template]
+User-Agent = "zhuye-flow-toolhub"
+Accept = "application/vnd.github+json"

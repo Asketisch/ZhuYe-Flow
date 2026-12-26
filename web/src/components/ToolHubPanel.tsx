@@ -1,0 +1,424 @@
+import { useEffect, useState } from "react";
+import { flowExtApi } from "../api/clientExt";
+import { ToolForgeModal } from "./ToolForgeModal";
+import { IconX } from "./ui/Icons";
+import { useUiFeedback } from "./ui/ToastProvider";
+import type { I18nDict } from "../i18n/translations";
+import type {
+  CapabilityRequestItem,
+  ToolHubGovernancePolicy,
+  ToolHubToolItem,
+  ToolHubVersionItem,
+} from "../types/flowExt";
+
+interface Props {
+  dict: I18nDict;
+  activeProjectId: string | null;
+  mode: "tools" | "requests";
+  onOpenRun?: (runId: string) => void;
+  onRefresh?: () => void;
+}
+
+export function ToolHubPanel({ dict, activeProjectId, mode, onOpenRun, onRefresh }: Props) {
+  const ui = useUiFeedback();
+  const [tools, setTools] = useState<ToolHubToolItem[]>([]);
+  const [requests, setRequests] = useState<CapabilityRequestItem[]>([]);
+  const [query, setQuery] = useState("");
+  const [runtimeFilter, setRuntimeFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [forgeOpen, setForgeOpen] = useState(false);
+
+  const [detailTool, setDetailTool] = useState<ToolHubToolItem | null>(null);
+  const [detailVersions, setDetailVersions] = useState<ToolHubVersionItem[]>([]);
+  const [policy, setPolicy] = useState<ToolHubGovernancePolicy | null>(null);
+  const [policyOpen, setPolicyOpen] = useState(false);
+
+  async function loadData() {
+    try {
+      const [tRes, rRes] = await Promise.all([
+        flowExtApi.listToolHubTools({
+          project_id: activeProjectId,
+          q: query.trim() || undefined,
+          runtime_kind: runtimeFilter || undefined,
+          status: statusFilter || undefined,
+        }),
+        flowExtApi
+          .listCapabilityRequests({ project_id: activeProjectId })
+          .catch(() => ({ items: [] })),
+      ]);
+      setTools(tRes.items);
+      setRequests(rRes.items);
+      if (activeProjectId) {
+        void flowExtApi
+          .getProjectToolHubPolicy(activeProjectId)
+          .then(setPolicy)
+          .catch(() => setPolicy(null));
+      } else {
+        setPolicy(null);
+      }
+    } catch (e) {
+      ui.error(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  useEffect(() => {
+    void loadData();
+  }, [activeProjectId, query, runtimeFilter, statusFilter]);
+
+  async function openToolDetail(tool: ToolHubToolItem) {
+    try {
+      const res = await flowExtApi.getToolHubTool(tool.id);
+      setDetailTool(res.tool);
+      setDetailVersions(res.versions);
+    } catch (e) {
+      ui.error(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function savePolicy() {
+    if (!activeProjectId || !policy) return;
+    try {
+      const saved = await flowExtApi.updateProjectToolHubPolicy(activeProjectId, policy);
+      setPolicy(saved);
+      ui.success("已更新项目 ToolHub 治理策略");
+      setPolicyOpen(false);
+    } catch (e) {
+      ui.error(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  return (
+    <div style={{ display: "grid", gap: "0.85rem" }}>
+      <div
+        className="zf-card"
+        style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}
+      >
+        <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+          {mode === "tools" && (
+            <>
+              <input
+                className="zf-input"
+                style={{ width: 220 }}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索工具 Key / 名称 / 描述..."
+              />
+              <select
+                className="zf-select"
+                style={{ width: "auto" }}
+                value={runtimeFilter}
+                onChange={(e) => setRuntimeFilter(e.target.value)}
+              >
+                <option value="">全部运行时</option>
+                <option value="script">script</option>
+                <option value="composite">composite</option>
+                <option value="http_template">http_template</option>
+                <option value="wasm">wasm</option>
+                <option value="mcp_adapter">mcp_adapter</option>
+              </select>
+              <select
+                className="zf-select"
+                style={{ width: "auto" }}
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+              >
+                <option value="">全部状态</option>
+                <option value="published">published</option>
+                <option value="draft">draft</option>
+                <option value="deprecated">deprecated</option>
+              </select>
+            </>
+          )}
+        </div>
+        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+          {activeProjectId && policy && (
+            <button className="zf-btn" onClick={() => setPolicyOpen((v) => !v)}>
+              {dict.toolHubPolicyTitle}
+            </button>
+          )}
+          <button className="zf-btn zf-btn-primary" onClick={() => setForgeOpen(true)}>
+            + {dict.requestToolForgeBtn}
+          </button>
+        </div>
+      </div>
+
+      {policyOpen && policy && activeProjectId && (
+        <div className="zf-card" style={{ display: "grid", gap: "0.55rem" }}>
+          <strong>{dict.toolHubPolicyTitle}</strong>
+          <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap", fontSize: "0.84rem" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <input
+                type="checkbox"
+                checked={policy.require_plan_approval}
+                onChange={(e) => setPolicy({ ...policy, require_plan_approval: e.target.checked })}
+              />
+              {dict.toolHubRequirePlanApproval}
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <input
+                type="checkbox"
+                checked={policy.auto_publish_on_green}
+                onChange={(e) => setPolicy({ ...policy, auto_publish_on_green: e.target.checked })}
+              />
+              {dict.toolHubAutoPublishOnGreen}
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <input
+                type="checkbox"
+                checked={policy.allow_wasm}
+                onChange={(e) => setPolicy({ ...policy, allow_wasm: e.target.checked })}
+              />
+              {dict.toolHubAllowWasm}
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <input
+                type="checkbox"
+                checked={policy.allow_network_tools}
+                onChange={(e) => setPolicy({ ...policy, allow_network_tools: e.target.checked })}
+              />
+              {dict.toolHubAllowNetwork}
+            </label>
+          </div>
+          <div style={{ display: "flex", gap: "0.5rem", justifyContent: "flex-end" }}>
+            <button className="zf-btn" onClick={() => setPolicyOpen(false)}>{dict.cancel}</button>
+            <button className="zf-btn zf-btn-primary" onClick={() => void savePolicy()}>
+              {dict.toolHubSavePolicy}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === "tools" ? (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(310px, 1fr))", gap: "0.75rem" }}>
+          {tools.length === 0 && (
+            <div className="zf-card" style={{ opacity: 0.78, fontSize: "0.85rem" }}>
+              暂无匹配的 ToolHub 工具，可点击右上角「{dict.requestToolForgeBtn}」通过独立造工具工作流创建并沉淀。
+            </div>
+          )}
+          {tools.map((tool) => (
+            <div key={tool.id} className="zf-card" style={{ display: "grid", gap: "0.5rem", alignContent: "space-between" }}>
+              <div style={{ display: "grid", gap: "0.35rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                  <strong style={{ fontSize: "0.92rem" }}>{tool.name}</strong>
+                  <span className="zf-badge">{tool.runtime_kind}</span>
+                </div>
+                <div style={{ fontFamily: "var(--font-mono)", fontSize: "0.75rem", opacity: 0.8 }}>
+                  {tool.key} · v{tool.published_version || tool.latest_version}
+                </div>
+                <div style={{ fontSize: "0.82rem", opacity: 0.9 }}>{tool.description}</div>
+                <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                  <span className="zf-badge">{tool.status}</span>
+                  <span className="zf-badge">risk: {tool.risk_level}</span>
+                  {tool.is_builtin && <span className="zf-badge">builtin</span>}
+                  {tool.tags.slice(0, 3).map((tag) => (
+                    <span key={tag} className="zf-badge">#{tag}</span>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", paddingTop: 4 }}>
+                <button className="zf-btn" onClick={() => void openToolDetail(tool)}>
+                  {dict.toolHubVersions}
+                </button>
+                {activeProjectId && tool.project_id !== activeProjectId && (
+                  <button
+                    className="zf-btn zf-btn-primary"
+                    onClick={() =>
+                      void flowExtApi
+                        .installToolHubTool(tool.id, activeProjectId)
+                        .then(() => {
+                          ui.success(`已将工具「${tool.key}」安装到当前项目`);
+                          onRefresh?.();
+                          return loadData();
+                        })
+                        .catch((e) => ui.error(String(e)))
+                    }
+                  >
+                    {dict.toolHubInstallToProject}
+                  </button>
+                )}
+                {tool.status !== "published" && (
+                  <button
+                    className="zf-btn"
+                    onClick={() =>
+                      void flowExtApi
+                        .publishToolHubTool(tool.id)
+                        .then(() => {
+                          ui.success(`已发布 ${tool.key}`);
+                          return loadData();
+                        })
+                        .catch((e) => ui.error(String(e)))
+                    }
+                  >
+                    {dict.toolHubPublish}
+                  </button>
+                )}
+                {tool.status === "published" && !tool.is_builtin && (
+                  <button
+                    className="zf-btn"
+                    onClick={() =>
+                      void flowExtApi
+                        .deprecateToolHubTool(tool.id)
+                        .then(() => {
+                          ui.info(`已废弃 ${tool.key}`);
+                          return loadData();
+                        })
+                        .catch((e) => ui.error(String(e)))
+                    }
+                  >
+                    {dict.toolHubDeprecate}
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="zf-card" style={{ display: "grid", gap: "0.6rem" }}>
+          {requests.length === 0 ? (
+            <div style={{ opacity: 0.78, fontSize: "0.85rem" }}>暂无动态能力扩展或造工具研发工单。</div>
+          ) : (
+            requests.map((req) => (
+              <div
+                key={req.id}
+                style={{
+                  border: "1px solid var(--border-subtle)",
+                  borderRadius: 8,
+                  padding: "0.65rem 0.8rem",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "0.75rem",
+                  flexWrap: "wrap",
+                }}
+              >
+                <div style={{ display: "grid", gap: 4 }}>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                    <strong>{req.title}</strong>
+                    <span className="zf-badge">{req.status}</span>
+                    <span className="zf-badge">{req.mode}</span>
+                    {req.resolved_tool_key && (
+                      <span className="zf-badge">
+                        tool: {req.resolved_tool_key}@{req.resolved_tool_version || "latest"}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: "0.76rem", opacity: 0.8, fontFamily: "var(--font-mono)" }}>
+                    #{req.id.slice(0, 8)}
+                    {req.origin_run_id ? ` · origin_run=#${req.origin_run_id.slice(0, 8)}` : ""}
+                    {req.origin_node_id ? ` (${req.origin_node_id})` : ""}
+                  </div>
+                  {req.resolution_note && (
+                    <div style={{ fontSize: "0.8rem", opacity: 0.88 }}>{req.resolution_note}</div>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  {req.forge_run_id && onOpenRun && (
+                    <button
+                      className="zf-btn zf-btn-primary"
+                      onClick={() => onOpenRun(req.forge_run_id!)}
+                    >
+                      {dict.openForgeRunBtn} #{req.forge_run_id.slice(0, 8)} ↗
+                    </button>
+                  )}
+                  {req.origin_run_id && onOpenRun && (
+                    <button className="zf-btn" onClick={() => onOpenRun(req.origin_run_id!)}>
+                      来源 Run ↗
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {detailTool && (
+        <div className="zf-modal-backdrop" onClick={() => setDetailTool(null)}>
+          <div
+            className="zf-card"
+            style={{ width: "min(680px, 94vw)", maxHeight: "86vh", overflowY: "auto", display: "grid", gap: "0.7rem" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong>
+                {detailTool.name} ({detailTool.key}) · v{detailTool.published_version || detailTool.latest_version}
+              </strong>
+              <button className="zf-btn" onClick={() => setDetailTool(null)}>
+                <IconX size={14} />
+              </button>
+            </div>
+            <div style={{ fontSize: "0.84rem" }}>{detailTool.description}</div>
+            <div style={{ display: "grid", gap: "0.4rem" }}>
+              <strong style={{ fontSize: "0.84rem" }}>{dict.toolHubVersions} ({detailVersions.length})</strong>
+              {detailVersions.map((ver) => (
+                <div
+                  key={ver.id}
+                  style={{
+                    border: "1px solid var(--border-subtle)",
+                    borderRadius: 6,
+                    padding: "0.5rem 0.65rem",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontFamily: "var(--font-mono)", fontSize: "0.8rem" }}>
+                      v{ver.version}
+                      {detailTool.published_version === ver.version ? " · active" : ""}
+                    </div>
+                    <div style={{ fontSize: "0.76rem", opacity: 0.8 }}>{ver.changelog || "-"}</div>
+                  </div>
+                  {detailTool.published_version !== ver.version && (
+                    <button
+                      className="zf-btn"
+                      onClick={() =>
+                        void flowExtApi
+                          .rollbackToolHubTool(detailTool.id, ver.version)
+                          .then((updated) => {
+                            setDetailTool(updated);
+                            ui.success(`已回滚至 v${ver.version}`);
+                            return loadData();
+                          })
+                          .catch((e) => ui.error(String(e)))
+                      }
+                    >
+                      {dict.toolHubRollback}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <pre
+              style={{
+                margin: 0,
+                padding: 10,
+                background: "var(--bg-subtle)",
+                borderRadius: 6,
+                fontSize: "0.76rem",
+                fontFamily: "var(--font-mono)",
+                overflowX: "auto",
+              }}
+            >
+              {JSON.stringify(detailTool.spec_json, null, 2)}
+            </pre>
+          </div>
+        </div>
+      )}
+
+      {forgeOpen && (
+        <ToolForgeModal
+          dict={dict}
+          projectId={activeProjectId}
+          onClose={() => setForgeOpen(false)}
+          onCreated={(forgeRunId) => {
+            void loadData();
+            onOpenRun?.(forgeRunId);
+          }}
+        />
+      )}
+    </div>
+  );
+}

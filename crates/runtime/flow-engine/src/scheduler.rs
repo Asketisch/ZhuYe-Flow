@@ -191,23 +191,14 @@ pub async fn run_scheduler_loop(
         }
 
         if ready_nodes.is_empty() {
-            if state
-                .nodes
-                .values()
-                .any(|t| t.status == NodeRunStatus::WaitingInput)
-            {
+            let has_st = |target: NodeRunStatus| state.nodes.values().any(|t| t.status == target);
+            if has_st(NodeRunStatus::WaitingInput) {
                 suspend_status = Some(RunStatus::WaitingInput);
-            } else if state
-                .nodes
-                .values()
-                .any(|t| t.status == NodeRunStatus::WaitingApproval)
-            {
+            } else if has_st(NodeRunStatus::WaitingApproval) {
                 suspend_status = Some(RunStatus::WaitingApproval);
-            } else if state
-                .nodes
-                .values()
-                .any(|t| t.status == NodeRunStatus::Paused)
-            {
+            } else if has_st(NodeRunStatus::WaitingCapability) {
+                suspend_status = Some(RunStatus::WaitingCapability);
+            } else if has_st(NodeRunStatus::Paused) {
                 suspend_status = Some(RunStatus::Paused);
             } else if let Some(pending_st) = state
                 .variables

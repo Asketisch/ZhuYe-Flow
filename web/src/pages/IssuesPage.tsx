@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { flowApi } from "../api/client";
 import { flowExtApi } from "../api/clientExt";
+import { StructuredQuestionCard } from "../components/issues/StructuredQuestionCard";
+import { TriagePanel } from "../components/issues/TriagePanel";
 import { RichMarkdown } from "../components/ui/RichMarkdown";
 import { IconCheck, IconPlus, IconSearch, IconSparkles, IconTrash, IconX } from "../components/ui/Icons";
 import { useUiFeedback } from "../components/ui/ToastProvider";
@@ -44,8 +46,9 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
   const [issues, setIssues] = useState<IssueRecord[]>([]);
   const [members, setMembers] = useState<ProjectMember[]>([]);
   const [mrs, setMrs] = useState<MrDeliveryItem[]>([]);
+  const [pendingTriageCount, setPendingTriageCount] = useState(0);
 
-  const [viewMode, setViewMode] = useState<"list" | "kanban">("list");
+  const [viewMode, setViewMode] = useState<"list" | "kanban" | "triage">("list");
   const [statusFilter, setStatusFilter] = useState("");
   const [priorityFilter, setPriorityFilter] = useState("");
   const [searchQ, setSearchQ] = useState("");
@@ -69,6 +72,10 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
   const [clarifyQuestion, setClarifyQuestion] = useState(CLARIFY_PRESETS[0]);
   const [applyToDesc, setApplyToDesc] = useState(true);
   const [commentBody, setCommentBody] = useState("");
+  const [showQuestionBuilder, setShowQuestionBuilder] = useState(false);
+  const [qTitle, setQTitle] = useState("派发前关键约束确认");
+  const [qPrompt, setQPrompt] = useState("请确认本次改动的目标范围");
+  const [qOptionsRaw, setQOptionsRaw] = useState("最小修复, 含重构优化, 仅补文档与测试");
 
   const [mrUrlInput, setMrUrlInput] = useState("");
   const [mrTitleInput, setMrTitleInput] = useState("");
@@ -80,17 +87,20 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
       setIssues([]);
       setMembers([]);
       setMrs([]);
+      setPendingTriageCount(0);
       return;
     }
     try {
-      const [res, mrRes, memRes] = await Promise.all([
+      const [res, mrRes, memRes, triageRes] = await Promise.all([
         flowApi.listIssues(activeProjectId, statusFilter || undefined),
         flowExtApi.listMrs(activeProjectId).catch(() => ({ items: [] })),
         flowApi.listMembers(activeProjectId).catch(() => ({ items: [] })),
+        flowExtApi.listTriage(activeProjectId, "pending").catch(() => ({ items: [] })),
       ]);
       setIssues(res.items || []);
       setMrs(mrRes.items || []);
       setMembers(memRes.items || []);
+      setPendingTriageCount((triageRes.items || []).length);
     } catch (e) {
       ui.error(e instanceof Error ? e.message : String(e));
     }
@@ -244,45 +254,65 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
       <div className="zf-card" style={{ display: "grid", gap: "0.55rem" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
           <strong>新建需求工作项 (Issue)</strong>
-          <div style={{ display: "flex", gap: 6 }}>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             <button className={`zf-btn ${viewMode === "list" ? "zf-btn-primary" : ""}`} onClick={() => setViewMode("list")}>
               {dict.viewTable}
             </button>
             <button className={`zf-btn ${viewMode === "kanban" ? "zf-btn-primary" : ""}`} onClick={() => setViewMode("kanban")}>
               {dict.viewKanban}
             </button>
+            <button className={`zf-btn ${viewMode === "triage" ? "zf-btn-primary" : ""}`} onClick={() => setViewMode("triage")}>
+              {dict.viewTriage}
+              {pendingTriageCount > 0 ? ` (${pendingTriageCount})` : ""}
+            </button>
           </div>
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "2fr 120px 1fr 1fr 110px", gap: "0.5rem" }}>
-          <input className="zf-input" placeholder="需求标题..." value={title} onChange={(e) => setTitle(e.target.value)} />
-          <select className="zf-select" value={priority} onChange={(e) => setPriority(e.target.value)}>
-            {PRIORITIES.map((p) => (
-              <option key={p} value={p}>{p}</option>
-            ))}
-          </select>
-          <select className="zf-select" value={wfId} onChange={(e) => setWfId(e.target.value)}>
-            <option value="">默认工作流 (可选)</option>
-            {workflows.map((w) => (
-              <option key={w.id} value={w.id}>{w.name}</option>
-            ))}
-          </select>
-          <select className="zf-select" value={repoId} onChange={(e) => setRepoId(e.target.value)}>
-            <option value="">目标 Git 仓库 (可选)</option>
-            {repositories.map((rp) => (
-              <option key={rp.id} value={rp.id}>{rp.name}</option>
-            ))}
-          </select>
-          <input className="zf-input" placeholder="base" value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} />
-        </div>
-        <div style={{ display: "flex", gap: "0.5rem" }}>
-          <textarea className="zf-textarea" rows={2} placeholder="需求背景、验收标准与约束..." value={description} onChange={(e) => setDescription(e.target.value)} />
-          <button className="zf-btn zf-btn-primary" onClick={() => void handleCreate()}>
-            <IconPlus size={14} /> 创建需求
-          </button>
-        </div>
+        {viewMode !== "triage" && (
+          <>
+            <div style={{ display: "grid", gridTemplateColumns: "2fr 120px 1fr 1fr 110px", gap: "0.5rem" }}>
+              <input className="zf-input" placeholder="需求标题..." value={title} onChange={(e) => setTitle(e.target.value)} />
+              <select className="zf-select" value={priority} onChange={(e) => setPriority(e.target.value)}>
+                {PRIORITIES.map((p) => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
+              </select>
+              <select className="zf-select" value={wfId} onChange={(e) => setWfId(e.target.value)}>
+                <option value="">默认工作流 (可选)</option>
+                {workflows.map((w) => (
+                  <option key={w.id} value={w.id}>{w.name}</option>
+                ))}
+              </select>
+              <select className="zf-select" value={repoId} onChange={(e) => setRepoId(e.target.value)}>
+                <option value="">目标 Git 仓库 (可选)</option>
+                {repositories.map((rp) => (
+                  <option key={rp.id} value={rp.id}>{rp.name}</option>
+                ))}
+              </select>
+              <input className="zf-input" placeholder="base" value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} />
+            </div>
+            <div style={{ display: "flex", gap: "0.5rem" }}>
+              <textarea className="zf-textarea" rows={2} placeholder="需求背景、验收标准与约束..." value={description} onChange={(e) => setDescription(e.target.value)} />
+              <button className="zf-btn zf-btn-primary" onClick={() => void handleCreate()}>
+                <IconPlus size={14} /> 创建需求
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
+      {viewMode === "triage" && (
+        <TriagePanel
+          projectId={activeProjectId}
+          workflows={workflows}
+          repositories={repositories}
+          onPendingCountChange={setPendingTriageCount}
+          onAccepted={() => void loadIssues()}
+          onOpenRun={onOpenRun}
+        />
+      )}
+
       {/* 过滤、搜索与批量工具栏 */}
+      {viewMode !== "triage" && (
       <div className="zf-card" style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", alignItems: "center" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 4, width: 220 }}>
           <IconSearch size={14} />
@@ -324,6 +354,7 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
           </div>
         )}
       </div>
+      )}
 
       {/* 列表视图 */}
       {viewMode === "list" && (
@@ -614,24 +645,106 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
                   </div>
                 </div>
 
-                <div style={{ display: "grid", gap: 6, maxHeight: 280, overflowY: "auto" }}>
+                <div style={{ display: "grid", gap: 6, maxHeight: 360, overflowY: "auto" }}>
                   {comments.map((c) => (
-                    <div key={c.id} className="zf-card" style={{ padding: "0.6rem" }}>
-                      <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginBottom: 4 }}>
+                    <div key={c.id} className="zf-card" style={{ padding: "0.6rem", display: "grid", gap: 6 }}>
+                      <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
                         {new Date(c.created_at).toLocaleString()}
                       </div>
-                      <RichMarkdown text={c.body} />
+                      {c.question_json ? (
+                        <StructuredQuestionCard
+                          issueId={drawerIssue.id}
+                          comment={c}
+                          onAnswered={(updated) => {
+                            setComments((prev) =>
+                              prev.map((item) => (item.id === updated.id ? updated : item)),
+                            );
+                            ui.success("已记录结构化澄清答复");
+                          }}
+                          onError={(msg) => ui.error(msg)}
+                        />
+                      ) : (
+                        <RichMarkdown text={c.body} />
+                      )}
                     </div>
                   ))}
                 </div>
 
-                <div style={{ display: "flex", gap: 6 }}>
+                {showQuestionBuilder && (
+                  <div className="zf-card" style={{ padding: "0.6rem", background: "var(--bg-subtle)", display: "grid", gap: 6, fontSize: "0.78rem" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <strong>发起结构化澄清提问卡</strong>
+                      <button type="button" className="zf-btn" style={{ padding: "0.1rem 0.4rem", fontSize: "0.72rem" }} onClick={() => setShowQuestionBuilder(false)}>
+                        <IconX size={12} />
+                      </button>
+                    </div>
+                    <input className="zf-input" placeholder="卡片标题" value={qTitle} onChange={(e) => setQTitle(e.target.value)} />
+                    <input className="zf-input" placeholder="问题描述" value={qPrompt} onChange={(e) => setQPrompt(e.target.value)} />
+                    <input
+                      className="zf-input"
+                      placeholder="选项（英文逗号分隔，如：最小修复, 含重构, 仅测试）"
+                      value={qOptionsRaw}
+                      onChange={(e) => setQOptionsRaw(e.target.value)}
+                    />
+                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                      <button
+                        type="button"
+                        className="zf-btn zf-btn-primary"
+                        style={{ fontSize: "0.76rem" }}
+                        onClick={() => {
+                          const opts = qOptionsRaw
+                            .split(",")
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          if (!qTitle.trim() || !qPrompt.trim() || opts.length === 0) {
+                            ui.error("请填写卡片标题、问题与至少一个选项");
+                            return;
+                          }
+                          void flowExtApi
+                            .addIssueQuestionComment(drawerIssue.id, {
+                              question: {
+                                title: qTitle.trim(),
+                                allow_other: true,
+                                questions: [
+                                  {
+                                    id: "q1",
+                                    label: qPrompt.trim(),
+                                    kind: "single_select",
+                                    required: true,
+                                    options: opts,
+                                  },
+                                ],
+                              },
+                            })
+                            .then(() => {
+                              setShowQuestionBuilder(false);
+                              ui.success("已发布结构化澄清提问卡");
+                              return flowApi.getIssue(drawerIssue.id).then((d) => setComments(d.comments || []));
+                            })
+                            .catch((e) => ui.error(e instanceof Error ? e.message : String(e)));
+                        }}
+                      >
+                        发布提问卡
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                   <input
                     className="zf-input"
+                    style={{ flex: "1 1 200px" }}
                     placeholder="添加协作评论..."
                     value={commentBody}
                     onChange={(e) => setCommentBody(e.target.value)}
                   />
+                  <button
+                    type="button"
+                    className="zf-btn"
+                    onClick={() => setShowQuestionBuilder((v) => !v)}
+                  >
+                    + 提问卡
+                  </button>
                   <button
                     className="zf-btn zf-btn-primary"
                     onClick={() => {

@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { flowApi } from "../api/client";
+import { ApprovalEvidencePanel } from "../components/approvals/ApprovalEvidencePanel";
 import { IconCheck, IconClock } from "../components/ui/Icons";
 import { useUiFeedback } from "../components/ui/ToastProvider";
 import { computePredecessorIds } from "../studio/dagControls";
 import type { I18nDict } from "../i18n/translations";
-import type { ApprovalRecord, WorkflowIr } from "../types/flow";
+import type { ApprovalRecord, InputFieldSpec, WorkflowIr } from "../types/flow";
+import type { ApprovalEvidenceSummary } from "../types/flowExt";
 
 interface Props {
   dict: I18nDict;
@@ -20,11 +22,44 @@ function waitElapsedText(createdAt: string): { label: string; overdue: boolean }
   return { label: `${hours}h ${mins % 60}m`, overdue: hours >= 1 };
 }
 
+function buildInitialInputs(schema: InputFieldSpec[]): Record<string, unknown> {
+  const init: Record<string, unknown> = {};
+  for (const field of schema) {
+    if (field.default !== undefined && field.default !== null) {
+      init[field.name] = field.default;
+    } else if (field.field_type === "boolean") {
+      init[field.name] = false;
+    } else if (field.field_type === "multi_select") {
+      init[field.name] = [];
+    } else {
+      init[field.name] = "";
+    }
+  }
+  return init;
+}
+
+function isApprovalDirty(
+  app: ApprovalRecord,
+  currentInputs: Record<string, unknown> | undefined,
+  feedback: string,
+): boolean {
+  if (feedback.trim().length > 0) return true;
+  const schema = app.input_schema || [];
+  if (schema.length === 0 || !currentInputs) return false;
+  const baseline = buildInitialInputs(schema);
+  return schema.some((field) => {
+    const cur = currentInputs[field.name];
+    if (cur === undefined) return false;
+    return JSON.stringify(cur) !== JSON.stringify(baseline[field.name]);
+  });
+}
+
 export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) {
   const ui = useUiFeedback();
   const [onlyPending, setOnlyPending] = useState(true);
   const [items, setItems] = useState<ApprovalRecord[]>(approvals);
   const [runWorkflowMap, setRunWorkflowMap] = useState<Record<string, WorkflowIr>>({});
+  const [evidenceMap, setEvidenceMap] = useState<Record<string, ApprovalEvidenceSummary>>({});
   const [feedbackMap, setFeedbackMap] = useState<Record<string, string>>({});
   const [rejectMap, setRejectMap] = useState<Record<string, string>>({});
   const [inputMap, setInputMap] = useState<Record<string, Record<string, unknown>>>({});
@@ -59,11 +94,12 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
 
   async function decide(
     app: ApprovalRecord,
-    decision: "approve" | "guide" | "reject" | "submit" | "continue" | "jump",
+    decision: "approve" | "guide" | "reject" | "submit" | "continue" | "jump" | "ignore",
+    rejectToOverride?: string,
   ) {
     let normalizedInputs: Record<string, unknown> | undefined = inputMap[app.id];
     const schema = app.input_schema || [];
-    if (schema.length > 0 && decision !== "reject") {
+    if (schema.length > 0 && decision !== "reject" && decision !== "ignore") {
       const merged: Record<string, unknown> = { ...(inputMap[app.id] || {}) };
       for (const field of schema) {
         const raw = merged[field.name] ?? field.default;
@@ -89,8 +125,8 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
     try {
       await flowApi.decideApproval(app.id, {
         decision,
-        feedback: feedbackMap[app.id] || undefined,
-        reject_to: rejectMap[app.id] || app.reject_to || undefined,
+        feedback: feedbackMap[app.id]?.trim() || undefined,
+        reject_to: rejectToOverride ?? (rejectMap[app.id] || app.reject_to || undefined),
         input_values: normalizedInputs,
         lock_version: app.lock_version,
       });
@@ -102,6 +138,26 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
     } finally {
       setBusyId(null);
     }
+  }
+
+  function resetDraft(app: ApprovalRecord) {
+    setFeedbackMap((m) => ({ ...m, [app.id]: "" }));
+    setInputMap((m) => {
+      const next = { ...m };
+      delete next[app.id];
+      return next;
+    });
+  }
+
+  function primaryDecisionFor(
+    app: ApprovalRecord,
+    dirty: boolean,
+  ): "approve" | "guide" | "submit" | "continue" {
+    const kind = app.interaction_kind || "approval";
+    const schema = app.input_schema || [];
+    if (kind === "input") return "submit";
+    if (kind === "breakpoint") return schema.length > 0 ? "submit" : "continue";
+    return dirty && schema.length === 0 ? "guide" : "approve";
   }
 
   async function handleBatchApprove() {
@@ -165,6 +221,7 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
         items.map((app) => {
           const elapsed = waitElapsedText(app.created_at);
           const wf = runWorkflowMap[app.run_id];
+          const evidence = evidenceMap[app.id];
           const predecessorIds = wf ? computePredecessorIds(wf, app.node_id, true).predecessors : [];
           const candidateNodes = wf
             ? wf.nodes.filter((n) => predecessorIds.includes(n.id))
@@ -172,14 +229,34 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
           const schema = app.input_schema || [];
           const kind = app.interaction_kind || "approval";
           const isPending = app.status === "pending";
+          const feedbackVal = feedbackMap[app.id] || "";
+          const dirty = isApprovalDirty(app, inputMap[app.id], feedbackVal);
+          const primaryDecision = primaryDecisionFor(app, dirty);
+          const turnsExhausted = Boolean(evidence?.turns_exhausted);
+
           return (
-            <div key={app.id} className="zf-card" style={{ display: "grid", gap: "0.7rem" }}>
+            <div
+              key={app.id}
+              className="zf-card"
+              style={{ display: "grid", gap: "0.7rem" }}
+              onKeyDown={(e) => {
+                if (isPending && (e.metaKey || e.ctrlKey) && e.key === "Enter" && busyId !== app.id) {
+                  e.preventDefault();
+                  void decide(app, primaryDecision);
+                }
+              }}
+            >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                 <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                   <span className="zf-badge" style={{ color: "var(--accent-amber)" }}>节点 #{app.node_id}</span>
                   <span className="zf-badge">{kind} · {app.interaction_phase || "before"}</span>
                   <span className="zf-badge">{app.status}</span>
                   <span className="zf-badge">lock v{app.lock_version}</span>
+                  {dirty && isPending && (
+                    <span className="zf-badge" style={{ color: "var(--accent-amber)", borderColor: "var(--accent-amber)" }}>
+                      已编辑 · 将按修改提交
+                    </span>
+                  )}
                   {isPending && (
                     <span
                       className="zf-badge"
@@ -200,6 +277,12 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
               <div style={{ padding: "0.75rem", background: "var(--bg-subtle)", borderRadius: "var(--radius-md)", whiteSpace: "pre-wrap", fontSize: "0.86rem" }}>
                 {app.prompt}
               </div>
+
+              <ApprovalEvidencePanel
+                approvalId={app.id}
+                onOpenRun={onOpenRun}
+                onLoaded={(summary) => setEvidenceMap((prev) => ({ ...prev, [app.id]: summary }))}
+              />
 
               {isPending && schema.length > 0 && (
                 <div style={{ display: "grid", gap: "0.45rem", padding: "0.6rem", borderRadius: 8, border: "1px solid var(--border-subtle)" }}>
@@ -280,8 +363,8 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
                   <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: "0.6rem" }}>
                     <input
                       className="zf-input"
-                      placeholder="审批意见 / Guide 补充要求 / Reject 返工说明"
-                      value={feedbackMap[app.id] || ""}
+                      placeholder="审批意见 / 修订指导 / 返工说明（⌘/Ctrl+Enter 快速提交）"
+                      value={feedbackVal}
                       onChange={(e) => setFeedbackMap((m) => ({ ...m, [app.id]: e.target.value }))}
                     />
                     {candidateNodes.length > 0 ? (
@@ -306,33 +389,93 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
                       />
                     )}
                   </div>
-                  <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-                    {kind === "breakpoint" && (
-                      <button className="zf-btn zf-btn-primary" disabled={busyId === app.id} onClick={() => void decide(app, schema.length > 0 ? "submit" : "continue")}>
-                        {dict.continueBreakpoint}
-                      </button>
-                    )}
-                    {kind === "input" && (
-                      <button className="zf-btn zf-btn-primary" disabled={busyId === app.id} onClick={() => void decide(app, "submit")}>
-                        {dict.submitAndContinue}
-                      </button>
-                    )}
-                    {kind === "approval" && (
+                  <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+                    {turnsExhausted && (
                       <>
-                        <button className="zf-btn zf-btn-primary" disabled={busyId === app.id} onClick={() => void decide(app, "approve")}>
-                          {dict.approve}
+                        <button
+                          className="zf-btn zf-btn-primary"
+                          disabled={busyId === app.id}
+                          onClick={() => void decide(app, "jump", app.node_id)}
+                        >
+                          {dict.retryThisNode}
                         </button>
-                        <button className="zf-btn" disabled={busyId === app.id} onClick={() => void decide(app, "guide")}>
-                          {dict.guide}
+                        <button
+                          className="zf-btn"
+                          disabled={busyId === app.id}
+                          onClick={() => void decide(app, "ignore")}
+                        >
+                          {dict.stopAndSkip}
                         </button>
                       </>
+                    )}
+                    {!turnsExhausted && kind === "breakpoint" && (
+                      <button
+                        className="zf-btn zf-btn-primary"
+                        disabled={busyId === app.id}
+                        onClick={() => void decide(app, primaryDecision)}
+                      >
+                        {dirty ? dict.submitEdit : dict.continueBreakpoint}
+                      </button>
+                    )}
+                    {!turnsExhausted && kind === "input" && (
+                      <button
+                        className="zf-btn zf-btn-primary"
+                        disabled={busyId === app.id}
+                        onClick={() => void decide(app, "submit")}
+                      >
+                        {dirty ? dict.submitEdit : dict.submitAndContinue}
+                      </button>
+                    )}
+                    {!turnsExhausted && kind === "approval" && (
+                      <>
+                        <button
+                          className="zf-btn zf-btn-primary"
+                          disabled={busyId === app.id}
+                          onClick={() => void decide(app, primaryDecision)}
+                        >
+                          {dirty ? dict.submitEdit : dict.approve}
+                        </button>
+                        {dirty && (
+                          <button
+                            className="zf-btn"
+                            disabled={busyId === app.id}
+                            onClick={() => void decide(app, "approve")}
+                          >
+                            {dict.approve}
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {dirty && (
+                      <button
+                        className="zf-btn"
+                        disabled={busyId === app.id}
+                        onClick={() => resetDraft(app)}
+                      >
+                        {dict.resetEdit}
+                      </button>
                     )}
                     {(rejectMap[app.id] || "").trim() && (
                       <button className="zf-btn" disabled={busyId === app.id} onClick={() => void decide(app, "jump")}>
                         {dict.jumpToPredecessor}
                       </button>
                     )}
-                    <button className="zf-btn zf-btn-danger" disabled={busyId === app.id} onClick={() => void decide(app, "reject")}>
+                    {!turnsExhausted && (
+                      <button
+                        className="zf-btn"
+                        disabled={busyId === app.id}
+                        title="优雅跳过此关口并记为 ignored（不视为失败）"
+                        onClick={() => void decide(app, "ignore")}
+                      >
+                        {dict.ignoreApproval}
+                      </button>
+                    )}
+                    <button
+                      className="zf-btn zf-btn-danger"
+                      style={{ marginLeft: "auto" }}
+                      disabled={busyId === app.id}
+                      onClick={() => void decide(app, "reject")}
+                    >
                       {dict.reject}
                     </button>
                   </div>

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { ReviewCommentItem } from "../../utils/reviewComments";
 
 export interface ParsedDiffFile {
   path: string;
@@ -85,12 +86,27 @@ export function buildSimpleLineDiff(oldText: string, newText: string, fileLabel 
 export function DiffViewer({
   diffText,
   emptyLabel = "No changes detected.",
+  comments,
+  onAddComment,
+  onRemoveComment,
 }: {
   diffText: string;
   emptyLabel?: string;
+  comments?: ReviewCommentItem[];
+  onAddComment?: (item: Omit<ReviewCommentItem, "id">) => void;
+  onRemoveComment?: (id: string) => void;
 }) {
   const files = parseUnifiedDiff(diffText);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const [draftTarget, setDraftTarget] = useState<{
+    key: string;
+    filePath: string;
+    side: "old" | "new";
+    lineNumber: number;
+    codeLine: string;
+  } | null>(null);
+  const [draftText, setDraftText] = useState("");
 
   if (files.length === 0) {
     return (
@@ -98,10 +114,26 @@ export function DiffViewer({
     );
   }
 
+  function submitDraft() {
+    if (!draftTarget || !onAddComment) return;
+    const trimmed = draftText.trim();
+    if (!trimmed) return;
+    onAddComment({
+      filePath: draftTarget.filePath,
+      side: draftTarget.side,
+      lineNumber: draftTarget.lineNumber,
+      codeLine: draftTarget.codeLine,
+      text: trimmed,
+    });
+    setDraftText("");
+    setDraftTarget(null);
+  }
+
   return (
     <div style={{ display: "grid", gap: 10 }}>
       {files.map((file, idx) => {
         const isClosed = Boolean(collapsed[file.path]);
+        const fileCommentCount = (comments ?? []).filter((c) => c.filePath === file.path).length;
         return (
           <div
             key={`${file.path}-${idx}`}
@@ -129,7 +161,17 @@ export function DiffViewer({
                 fontFamily: "var(--font-mono)",
               }}
             >
-              <span>{file.path}</span>
+              <span>
+                {file.path}
+                {fileCommentCount > 0 && (
+                  <span
+                    className="zf-badge"
+                    style={{ marginLeft: 8, fontSize: 10, padding: "0 6px", color: "var(--accent-amber)" }}
+                  >
+                    {fileCommentCount} 条批注
+                  </span>
+                )}
+              </span>
               <span style={{ display: "flex", gap: 8, fontSize: 11 }}>
                 <span style={{ color: "var(--status-success)" }}>+{file.additions}</span>
                 <span style={{ color: "var(--status-danger)" }}>-{file.deletions}</span>
@@ -156,41 +198,192 @@ export function DiffViewer({
                           : l.kind === "header"
                             ? "var(--text-muted)"
                             : "var(--text-primary)";
+                  const commentable = l.kind === "add" || l.kind === "del" || l.kind === "ctx";
+                  const side: "old" | "new" = l.kind === "del" ? "old" : "new";
+                  const lineNumber = side === "old" ? (l.oldNum ?? 0) : (l.newNum ?? 0);
+                  const rowKey = `${file.path}:${idx}:${li}`;
+                  const lineComments = commentable && comments
+                    ? comments.filter(
+                        (c) =>
+                          c.filePath === file.path &&
+                          c.side === side &&
+                          c.lineNumber === lineNumber,
+                      )
+                    : [];
+                  const isDraftHere = draftTarget?.key === rowKey;
+                  const showPlus = Boolean(onAddComment && commentable && lineNumber > 0 && hoveredKey === rowKey);
+
                   return (
-                    <div
-                      key={li}
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "42px 42px 1fr",
-                        background: bg,
-                        color,
-                        lineHeight: 1.55,
-                        whiteSpace: "pre",
-                      }}
-                    >
-                      <span
+                    <div key={li}>
+                      <div
+                        onMouseEnter={() => setHoveredKey(rowKey)}
+                        onMouseLeave={() => setHoveredKey((k) => (k === rowKey ? null : k))}
                         style={{
-                          padding: "0 6px",
-                          color: "var(--text-muted)",
-                          opacity: 0.65,
-                          textAlign: "right",
-                          userSelect: "none",
+                          display: "grid",
+                          gridTemplateColumns: onAddComment ? "22px 42px 42px 1fr" : "42px 42px 1fr",
+                          background: bg,
+                          color,
+                          lineHeight: 1.55,
+                          whiteSpace: "pre",
+                          alignItems: "stretch",
                         }}
                       >
-                        {l.oldNum ?? ""}
-                      </span>
-                      <span
-                        style={{
-                          padding: "0 6px",
-                          color: "var(--text-muted)",
-                          opacity: 0.65,
-                          textAlign: "right",
-                          userSelect: "none",
-                        }}
-                      >
-                        {l.newNum ?? ""}
-                      </span>
-                      <span style={{ padding: "0 8px" }}>{l.text || " "}</span>
+                        {onAddComment && (
+                          <span
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              userSelect: "none",
+                            }}
+                          >
+                            {showPlus && (
+                              <button
+                                type="button"
+                                title="在此行添加审查批注"
+                                onClick={() => {
+                                  setDraftTarget({
+                                    key: rowKey,
+                                    filePath: file.path,
+                                    side,
+                                    lineNumber,
+                                    codeLine: l.text.replace(/^[+\- ]/, ""),
+                                  });
+                                  setDraftText("");
+                                }}
+                                style={{
+                                  width: 16,
+                                  height: 16,
+                                  padding: 0,
+                                  lineHeight: 1,
+                                  borderRadius: 4,
+                                  border: "1px solid var(--accent-amber)",
+                                  background: "var(--bg-surface)",
+                                  color: "var(--accent-amber)",
+                                  cursor: "pointer",
+                                  fontSize: 12,
+                                  fontWeight: 700,
+                                }}
+                              >
+                                +
+                              </button>
+                            )}
+                          </span>
+                        )}
+                        <span
+                          style={{
+                            padding: "0 6px",
+                            color: "var(--text-muted)",
+                            opacity: 0.65,
+                            textAlign: "right",
+                            userSelect: "none",
+                          }}
+                        >
+                          {l.oldNum ?? ""}
+                        </span>
+                        <span
+                          style={{
+                            padding: "0 6px",
+                            color: "var(--text-muted)",
+                            opacity: 0.65,
+                            textAlign: "right",
+                            userSelect: "none",
+                          }}
+                        >
+                          {l.newNum ?? ""}
+                        </span>
+                        <span style={{ padding: "0 8px" }}>{l.text || " "}</span>
+                      </div>
+
+                      {lineComments.map((c) => (
+                        <div
+                          key={c.id}
+                          style={{
+                            padding: "5px 12px 5px 46px",
+                            background: "var(--bg-surface)",
+                            borderTop: "1px dashed var(--border-subtle)",
+                            borderBottom: "1px dashed var(--border-subtle)",
+                            fontFamily: "var(--font-sans, inherit)",
+                            fontSize: 12,
+                            display: "flex",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            alignItems: "flex-start",
+                            whiteSpace: "pre-wrap",
+                          }}
+                        >
+                          <span>
+                            <span className="zf-badge" style={{ marginRight: 6, fontSize: 10 }}>
+                              {c.side === "old" ? "旧" : "新"} L{c.lineNumber}
+                            </span>
+                            {c.text}
+                          </span>
+                          {onRemoveComment && (
+                            <button
+                              type="button"
+                              className="zf-btn"
+                              style={{ fontSize: 10, padding: "1px 6px", flexShrink: 0 }}
+                              onClick={() => onRemoveComment(c.id)}
+                            >
+                              删除
+                            </button>
+                          )}
+                        </div>
+                      ))}
+
+                      {isDraftHere && (
+                        <div
+                          style={{
+                            padding: "8px 12px 8px 46px",
+                            background: "var(--bg-subtle)",
+                            borderTop: "1px solid var(--accent-amber)",
+                            borderBottom: "1px solid var(--accent-amber)",
+                            display: "grid",
+                            gap: 6,
+                            fontFamily: "var(--font-sans, inherit)",
+                          }}
+                        >
+                          <textarea
+                            autoFocus
+                            className="zf-textarea"
+                            rows={2}
+                            style={{ fontSize: 12 }}
+                            placeholder={`对 ${file.path} (${side === "old" ? "旧行" : "新行"} L${lineNumber}) 添加批注（⌘/Ctrl+Enter 提交）…`}
+                            value={draftText}
+                            onChange={(e) => setDraftText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                                e.preventDefault();
+                                submitDraft();
+                              } else if (e.key === "Escape") {
+                                setDraftTarget(null);
+                              }
+                            }}
+                          />
+                          <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                            <button
+                              type="button"
+                              className="zf-btn"
+                              style={{ fontSize: 11, padding: "2px 8px" }}
+                              onClick={() => {
+                                setDraftTarget(null);
+                                setDraftText("");
+                              }}
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              className="zf-btn zf-btn-primary"
+                              style={{ fontSize: 11, padding: "2px 8px" }}
+                              disabled={!draftText.trim()}
+                              onClick={submitDraft}
+                            >
+                              添加批注
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

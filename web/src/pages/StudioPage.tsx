@@ -18,6 +18,7 @@ import { useUiFeedback } from "../components/ui/ToastProvider";
 import { WorkflowInspectorDrawer } from "../components/WorkflowInspectorDrawer";
 import type { I18nDict } from "../i18n/translations";
 import { autoLayoutWorkflowIr, syncPositionsToIr, type FlowNodeData } from "../studio/graphCodec";
+import { renameNodeIdAtomically } from "../studio/variableRefs";
 import type {
   AgentRoleRow,
   EdgeCondition,
@@ -470,43 +471,28 @@ export function StudioPage({
 
   function renameSelectedNodeId(newId: string) {
     if (!rawSelectedNodeId || !newId || newId === rawSelectedNodeId) return;
-    const allIds = [...ir.nodes, ...ir.finally_nodes].map((n) => n.id);
-    if (allIds.includes(newId)) {
-      ui.error(`节点 ID "${newId}" 已存在`);
+    const trimmed = newId.trim();
+    if (!/^[a-zA-Z0-9_-]+$/.test(trimmed)) {
+      ui.error("节点 ID 仅支持字母、数字、下划线和连字符");
       return;
     }
+    const allIds = [...ir.nodes, ...ir.finally_nodes].map((n) => n.id);
+    if (allIds.includes(trimmed)) {
+      ui.error(`节点 ID "${trimmed}" 已存在`);
+      return;
+    }
+    let rewriteCount = 0;
     commitIr((prev) => {
-      const swap = (id: string) => (id === rawSelectedNodeId ? newId : id);
-      const mapNode = (n: NodeSpec): NodeSpec => ({
-        ...n,
-        id: swap(n.id),
-        reject_to: n.reject_to ? swap(n.reject_to) : n.reject_to,
-        policy: n.policy
-          ? {
-              ...n.policy,
-              reject_to: n.policy.reject_to ? swap(n.policy.reject_to) : n.policy.reject_to,
-              allowed_jump_targets: n.policy.allowed_jump_targets?.map(swap),
-            }
-          : n.policy,
-      });
-      return {
-        ...prev,
-        nodes: prev.nodes.map(mapNode),
-        finally_nodes: prev.finally_nodes.map(mapNode),
-        edges: prev.edges.map((e) => ({ ...e, source: swap(e.source), target: swap(e.target) })),
-        requirements: prev.requirements?.map((r) =>
-          r.node_id ? { ...r, node_id: swap(r.node_id) } : r,
-        ),
-        metadata: prev.metadata?.preview?.node_id
-          ? {
-              ...prev.metadata,
-              preview: { ...prev.metadata.preview, node_id: swap(prev.metadata.preview.node_id) },
-            }
-          : prev.metadata,
-      };
+      const result = renameNodeIdAtomically(prev, rawSelectedNodeId, trimmed);
+      rewriteCount = result.refRewriteCount;
+      return result.ir;
     });
-    setSelectedNodeId(isFinallySelected ? `finally::${newId}` : newId);
-    ui.success(`节点已重命名为 #${newId}`);
+    setSelectedNodeId(isFinallySelected ? `finally::${trimmed}` : trimmed);
+    ui.success(
+      rewriteCount > 0
+        ? `节点已重命名为 #${trimmed}，同步改写 ${rewriteCount} 处模板引用`
+        : `节点已重命名为 #${trimmed}`,
+    );
   }
 
   function deleteSelectedNode() {
@@ -800,9 +786,33 @@ export function StudioPage({
           <input className="zf-input" style={{ width: 95 }} placeholder="base" value={runBaseBranch} onChange={(e) => setRunBaseBranch(e.target.value)} />
           <input className="zf-input" style={{ width: 115 }} placeholder="work 分支" value={runWorkBranch} onChange={(e) => setRunWorkBranch(e.target.value)} />
           <input className="zf-input" style={{ width: 145 }} value={inputsJson} onChange={(e) => setInputsJson(e.target.value)} placeholder='{"key":"val"}' />
-          <button className="zf-btn zf-btn-primary" disabled={busy} onClick={() => void triggerRun()}>
-            <IconPlay size={13} /> {dict.triggerRun}
-          </button>
+          {(() => {
+            const blockingIssues = (preflight?.issues ?? []).filter((it) => it.severity === "error");
+            const isBlocked = blockingIssues.length > 0;
+            const blockReason = isBlocked
+              ? `存在 ${blockingIssues.length} 项预检阻断错误：${blockingIssues.slice(0, 2).map((i) => i.message).join("；")}`
+              : undefined;
+            return (
+              <button
+                className="zf-btn zf-btn-primary"
+                disabled={busy}
+                aria-disabled={isBlocked || undefined}
+                title={blockReason}
+                style={isBlocked ? { opacity: 0.65 } : undefined}
+                onClick={() => {
+                  if (isBlocked) {
+                    setViewMode("preflight");
+                    ui.error(blockReason || "请先修复预检阻断项");
+                    return;
+                  }
+                  void triggerRun();
+                }}
+              >
+                <IconPlay size={13} /> {dict.triggerRun}
+                {isBlocked ? ` (${blockingIssues.length})` : ""}
+              </button>
+            );
+          })()}
         </div>
       </div>
 
@@ -892,36 +902,61 @@ export function StudioPage({
           ) : (
             <div style={{ display: "grid", gap: 6 }}>
               {preflight.issues.map((it, idx) => (
-                <div
+                <button
+                  type="button"
                   key={idx}
+                  onClick={() => {
+                    if (it.node_id) {
+                      const inFinally = ir.finally_nodes.some((n) => n.id === it.node_id);
+                      setSelectedNodeId(inFinally ? `finally::${it.node_id}` : it.node_id);
+                      setViewMode("split");
+                    }
+                  }}
                   style={{
+                    width: "100%",
+                    textAlign: "left",
                     padding: "0.55rem 0.75rem",
                     borderRadius: 6,
-                    border: "1px solid var(--border-subtle)",
+                    border: it.severity === "error" ? "1px solid var(--status-danger)" : "1px solid var(--border-subtle)",
                     background: "var(--bg-subtle)",
                     display: "flex",
                     justifyContent: "space-between",
                     alignItems: "center",
                     gap: 8,
+                    cursor: it.node_id ? "pointer" : "default",
+                    color: "var(--text-primary)",
                   }}
                 >
-                  <div style={{ fontSize: "0.82rem" }}>
-                    <span className="zf-badge" style={{ marginRight: 6 }}>{it.severity}</span>
-                    <strong>{it.key}</strong> · {it.message}
+                  <div style={{ fontSize: "0.82rem", display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                    <span
+                      className="zf-badge"
+                      style={
+                        it.severity === "error"
+                          ? { color: "var(--status-danger)", borderColor: "var(--status-danger)" }
+                          : { color: "var(--status-warning)", borderColor: "var(--status-warning)" }
+                      }
+                    >
+                      {it.severity}
+                    </span>
+                    {it.code && (
+                      <code className="zf-badge" style={{ fontFamily: "var(--font-mono)", fontSize: "0.7rem" }}>
+                        {it.code}
+                      </code>
+                    )}
+                    {it.field_path && (
+                      <code style={{ fontFamily: "var(--font-mono)", fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                        {it.field_path}
+                      </code>
+                    )}
+                    <strong>{it.key}</strong>
+                    <span>· {it.message}</span>
                   </div>
                   {it.node_id && (
-                    <button
-                      className="zf-btn"
-                      style={{ fontSize: "0.74rem" }}
-                      onClick={() => {
-                        setSelectedNodeId(it.node_id!);
-                        setViewMode("split");
-                      }}
-                    >
-                      画布定位 #{it.node_id}
-                    </button>
+                    <span className="zf-badge" style={{ fontSize: "0.72rem", color: "var(--accent-amber)", flexShrink: 0 }}>
+                      定位 #{it.node_id} →
+                    </span>
                   )}
-                </div>
+                </button>
               ))}
             </div>
           )}
@@ -968,6 +1003,7 @@ export function StudioPage({
       )}
 
       <WorkflowInspectorDrawer
+        ir={ir}
         selectedNode={selectedNode}
         selectedEdge={selectedEdge}
         isFinallySelected={isFinallySelected}

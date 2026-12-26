@@ -30,22 +30,23 @@ pub use repos::{
     ArtifactRow, ArtifactsRepo, AssistantGenerationRow, AssistantMessageRow, AssistantRepo,
     AssistantSessionRow, AuditLogRow, BusinessDomainRow, CapabilityRequestRow,
     CapabilityRequestsRepo, CatalogRepo, CompleteDecisionParams, CredentialSecretRow,
-    CredentialSummaryRow, CredentialsRepo, DomainAssignmentRow, EvalEvolutionRepo,
-    EvolutionFindingRow, EvolutionProposalRow, GovernanceRepo, HostTrustRow, IssueAttachmentRow,
-    IssueCommentRow, IssueRow, IssuesRepo, KnowledgeConnectorRow, KnowledgeRepo, KnowledgeUsageRow,
-    ManagerInterventionRow, ManagerInterventionsRepo, McpServerRow, MrDeliveryRow,
-    NewCapabilityRequestParams, NewInterventionParams, NewSandboxParams, NodeRunRow,
-    NodeSteersRepo, NotificationBotRow, NotificationDeliveryRow, NotificationsRepo, OpsRepo,
-    PreviewsMrsRepo, PricingRepo, ProjectJoinRequestRow, ProjectMemberRow, ProjectRow,
-    ProjectsRepo, RepositoriesRepo, RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow,
-    RunControlFlags, RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow,
-    RunnerRow, RunnerTaskRow, RunnersRepo, RunsRepo, SandboxConsoleFrameRow, SandboxConsoleRepo,
-    SandboxConsoleSessionRow, SandboxEventRow, SandboxEventsRepo, SandboxProfileRow,
-    SandboxProfilesRepo, SandboxRow, SandboxRuntimeMeta, SandboxesRepo, ScheduleExecRow,
-    ScheduleExtRow, SchedulesExtRepo, SharedScheduleTaskRow, SharedScheduleVersionRow,
-    SharedSchedulesRepo, SkillRow, TeamRoomRow, TokensCredsRepo, ToolHubListFilter, ToolHubRepo,
-    ToolHubToolRow, ToolHubVersionRow, UpsertToolHubParams, UserGitCredRow, UserRow, UsersRepo,
-    WebhookRow, WorkflowRevisionRow, WorkflowRow, WorkflowsRepo, WorkspaceOpRow, WorkspaceOpsRepo,
+    CredentialSummaryRow, CredentialsRepo, DecideTriageParams, DomainAssignmentRow,
+    EvalEvolutionRepo, EvolutionFindingRow, EvolutionProposalRow, GovernanceRepo, HostTrustRow,
+    IssueAttachmentRow, IssueCommentRow, IssueRow, IssuesRepo, KnowledgeConnectorRow,
+    KnowledgeRepo, KnowledgeUsageRow, ManagerInterventionRow, ManagerInterventionsRepo,
+    McpServerRow, MrDeliveryRow, NewCapabilityRequestParams, NewInterventionParams,
+    NewSandboxParams, NewTriageIssueParams, NodeRunRow, NodeSteersRepo, NotificationBotRow,
+    NotificationDeliveryRow, NotificationsRepo, OpsRepo, PreviewsMrsRepo, PricingRepo,
+    ProjectJoinRequestRow, ProjectMemberRow, ProjectRow, ProjectsRepo, RepositoriesRepo,
+    RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow, RunControlFlags, RunEvaluationRow,
+    RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow, RunnerRow, RunnerTaskRow, RunnersRepo,
+    RunsRepo, SandboxConsoleFrameRow, SandboxConsoleRepo, SandboxConsoleSessionRow,
+    SandboxEventRow, SandboxEventsRepo, SandboxProfileRow, SandboxProfilesRepo, SandboxRow,
+    SandboxRuntimeMeta, SandboxesRepo, ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo,
+    SharedScheduleTaskRow, SharedScheduleVersionRow, SharedSchedulesRepo, SkillRow, TeamRoomRow,
+    TokensCredsRepo, ToolHubListFilter, ToolHubRepo, ToolHubToolRow, ToolHubVersionRow, TriageRepo,
+    UpsertToolHubParams, UserGitCredRow, UserRow, UsersRepo, WebhookRow, WorkflowRevisionRow,
+    WorkflowRow, WorkflowsRepo, WorkspaceOpRow, WorkspaceOpsRepo,
 };
 
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -116,6 +117,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "017_toolhub_and_capability_requests",
         include_str!("../../../../migrations/017_toolhub_and_capability_requests.sql"),
+    ),
+    (
+        "018_triage_and_question_cards",
+        include_str!("../../../../migrations/018_triage_and_question_cards.sql"),
     ),
 ];
 
@@ -420,5 +425,9 @@ impl PgStorage {
 
     pub fn capability_requests(&self) -> CapabilityRequestsRepo {
         CapabilityRequestsRepo::new(self.pool.clone())
+    }
+
+    pub fn triage(&self) -> TriageRepo {
+        TriageRepo::new(self.pool.clone())
     }
 }

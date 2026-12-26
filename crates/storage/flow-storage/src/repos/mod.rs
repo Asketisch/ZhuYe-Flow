@@ -37,6 +37,7 @@ pub mod shared_schedules;
 pub mod tokens_creds;
 pub mod toolhub;
 mod toolhub_policy;
+pub mod triage;
 pub mod users;
 pub mod workflows;
 pub mod workflows_ops;
@@ -90,6 +91,7 @@ pub use tokens_creds::{HostTrustRow, TokensCredsRepo, UserGitCredRow};
 pub use toolhub::{
     ToolHubListFilter, ToolHubRepo, ToolHubToolRow, ToolHubVersionRow, UpsertToolHubParams,
 };
+pub use triage::{DecideTriageParams, NewTriageIssueParams, TriageRepo};
 pub use users::{ApiTokenRow, UserRow, UsersRepo};
 pub use workflows::{WorkflowRevisionRow, WorkflowRow, WorkflowsRepo};
 pub use workspace_ops::{WorkspaceOpRow, WorkspaceOpsRepo};

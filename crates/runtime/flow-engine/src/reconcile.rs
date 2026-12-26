@@ -129,7 +129,7 @@ pub async fn reconcile_waiting_interactions(
                     .variables
                     .insert("_manager_pending_human".to_string(), json!(st));
             }
-            "approved" | "submitted" | "continued"
+            "approved" | "submitted" | "continued" | "ignored"
                 if already_reconciled_mgr_id.as_deref() != Some(mgr_app_id.as_str()) =>
             {
                 state.variables.insert(
@@ -137,9 +137,10 @@ pub async fn reconcile_waiting_interactions(
                     json!(mgr_app_id),
                 );
                 state.manager_completion_done = true;
-                state
-                    .variables
-                    .insert("_manager_completion_approved".to_string(), json!(true));
+                state.variables.insert(
+                    "_manager_completion_approved".to_string(),
+                    json!(mgr_app.status != "ignored"),
+                );
             }
             "rejected" | "jumped"
                 if already_reconciled_mgr_id.as_deref() != Some(mgr_app_id.as_str()) =>
@@ -437,6 +438,14 @@ pub async fn reconcile_waiting_interactions(
                     t.before_satisfied = true;
                     t.status = NodeRunStatus::Pending;
                 }
+            }
+            (_, "ignored") => {
+                let reason = app
+                    .feedback
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("人工忽略跳过");
+                crate::resume::mark_skipped_node(engine, run, edges, state, node, reason).await?;
             }
             (_, "rejected" | "jumped") => {
                 let reason = app

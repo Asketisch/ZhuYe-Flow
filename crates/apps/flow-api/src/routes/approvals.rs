@@ -89,6 +89,8 @@ pub async fn decide_approval(
     } else {
         crate::authz::require_platform_admin(&auth)?;
     }
+    crate::routes::approvals_evidence::ensure_approval_actor_allowed(&state, &auth, &existing)
+        .await?;
 
     let next_status = match req.decision.as_str() {
         "approve" => "approved",
@@ -97,9 +99,10 @@ pub async fn decide_approval(
         "submit" => "submitted",
         "continue" => "continued",
         "jump" => "jumped",
+        "ignore" => "ignored",
         other => {
             return Err(ApiError::BadRequest(format!(
-                "不支持的交互决策 `{other}`（支持 approve / guide / reject / submit / continue / jump）"
+                "不支持的交互决策 `{other}`（支持 approve / guide / reject / submit / continue / jump / ignore）"
             )));
         }
     };

@@ -195,6 +195,12 @@ const DICTS = {
     toolForgeSubmit: "触发造工具工作流",
     waitingCapabilityBanner: "当前 Run 已挂起等待独立造工具工作流完成审核、测试与发布，发布后将自动热加载工具并唤醒续跑。",
     openForgeRunBtn: "查看造工具 Run",
+    ignoreApproval: "跳过此关口",
+    submitEdit: "提交编辑",
+    resetEdit: "重置草稿",
+    retryThisNode: "重试本节点",
+    stopAndSkip: "停止并跳过",
+    viewTriage: "分诊队列",
   },
   en: {
     brand: "ZhuYe-Flow",
@@ -390,6 +396,12 @@ const DICTS = {
     toolForgeSubmit: "Launch Tool-Forge Workflow",
     waitingCapabilityBanner: "This run is suspended while an independent Tool-Forge workflow reviews, tests, and publishes the required tool. Once published, it will hot-reload and auto-resume.",
     openForgeRunBtn: "Inspect Forge Run",
+    ignoreApproval: "Ignore Gate",
+    submitEdit: "Submit Edit",
+    resetEdit: "Reset Draft",
+    retryThisNode: "Retry Node",
+    stopAndSkip: "Stop & Skip",
+    viewTriage: "Triage",
   },
 } as const;
 

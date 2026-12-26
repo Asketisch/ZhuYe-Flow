@@ -103,6 +103,8 @@ pub enum ApprovalStatus {
     Submitted,
     Continued,
     Jumped,
+    /// 优雅跳过当前等待节点而不记为失败。
+    Ignored,
     Cancelled,
 }
 
@@ -122,6 +124,8 @@ pub enum ApprovalDecision {
     Continue,
     /// 显式跳转到指定前置节点。
     Jump,
+    /// 优雅跳过当前等待节点。
+    Ignore,
 }
 
 /// 三级凭据隔离作用域。
@@ -285,7 +289,32 @@ pub struct PreflightIssue {
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_id: Option<String>,
+    /// 可选：稳定机器可读问题码（如 `orphan_node`、`duplicate_artifact`、`unknown_template_node`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// 可选：节点内触发问题的字段路径（如 `node_prompt`、`config.command`、`artifact_outputs`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_path: Option<String>,
     pub message: String,
+}
+
+impl PreflightIssue {
+    /// 构造常规预检问题项（不含可选问题码与字段路径）。
+    pub fn simple(
+        severity: impl Into<String>,
+        key: impl Into<String>,
+        node_id: Option<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            severity: severity.into(),
+            key: key.into(),
+            node_id,
+            code: None,
+            field_path: None,
+            message: message.into(),
+        }
+    }
 }
 
 /// 工作流启动前预检报告。

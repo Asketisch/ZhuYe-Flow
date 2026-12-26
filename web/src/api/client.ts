@@ -635,7 +635,7 @@ export const flowApi = {
   decideApproval: (
     id: string,
     payload: {
-      decision: "approve" | "guide" | "reject" | "submit" | "continue" | "jump";
+      decision: "approve" | "guide" | "reject" | "submit" | "continue" | "jump" | "ignore";
       feedback?: string;
       reject_to?: string;
       input_values?: Record<string, unknown>;

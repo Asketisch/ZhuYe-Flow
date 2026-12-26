@@ -2,12 +2,15 @@ import { useEffect, useState } from "react";
 import { flowExtApi } from "../api/clientExt";
 import { computePredecessorIds } from "../studio/dagControls";
 import type { ApprovalRecord, InputFieldSpec, RunRecord, WorkflowIr } from "../types/flow";
+import { composeFeedbackWithReview, type ReviewCommentItem } from "../utils/reviewComments";
 import { IconAlert, IconCheck, IconPlay, IconRefresh } from "./ui/Icons";
 
 interface Props {
   run: RunRecord;
   approvals: ApprovalRecord[];
   ir: WorkflowIr;
+  reviewComments?: ReviewCommentItem[];
+  onClearReviewComments?: () => void;
   onDone: () => Promise<void> | void;
   onNotify: { success: (msg: string) => void; error: (msg: string) => void };
 }
@@ -32,12 +35,16 @@ function InteractionCard({
   runId,
   app,
   ir,
+  reviewComments = [],
+  onClearReviewComments,
   onDone,
   onNotify,
 }: {
   runId: string;
   app: ApprovalRecord;
   ir: WorkflowIr;
+  reviewComments?: ReviewCommentItem[];
+  onClearReviewComments?: () => void;
   onDone: () => Promise<void> | void;
   onNotify: { success: (msg: string) => void; error: (msg: string) => void };
 }) {
@@ -45,6 +52,7 @@ function InteractionCard({
   const [values, setValues] = useState<Record<string, unknown>>(() => initialValuesForSchema(schema));
   const [feedback, setFeedback] = useState("");
   const [jumpTarget, setJumpTarget] = useState(app.reject_to || "");
+  const [attachReview, setAttachReview] = useState(true);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -55,6 +63,22 @@ function InteractionCard({
   const { predecessors, distanceMap } = computePredecessorIds(ir, app.node_id, true);
   const kind = app.interaction_kind || "approval";
   const phase = app.interaction_phase || "before";
+  const baseline = initialValuesForSchema(schema);
+  const isDirty =
+    feedback.trim().length > 0 ||
+    (attachReview && reviewComments.length > 0) ||
+    schema.some((f) => JSON.stringify(values[f.name]) !== JSON.stringify(baseline[f.name]));
+
+  const primaryAction: "continue" | "submit" | "approve" | "guide" =
+    kind === "input"
+      ? "submit"
+      : kind === "breakpoint"
+        ? schema.length > 0
+          ? "submit"
+          : "continue"
+        : isDirty && schema.length === 0
+          ? "guide"
+          : "approve";
 
   const collectAndValidateValues = (): Record<string, unknown> | null => {
     const out: Record<string, unknown> = {};
@@ -114,7 +138,7 @@ function InteractionCard({
     return out;
   };
 
-  async function submitAction(action: "continue" | "submit" | "approve" | "guide" | "jump" | "reject") {
+  async function submitAction(action: "continue" | "submit" | "approve" | "guide" | "jump" | "reject" | "ignore") {
     let parsedValues: Record<string, unknown> | undefined;
     if (action === "submit" || (schema.length > 0 && (action === "approve" || action === "continue"))) {
       const checked = collectAndValidateValues();
@@ -125,17 +149,24 @@ function InteractionCard({
       onNotify.error("请先选择要回跳的前置节点");
       return;
     }
+    const mergedFeedback =
+      attachReview && reviewComments.length > 0 && action !== "ignore"
+        ? composeFeedbackWithReview(feedback, reviewComments)
+        : feedback.trim();
     setBusy(true);
     try {
       await flowExtApi.submitNodeInput(runId, app.node_id, {
         action,
         values: parsedValues,
-        feedback: feedback.trim() || undefined,
+        feedback: mergedFeedback || undefined,
         jump_to: action === "jump" || action === "reject" ? jumpTarget || undefined : undefined,
         lock_version: app.lock_version,
       });
       onNotify.success(`节点 ${app.node_id} 已处理 (${action})`);
       setFeedback("");
+      if (attachReview && reviewComments.length > 0 && action !== "ignore") {
+        onClearReviewComments?.();
+      }
       await onDone();
     } catch (e) {
       onNotify.error(e instanceof Error ? e.message : String(e));
@@ -148,6 +179,12 @@ function InteractionCard({
     <div
       className="zf-card"
       style={{ borderColor: "var(--status-warning)", display: "grid", gap: "0.6rem" }}
+      onKeyDown={(e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !busy) {
+          e.preventDefault();
+          void submitAction(primaryAction);
+        }
+      }}
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -164,6 +201,11 @@ function InteractionCard({
             {phase === "after" ? "执行后" : phase === "during" ? "执行中" : "执行前"}
           </span>
           {app.node_attempt && <span className="zf-badge">第 {app.node_attempt} 次</span>}
+          {isDirty && (
+            <span className="zf-badge" style={{ color: "var(--accent-amber)", borderColor: "var(--accent-amber)" }}>
+              已编辑
+            </span>
+          )}
         </div>
         <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
           {new Date(app.created_at).toLocaleString()}
@@ -171,6 +213,33 @@ function InteractionCard({
       </div>
 
       <div style={{ fontSize: "0.86rem", whiteSpace: "pre-wrap" }}>{app.prompt}</div>
+
+      {reviewComments.length > 0 && (
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            padding: "0.4rem 0.6rem",
+            borderRadius: 6,
+            background: "var(--bg-subtle)",
+            border: "1px solid var(--accent-amber)",
+            fontSize: "0.76rem",
+            gap: 8,
+            flexWrap: "wrap",
+          }}
+        >
+          <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <input type="checkbox" checked={attachReview} onChange={(e) => setAttachReview(e.target.checked)} />
+            已附带 <strong>{reviewComments.length}</strong> 条 Diff 行级批注
+          </label>
+          {onClearReviewComments && (
+            <button type="button" className="zf-btn" style={{ fontSize: "0.7rem", padding: "0.1rem 0.45rem" }} onClick={onClearReviewComments}>
+              清空批注
+            </button>
+          )}
+        </div>
+      )}
 
       {schema.length > 0 && (
         <div style={{ display: "grid", gap: "0.5rem", padding: "0.6rem", borderRadius: 8, background: "var(--bg-subtle)" }}>
@@ -261,7 +330,7 @@ function InteractionCard({
         <input
           className="zf-input"
           style={{ flex: "1 1 200px" }}
-          placeholder="审批意见 / 人工引导或回跳说明…"
+          placeholder="审批意见 / 人工引导或回跳说明（⌘/Ctrl+Enter 提交）…"
           value={feedback}
           onChange={(e) => setFeedback(e.target.value)}
         />
@@ -283,9 +352,9 @@ function InteractionCard({
           <button
             className="zf-btn zf-btn-primary"
             disabled={busy}
-            onClick={() => void submitAction(schema.length > 0 ? "submit" : "continue")}
+            onClick={() => void submitAction(primaryAction)}
           >
-            <IconPlay size={13} /> 继续执行
+            <IconPlay size={13} /> {isDirty ? "提交编辑并继续" : "继续执行"}
           </button>
         )}
         {kind === "input" && (
@@ -294,7 +363,7 @@ function InteractionCard({
             disabled={busy}
             onClick={() => void submitAction("submit")}
           >
-            <IconCheck size={13} /> 提交输入并继续
+            <IconCheck size={13} /> {isDirty ? "提交编辑并继续" : "提交输入并继续"}
           </button>
         )}
         {kind === "approval" && (
@@ -302,18 +371,32 @@ function InteractionCard({
             <button
               className="zf-btn zf-btn-primary"
               disabled={busy}
-              onClick={() => void submitAction("approve")}
+              onClick={() => void submitAction(primaryAction)}
             >
-              通过 Approve
+              {isDirty ? "提交编辑 (Guide)" : "通过 Accept"}
             </button>
-            <button
-              className="zf-btn"
-              disabled={busy}
-              onClick={() => void submitAction("guide")}
-            >
-              引导重跑 Guide
-            </button>
+            {isDirty && (
+              <button
+                className="zf-btn"
+                disabled={busy}
+                onClick={() => void submitAction("approve")}
+              >
+                直接通过
+              </button>
+            )}
           </>
+        )}
+        {isDirty && (
+          <button
+            className="zf-btn"
+            disabled={busy}
+            onClick={() => {
+              setValues(initialValuesForSchema(schema));
+              setFeedback("");
+            }}
+          >
+            重置
+          </button>
         )}
         {jumpTarget && (
           <button
@@ -324,6 +407,14 @@ function InteractionCard({
             <IconRefresh size={13} /> 跳转到 {jumpTarget}
           </button>
         )}
+        <button
+          className="zf-btn"
+          disabled={busy}
+          title="优雅跳过此关口并记为 ignored（不视为失败）"
+          onClick={() => void submitAction("ignore")}
+        >
+          跳过
+        </button>
         <button
           className="zf-btn zf-btn-danger"
           disabled={busy}
@@ -337,7 +428,15 @@ function InteractionCard({
 }
 
 /** 渲染当前 Run 所有挂起的断点/输入/审批交互卡片 */
-export function NodeInteractionPanel({ run, approvals, ir, onDone, onNotify }: Props) {
+export function NodeInteractionPanel({
+  run,
+  approvals,
+  ir,
+  reviewComments,
+  onClearReviewComments,
+  onDone,
+  onNotify,
+}: Props) {
   const pendingList = approvals.filter((a) => a.status === "pending");
   if (pendingList.length === 0) return null;
 
@@ -349,6 +448,8 @@ export function NodeInteractionPanel({ run, approvals, ir, onDone, onNotify }: P
           runId={run.id}
           app={app}
           ir={ir}
+          reviewComments={reviewComments}
+          onClearReviewComments={onClearReviewComments}
           onDone={onDone}
           onNotify={onNotify}
         />

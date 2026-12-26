@@ -4,12 +4,15 @@ import type { I18nDict } from "../../i18n/translations";
 import type { ArtifactRecord } from "../../types/flow";
 import type { MacroNodeProgress, NodeDetailResponse } from "../../types/flowExt";
 import { useUiFeedback } from "../ui/ToastProvider";
+import { composeFeedbackWithReview, type ReviewCommentItem } from "../../utils/reviewComments";
 import { AgentTraceTimeline } from "./AgentTraceTimeline";
 
 interface Props {
   dict: I18nDict;
   runId: string;
   node: MacroNodeProgress;
+  reviewComments?: ReviewCommentItem[];
+  onClearReviewComments?: () => void;
   onClose: () => void;
   onOpenSandbox?: (sandboxId: string) => void;
   onInspectArtifact?: (artifact: ArtifactRecord) => void;
@@ -19,6 +22,8 @@ export function NodeDetailDrawer({
   dict,
   runId,
   node,
+  reviewComments = [],
+  onClearReviewComments,
   onClose,
   onOpenSandbox,
   onInspectArtifact,
@@ -29,6 +34,7 @@ export function NodeDetailDrawer({
   const [selectedAttempt, setSelectedAttempt] = useState<number | undefined>(undefined);
   const [subTab, setSubTab] = useState<"trace" | "receipt" | "gate" | "artifacts">("trace");
   const [steerText, setSteerText] = useState("");
+  const [attachReview, setAttachReview] = useState(true);
   const [sendingSteer, setSendingSteer] = useState(false);
 
   async function load(att?: number) {
@@ -55,11 +61,18 @@ export function NodeDetailDrawer({
       : attempts[attempts.length - 1]) ?? null;
 
   async function sendSteer() {
-    if (!steerText.trim()) return;
+    const merged =
+      attachReview && reviewComments.length > 0
+        ? composeFeedbackWithReview(steerText, reviewComments)
+        : steerText.trim();
+    if (!merged) return;
     setSendingSteer(true);
     try {
-      await flowExtApi.steerRunNode(runId, node.node_id, steerText.trim(), selectedAttempt);
+      await flowExtApi.steerRunNode(runId, node.node_id, merged, selectedAttempt);
       setSteerText("");
+      if (attachReview && reviewComments.length > 0) {
+        onClearReviewComments?.();
+      }
       ui.success("已提交运行中引导指令");
       await load(selectedAttempt);
     } catch (e) {
@@ -288,6 +301,40 @@ export function NodeDetailDrawer({
 
       {/* 运行中补充引导（Steering） */}
       <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: "0.6rem", display: "grid", gap: "0.4rem" }}>
+        {reviewComments.length > 0 && (
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              padding: "0.35rem 0.55rem",
+              borderRadius: 6,
+              background: "var(--bg-subtle)",
+              border: "1px solid var(--accent-amber)",
+              fontSize: "0.74rem",
+              gap: 8,
+            }}
+          >
+            <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <input
+                type="checkbox"
+                checked={attachReview}
+                onChange={(e) => setAttachReview(e.target.checked)}
+              />
+              已附带 <strong>{reviewComments.length}</strong> 条 Diff 行级批注
+            </label>
+            {onClearReviewComments && (
+              <button
+                type="button"
+                className="zf-btn"
+                style={{ fontSize: "0.68rem", padding: "0.08rem 0.4rem" }}
+                onClick={onClearReviewComments}
+              >
+                清空批注
+              </button>
+            )}
+          </div>
+        )}
         <div style={{ display: "flex", gap: "0.45rem" }}>
           <input
             className="zf-input"
@@ -296,7 +343,11 @@ export function NodeDetailDrawer({
             onChange={(e) => setSteerText(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && void sendSteer()}
           />
-          <button className="zf-btn zf-btn-primary" disabled={sendingSteer || !steerText.trim()} onClick={() => void sendSteer()}>
+          <button
+            className="zf-btn zf-btn-primary"
+            disabled={sendingSteer || (!steerText.trim() && !(attachReview && reviewComments.length > 0))}
+            onClick={() => void sendSteer()}
+          >
             {dict.nodeSteerSend}
           </button>
         </div>

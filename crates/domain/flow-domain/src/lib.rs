@@ -5,6 +5,7 @@
 
 #![deny(warnings)]
 
+pub mod approval_evidence;
 pub mod cron;
 pub mod executors;
 pub mod git_repo;
@@ -16,6 +17,7 @@ pub mod manager_policy;
 pub mod notify;
 pub mod outbound;
 pub mod preflight;
+pub mod preflight_topology;
 pub mod preview_truncate;
 pub mod pricing;
 pub mod rbac;
@@ -27,8 +29,12 @@ pub mod security;
 pub mod template;
 pub mod toml_codec;
 pub mod toolhub_validation;
+pub mod triage;
 pub mod vault;
 
+pub use approval_evidence::{
+    ApprovalWaitExplanation, approval_allows_actor, build_approval_wait_reason,
+};
 pub use executors::{builtin_executor_catalog, is_supported_executor};
 pub use git_repo::{
     derive_repo_name, generate_work_branch, normalize_work_branch_prefix, validate_branch_name,
@@ -60,6 +66,7 @@ pub use outbound::{
 pub use preflight::{
     ExtendedPreflightInput, run_preflight, run_preflight_extended, run_preflight_with_sandboxes,
 };
+pub use preflight_topology::{check_topology_and_template_refs, extract_node_refs_in_templates};
 pub use preview_truncate::{
     DEFAULT_COMMAND_PREVIEW_BYTES, DEFAULT_TOOL_PREVIEW_BYTES, truncate_head_tail_utf8,
     truncate_preview_utf8,
@@ -93,5 +100,9 @@ pub use toolhub_validation::{
     MAX_COMPOSITE_TOOL_DEPTH, RESERVED_HOST_TOOL_NAMES, check_toolhub_preflight,
     evaluate_capability_request_guard, resolve_bound_toolhub_specs, validate_semver,
     validate_tool_key, validate_toolhub_spec,
+};
+pub use triage::{
+    ExistingIssueDigest, WorkflowDigest, build_triage_suggestions, render_question_markdown,
+    validate_question_spec, validate_triage_decision,
 };
 pub use vault::{CredentialVault, VaultError, mask_secret_preview};

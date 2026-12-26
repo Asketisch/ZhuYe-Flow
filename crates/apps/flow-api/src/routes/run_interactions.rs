@@ -168,6 +168,9 @@ pub async fn submit_node_input(
             ApiError::Conflict(format!("节点 `{node_id}` 当前没有等待处理的交互请求"))
         })?;
 
+    crate::routes::approvals_evidence::ensure_approval_actor_allowed(&state, &auth, &pending)
+        .await?;
+
     let (next_status, decision) = match req.action.as_str() {
         "approve" => ("approved", "approve"),
         "submit" => ("submitted", "submit"),
@@ -175,9 +178,10 @@ pub async fn submit_node_input(
         "guide" => ("guided", "guide"),
         "reject" => ("rejected", "reject"),
         "jump" => ("jumped", "jump"),
+        "ignore" => ("ignored", "ignore"),
         other => {
             return Err(ApiError::BadRequest(format!(
-                "不支持的交互操作 `{other}`（支持 approve / submit / continue / guide / reject / jump）"
+                "不支持的交互操作 `{other}`（支持 approve / submit / continue / guide / reject / jump / ignore）"
             )));
         }
     };

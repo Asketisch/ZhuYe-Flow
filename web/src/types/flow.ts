@@ -560,6 +560,8 @@ export interface PreflightReport {
     severity: string;
     key: string;
     node_id?: string;
+    code?: string;
+    field_path?: string;
     message: string;
   }>;
 }
@@ -704,6 +706,10 @@ export interface IssueCommentRecord {
   issue_id: string;
   author_user_id?: string | null;
   body: string;
+  question_json?: import("./flowExt").StructuredQuestionSpec | null;
+  question_answer_json?: import("./flowExt").StructuredQuestionAnswer | null;
+  question_answered_at?: string | null;
+  question_answered_by?: string | null;
   created_at: string;
 }
 

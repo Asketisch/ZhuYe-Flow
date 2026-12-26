@@ -43,7 +43,10 @@ pub struct UpdateIssueReq {
 
 #[derive(Deserialize)]
 pub struct AddCommentReq {
+    #[serde(default)]
     pub body: String,
+    #[serde(default)]
+    pub question: Option<flow_protocol::StructuredQuestionSpec>,
 }
 
 #[derive(Deserialize)]
@@ -226,13 +229,26 @@ pub async fn add_comment(
         RbacAction::TriggerAndOperateRun,
     )
     .await?;
-    if req.body.trim().is_empty() {
-        return Err(ApiError::BadRequest("评论内容不能为空".to_string()));
-    }
+    let (body, question_json) = if let Some(spec) = req.question.as_ref() {
+        flow_domain::validate_question_spec(spec).map_err(ApiError::BadRequest)?;
+        let fallback_md = if req.body.trim().is_empty() {
+            flow_domain::render_question_markdown(spec)
+        } else {
+            req.body.trim().to_string()
+        };
+        let q_val = serde_json::to_value(spec)
+            .map_err(|e| ApiError::Internal(format!("序列化澄清卡片失败: {e}")))?;
+        (fallback_md, Some(q_val))
+    } else {
+        if req.body.trim().is_empty() {
+            return Err(ApiError::BadRequest("评论内容不能为空".to_string()));
+        }
+        (req.body.trim().to_string(), None)
+    };
     let row = state
         .storage
         .issues()
-        .add_comment(id, Some(auth.user_id), req.body.trim())
+        .add_comment_with_question(id, Some(auth.user_id), &body, question_json.as_ref())
         .await?;
     Ok(Json(serde_json::json!(row)))
 }

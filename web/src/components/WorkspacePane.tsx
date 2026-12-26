@@ -9,6 +9,7 @@ import type {
   WorkspaceTreeEntry,
 } from "../types/flow";
 import { DiffViewer } from "./ui/DiffViewer";
+import type { ReviewCommentItem } from "../utils/reviewComments";
 import {
   IconCheck,
   IconChevronDown,
@@ -25,6 +26,10 @@ import { useUiFeedback } from "./ui/ToastProvider";
 interface Props {
   kind: "run" | "sandbox";
   targetId: string;
+  reviewComments?: ReviewCommentItem[];
+  onAddReviewComment?: (item: Omit<ReviewCommentItem, "id">) => void;
+  onRemoveReviewComment?: (id: string) => void;
+  onClearReviewComments?: () => void;
 }
 
 interface TreeNode {
@@ -79,7 +84,14 @@ function buildFileTree(entries: WorkspaceTreeEntry[]): TreeNode[] {
 
 const TERM_PRESETS = ["git status", "ls -la", "git diff --stat", "pwd"];
 
-export function WorkspacePane({ kind, targetId }: Props) {
+export function WorkspacePane({
+  kind,
+  targetId,
+  reviewComments = [],
+  onAddReviewComment,
+  onRemoveReviewComment,
+  onClearReviewComments,
+}: Props) {
   const ui = useUiFeedback();
   const [subTab, setSubTab] = useState<"files" | "diff" | "terminal">("files");
   const [entries, setEntries] = useState<WorkspaceTreeEntry[]>([]);
@@ -479,9 +491,42 @@ export function WorkspacePane({ kind, targetId }: Props) {
                 ))}
               </div>
             )}
+            {reviewComments.length > 0 && (
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  padding: "0.4rem 0.65rem",
+                  borderRadius: 6,
+                  background: "var(--bg-subtle)",
+                  border: "1px solid var(--accent-amber)",
+                  fontSize: "0.78rem",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span>
+                  已收集 <strong>{reviewComments.length}</strong> 条行级审查批注（可直接切到审批卡片 / 节点 Steering / 回跳弹窗一键附带发送）
+                </span>
+                {onClearReviewComments && (
+                  <button
+                    type="button"
+                    className="zf-btn"
+                    style={{ fontSize: "0.72rem", padding: "0.14rem 0.5rem" }}
+                    onClick={onClearReviewComments}
+                  >
+                    清空批注
+                  </button>
+                )}
+              </div>
+            )}
             <DiffViewer
               diffText={diffSummary.unified_diff}
               emptyLabel="当前工作区干净（无未提交 Diff）。"
+              comments={reviewComments}
+              onAddComment={onAddReviewComment}
+              onRemoveComment={onRemoveReviewComment}
             />
           </div>
           {commits.length > 0 && (

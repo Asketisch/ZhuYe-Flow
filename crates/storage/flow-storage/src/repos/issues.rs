@@ -52,17 +52,36 @@ impl IssueRow {
     }
 }
 
-/// 需求评论行。
+/// 需求评论行（可选附带结构化澄清提问卡片与回答）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IssueCommentRow {
     pub id: Uuid,
     pub issue_id: Uuid,
     pub author_user_id: Option<Uuid>,
     pub body: String,
+    pub question_json: Option<serde_json::Value>,
+    pub question_answer_json: Option<serde_json::Value>,
+    pub question_answered_at: Option<DateTime<Utc>>,
+    pub question_answered_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
 }
 
 const ISSUE_COLS: &str = "id, project_id, seq_num, title, description, status, priority, workflow_id, repository_id, base_branch, latest_run_id, delivery_url, assignee_id, created_by, created_at, updated_at";
+const COMMENT_COLS: &str = "id, issue_id, author_user_id, body, question_json, question_answer_json, question_answered_at, question_answered_by, created_at";
+
+fn comment_from_row(r: &Row) -> IssueCommentRow {
+    IssueCommentRow {
+        id: r.get("id"),
+        issue_id: r.get("issue_id"),
+        author_user_id: r.get("author_user_id"),
+        body: r.get("body"),
+        question_json: r.get("question_json"),
+        question_answer_json: r.get("question_answer_json"),
+        question_answered_at: r.get("question_answered_at"),
+        question_answered_by: r.get("question_answered_by"),
+        created_at: r.get("created_at"),
+    }
+}
 
 /// 需求工作项与评论仓储。
 #[derive(Clone)]
@@ -85,11 +104,13 @@ impl IssuesRepo {
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
+        // 同表隔离：未显式筛选 status 时默认排除 triage 分诊项，避免污染主看板与统计口径。
         let sql = format!(
             r#"
             SELECT {ISSUE_COLS}
             FROM issues
-            WHERE project_id = $1 AND ($2::text IS NULL OR status = $2)
+            WHERE project_id = $1
+              AND (($2::text IS NULL AND status <> 'triage') OR status = $2)
             ORDER BY seq_num DESC
             "#
         );
@@ -297,30 +318,88 @@ impl IssuesRepo {
         author_user_id: Option<Uuid>,
         body: &str,
     ) -> Result<IssueCommentRow, StorageError> {
+        self.add_comment_with_question(issue_id, author_user_id, body, None)
+            .await
+    }
+
+    /// 创建评论（可选携带结构化澄清提问卡片定义）。
+    pub async fn add_comment_with_question(
+        &self,
+        issue_id: Uuid,
+        author_user_id: Option<Uuid>,
+        body: &str,
+        question_json: Option<&serde_json::Value>,
+    ) -> Result<IssueCommentRow, StorageError> {
         let id = Uuid::new_v4();
         let client = self
             .pool
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let sql = format!(
+            r#"
+            INSERT INTO issue_comments (id, issue_id, author_user_id, body, question_json)
+            VALUES ($1, $2, $3, $4, $5)
+            RETURNING {COMMENT_COLS}
+            "#
+        );
         let row = client
             .query_one(
-                r#"
-                INSERT INTO issue_comments (id, issue_id, author_user_id, body)
-                VALUES ($1, $2, $3, $4)
-                RETURNING id, issue_id, author_user_id, body, created_at
-                "#,
-                &[&id, &issue_id, &author_user_id, &body],
+                &sql,
+                &[&id, &issue_id, &author_user_id, &body, &question_json],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(IssueCommentRow {
-            id: row.get("id"),
-            issue_id: row.get("issue_id"),
-            author_user_id: row.get("author_user_id"),
-            body: row.get("body"),
-            created_at: row.get("created_at"),
-        })
+        Ok(comment_from_row(&row))
+    }
+
+    /// 读取单条评论记录（用于鉴权与结构化答复校验）。
+    pub async fn get_comment_by_id(
+        &self,
+        comment_id: Uuid,
+    ) -> Result<Option<IssueCommentRow>, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let sql = format!("SELECT {COMMENT_COLS} FROM issue_comments WHERE id = $1");
+        let row = client
+            .query_opt(&sql, &[&comment_id])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(row.as_ref().map(comment_from_row))
+    }
+
+    /// 提交对结构化澄清卡片的答复。
+    pub async fn answer_question_comment(
+        &self,
+        comment_id: Uuid,
+        answer_json: &serde_json::Value,
+        answered_by: Uuid,
+    ) -> Result<IssueCommentRow, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let sql = format!(
+            r#"
+            UPDATE issue_comments
+            SET question_answer_json = $2,
+                question_answered_at = NOW(),
+                question_answered_by = $3
+            WHERE id = $1 AND question_json IS NOT NULL
+            RETURNING {COMMENT_COLS}
+            "#
+        );
+        let row = client
+            .query_opt(&sql, &[&comment_id, &answer_json, &answered_by])
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        row.as_ref()
+            .map(comment_from_row)
+            .ok_or_else(|| StorageError::NotFound("结构化澄清卡片评论不存在".to_string()))
     }
 
     pub async fn list_comments(
@@ -332,22 +411,13 @@ impl IssuesRepo {
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let sql = format!(
+            "SELECT {COMMENT_COLS} FROM issue_comments WHERE issue_id = $1 ORDER BY created_at ASC"
+        );
         let rows = client
-            .query(
-                "SELECT id, issue_id, author_user_id, body, created_at FROM issue_comments WHERE issue_id = $1 ORDER BY created_at ASC",
-                &[&issue_id],
-            )
+            .query(&sql, &[&issue_id])
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(rows
-            .iter()
-            .map(|r| IssueCommentRow {
-                id: r.get("id"),
-                issue_id: r.get("issue_id"),
-                author_user_id: r.get("author_user_id"),
-                body: r.get("body"),
-                created_at: r.get("created_at"),
-            })
-            .collect())
+        Ok(rows.iter().map(comment_from_row).collect())
     }
 }

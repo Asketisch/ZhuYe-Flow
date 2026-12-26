@@ -2,6 +2,7 @@ import { useRef } from "react";
 import type { I18nDict } from "../../i18n/translations";
 import type { ArtifactRecord, NodeRunRecord, WorkflowIr } from "../../types/flow";
 import type { MacroNodeProgress, RunManagerOverview, RunProgressOverview } from "../../types/flowExt";
+import type { ReviewCommentItem } from "../../utils/reviewComments";
 import { NodeDetailDrawer } from "./NodeDetailDrawer";
 import { SopSwimlaneCard } from "./SopSwimlaneCard";
 
@@ -15,6 +16,8 @@ interface Props {
   runStartedAt?: string | null;
   runFinishedAt?: string | null;
   managerOverview?: RunManagerOverview | null;
+  reviewComments?: ReviewCommentItem[];
+  onClearReviewComments?: () => void;
   onSelectNode: (nodeId: string | null) => void;
   onOpenSandbox?: (sandboxId: string) => void;
   onOpenLogs?: () => void;
@@ -51,6 +54,8 @@ export function RunMacroProgressView({
   runStartedAt,
   runFinishedAt,
   managerOverview,
+  reviewComments,
+  onClearReviewComments,
   onSelectNode,
   onOpenSandbox,
   onOpenLogs,
@@ -307,6 +312,8 @@ export function RunMacroProgressView({
           dict={dict}
           runId={progress.run_id}
           node={selectedNode}
+          reviewComments={reviewComments}
+          onClearReviewComments={onClearReviewComments}
           onClose={() => onSelectNode(null)}
           onOpenSandbox={onOpenSandbox}
           onInspectArtifact={onInspectArtifact}

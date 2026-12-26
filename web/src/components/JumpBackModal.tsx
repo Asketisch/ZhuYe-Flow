@@ -7,23 +7,35 @@ import type {
   WorkspaceJumpPolicy,
 } from "../types/flow";
 import { IconRefresh, IconX } from "./ui/Icons";
+import { composeFeedbackWithReview, type ReviewCommentItem } from "../utils/reviewComments";
 
 interface Props {
   run: RunRecord;
   fromNodeId: string | null;
+  reviewComments?: ReviewCommentItem[];
+  onClearReviewComments?: () => void;
   onClose: () => void;
   onJumped: (deferred: boolean) => Promise<void> | void;
   onError: (msg: string) => void;
 }
 
 /** 跳转到任意拓扑前置节点弹窗：预览将重置的下游子图与 Stale 产物，并支持 Keep / RollbackGit */
-export function JumpBackModal({ run, fromNodeId, onClose, onJumped, onError }: Props) {
+export function JumpBackModal({
+  run,
+  fromNodeId,
+  reviewComments = [],
+  onClearReviewComments,
+  onClose,
+  onJumped,
+  onError,
+}: Props) {
   const anchorNode = fromNodeId || run.workflow_snapshot.workflow.nodes[0]?.id || "";
   const [candidates, setCandidates] = useState<JumpTargetCandidate[]>([]);
   const [loading, setLoading] = useState(true);
   const [targetId, setTargetId] = useState("");
   const [reason, setReason] = useState("人工触发前置节点回跳");
   const [feedback, setFeedback] = useState("");
+  const [attachReview, setAttachReview] = useState(true);
   const [varsJson, setVarsJson] = useState("{}");
   const [workspacePolicy, setWorkspacePolicy] = useState<WorkspaceJumpPolicy>("keep");
   const [pauseMode, setPauseMode] = useState<PauseMode>("after_current");
@@ -83,17 +95,24 @@ export function JumpBackModal({ run, fromNodeId, onClose, onJumped, onError }: P
         return;
       }
     }
+    const mergedFeedback =
+      attachReview && reviewComments.length > 0
+        ? composeFeedbackWithReview(feedback, reviewComments)
+        : feedback.trim();
     setSubmitting(true);
     try {
       const res = await flowExtApi.jumpToNode(run.id, {
         from_node_id: fromNodeId,
         target_node_id: targetId,
         reason: reason.trim() || "人工回跳前置节点",
-        feedback: feedback.trim() || undefined,
+        feedback: mergedFeedback || undefined,
         variables_patch: varsPatch,
         workspace_policy: workspacePolicy,
         pause_mode: pauseMode,
       });
+      if (attachReview && reviewComments.length > 0) {
+        onClearReviewComments?.();
+      }
       await onJumped(res.deferred);
       onClose();
     } catch (e) {
@@ -208,6 +227,40 @@ export function JumpBackModal({ run, fromNodeId, onClose, onJumped, onError }: P
                 onChange={(e) => setReason(e.target.value)}
               />
             </label>
+
+            {reviewComments.length > 0 && (
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  padding: "0.4rem 0.6rem",
+                  borderRadius: 6,
+                  background: "var(--bg-subtle)",
+                  border: "1px solid var(--accent-amber)",
+                  fontSize: "0.76rem",
+                }}
+              >
+                <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={attachReview}
+                    onChange={(e) => setAttachReview(e.target.checked)}
+                  />
+                  已附带 <strong>{reviewComments.length}</strong> 条 Diff 行级批注
+                </label>
+                {onClearReviewComments && (
+                  <button
+                    type="button"
+                    className="zf-btn"
+                    style={{ fontSize: "0.7rem", padding: "0.1rem 0.45rem" }}
+                    onClick={onClearReviewComments}
+                  >
+                    清空批注
+                  </button>
+                )}
+              </div>
+            )}
 
             <label style={{ display: "grid", gap: 4, fontSize: "0.8rem" }}>
               <span>补充人工指引 (写入 human_guidance，可供目标节点消费)</span>

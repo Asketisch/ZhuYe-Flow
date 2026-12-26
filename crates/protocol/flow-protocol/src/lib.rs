@@ -16,6 +16,7 @@ pub mod interaction;
 pub mod ir;
 pub mod manager;
 pub mod observability;
+pub mod p0_collab;
 pub mod run;
 pub mod sandbox;
 pub mod sandbox_ext;
@@ -62,6 +63,11 @@ pub use observability::{
     AgentTraceItem, AgentTraceKind, ChildRunSummary, DispatchReason, FailureReason, GateSummary,
     MacroNodeProgress, NodeContextReceipt, NodePhaseTiming, NodeSteerRecord, RunProgressOverview,
     RunSandboxSummary,
+};
+pub use p0_collab::{
+    ApprovalEvidenceArtifact, ApprovalEvidenceSummary, StructuredQuestionAnswer,
+    StructuredQuestionField, StructuredQuestionSpec, TriageDuplicateCandidate, TriageItemSummary,
+    TriageStatus, TriageSuggestion,
 };
 pub use run::{
     ApprovalDecision, ApprovalStatus, CredentialScope, NodeRunRecord, NodeRunStatus,

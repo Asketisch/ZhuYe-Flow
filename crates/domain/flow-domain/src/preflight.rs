@@ -31,25 +31,21 @@ pub fn run_preflight_with_sandboxes(
     let mut issues = Vec::new();
 
     if let Err(err) = crate::sandbox_policy::validate_sandbox_spec(&ir.sandbox, false) {
-        issues.push(PreflightIssue {
-            severity: "error".to_string(),
-            key: if ir.sandbox.driver.is_empty() {
-                "sandbox".to_string()
-            } else {
-                ir.sandbox.driver.clone()
-            },
-            node_id: None,
-            message: err,
-        });
+        let key = if ir.sandbox.driver.is_empty() {
+            "sandbox"
+        } else {
+            &ir.sandbox.driver
+        };
+        issues.push(PreflightIssue::simple("error", key, None, err));
     }
     for cred_name in ir.sandbox.env.secret_refs.values() {
         if !available_credentials.contains(cred_name) {
-            issues.push(PreflightIssue {
-                severity: "warning".to_string(),
-                key: cred_name.clone(),
-                node_id: None,
-                message: format!("沙箱环境变量引用的凭据 '{cred_name}' 未在当前可用凭据中命中"),
-            });
+            issues.push(PreflightIssue::simple(
+                "warning",
+                cred_name.clone(),
+                None,
+                format!("沙箱环境变量引用的凭据 '{cred_name}' 未在当前可用凭据中命中"),
+            ));
         }
     }
     for node in ir
@@ -62,24 +58,24 @@ pub fn run_preflight_with_sandboxes(
             if let Err(err) =
                 crate::sandbox_policy::validate_sandbox_override(&ir.sandbox, patch, false)
             {
-                issues.push(PreflightIssue {
-                    severity: "error".to_string(),
-                    key: "node.sandbox".to_string(),
-                    node_id: Some(node.id.clone()),
-                    message: err,
-                });
+                issues.push(PreflightIssue::simple(
+                    "error",
+                    "node.sandbox",
+                    Some(node.id.clone()),
+                    err,
+                ));
             }
             for cred_name in patch.env.secret_refs.values() {
                 if !available_credentials.contains(cred_name) {
-                    issues.push(PreflightIssue {
-                        severity: "warning".to_string(),
-                        key: cred_name.clone(),
-                        node_id: Some(node.id.clone()),
-                        message: format!(
+                    issues.push(PreflightIssue::simple(
+                        "warning",
+                        cred_name.clone(),
+                        Some(node.id.clone()),
+                        format!(
                             "节点 '{}' 沙箱覆写引用的凭据 '{cred_name}' 未在可用凭据中命中",
                             node.id
                         ),
-                    });
+                    ));
                 }
             }
         }
@@ -96,34 +92,32 @@ pub fn run_preflight_with_sandboxes(
     {
         match ir.sandbox.mode {
             SandboxMode::Persistent => {
-                issues.push(PreflightIssue {
-                    severity: "warning".to_string(),
-                    key: sbx_ref.to_string(),
-                    node_id: None,
-                    message: format!(
-                        "常驻沙盒 '{sbx_ref}' 尚未建置，触发 Run 时将自动按默认配置初始化"
-                    ),
-                });
+                issues.push(PreflightIssue::simple(
+                    "warning",
+                    sbx_ref,
+                    None,
+                    format!("常驻沙盒 '{sbx_ref}' 尚未建置，触发 Run 时将自动按默认配置初始化"),
+                ));
             }
             SandboxMode::Ephemeral => {
-                issues.push(PreflightIssue {
-                    severity: "error".to_string(),
-                    key: sbx_ref.to_string(),
-                    node_id: None,
-                    message: format!("即用即销毁沙盒指定的种子母版常驻沙盒 '{sbx_ref}' 不存在"),
-                });
+                issues.push(PreflightIssue::simple(
+                    "error",
+                    sbx_ref,
+                    None,
+                    format!("即用即销毁沙盒指定的种子母版常驻沙盒 '{sbx_ref}' 不存在"),
+                ));
             }
         }
     }
 
     for req in &ir.requirements {
         if !available_credentials.contains(&req.key) {
-            issues.push(PreflightIssue {
-                severity: "error".to_string(),
-                key: req.key.clone(),
-                node_id: req.node_id.clone(),
-                message: format!("缺少必要凭据或依赖 '{}': {}", req.label, req.key),
-            });
+            issues.push(PreflightIssue::simple(
+                "error",
+                req.key.clone(),
+                req.node_id.clone(),
+                format!("缺少必要凭据或依赖 '{}': {}", req.label, req.key),
+            ));
         }
     }
 
@@ -138,22 +132,22 @@ pub fn run_preflight_with_sandboxes(
             if let Some(role) = role_ref
                 && !available_roles.contains(role)
             {
-                issues.push(PreflightIssue {
-                    severity: "error".to_string(),
-                    key: role.clone(),
-                    node_id: Some(node.id.clone()),
-                    message: format!("节点 '{}' 引用的角色 '{}' 不存在", node.id, role),
-                });
+                issues.push(PreflightIssue::simple(
+                    "error",
+                    role.clone(),
+                    Some(node.id.clone()),
+                    format!("节点 '{}' 引用的角色 '{}' 不存在", node.id, role),
+                ));
             }
             if let Some(h) = harness.as_deref().filter(|s| !s.trim().is_empty())
                 && !available_harnesses.contains(h)
             {
-                issues.push(PreflightIssue {
-                    severity: "error".to_string(),
-                    key: h.to_string(),
-                    node_id: Some(node.id.clone()),
-                    message: format!("节点 '{}' 指定的 Harness '{}' 未注册", node.id, h),
-                });
+                issues.push(PreflightIssue::simple(
+                    "error",
+                    h,
+                    Some(node.id.clone()),
+                    format!("节点 '{}' 指定的 Harness '{}' 未注册", node.id, h),
+                ));
             }
         }
     }
@@ -162,24 +156,26 @@ pub fn run_preflight_with_sandboxes(
         if let Some(role) = mgr.role_ref.as_deref().filter(|s| !s.trim().is_empty())
             && !available_roles.contains(role)
         {
-            issues.push(PreflightIssue {
-                severity: "error".to_string(),
-                key: role.to_string(),
-                node_id: Some(crate::manager_policy::MANAGER_NODE_ID.to_string()),
-                message: format!("管理 Agent 引用的角色 '{role}' 不存在"),
-            });
+            issues.push(PreflightIssue::simple(
+                "error",
+                role,
+                Some(crate::manager_policy::MANAGER_NODE_ID.to_string()),
+                format!("管理 Agent 引用的角色 '{role}' 不存在"),
+            ));
         }
         if let Some(h) = mgr.harness.as_deref().filter(|s| !s.trim().is_empty())
             && !available_harnesses.contains(h)
         {
-            issues.push(PreflightIssue {
-                severity: "error".to_string(),
-                key: h.to_string(),
-                node_id: Some(crate::manager_policy::MANAGER_NODE_ID.to_string()),
-                message: format!("管理 Agent 指定的 Harness '{h}' 未注册"),
-            });
+            issues.push(PreflightIssue::simple(
+                "error",
+                h,
+                Some(crate::manager_policy::MANAGER_NODE_ID.to_string()),
+                format!("管理 Agent 指定的 Harness '{h}' 未注册"),
+            ));
         }
     }
+
+    crate::preflight_topology::check_topology_and_template_refs(ir, &mut issues);
 
     let has_error = issues.iter().any(|i| i.severity == "error");
     PreflightReport {
@@ -225,48 +221,48 @@ fn check_role_dependencies(
             .filter(|s| !s.is_empty())
         && !input.available_harnesses.contains(default_h)
     {
-        issues.push(PreflightIssue {
-            severity: "error".to_string(),
-            key: default_h.to_string(),
-            node_id: Some(node_id.to_string()),
-            message: format!("{subject_label} 角色 '{role_key}' 默认 Harness '{default_h}' 未注册"),
-        });
+        issues.push(PreflightIssue::simple(
+            "error",
+            default_h,
+            Some(node_id.to_string()),
+            format!("{subject_label} 角色 '{role_key}' 默认 Harness '{default_h}' 未注册"),
+        ));
     }
     if let Some(sks) = input.role_skills.get(role_key) {
         for sk in sks {
             if !input.available_skills.contains(sk) {
-                issues.push(PreflightIssue {
-                    severity: "error".to_string(),
-                    key: sk.clone(),
-                    node_id: Some(node_id.to_string()),
-                    message: format!("{subject_label} 角色 '{role_key}' 依赖的技能 '{sk}' 不存在"),
-                });
+                issues.push(PreflightIssue::simple(
+                    "error",
+                    sk.clone(),
+                    Some(node_id.to_string()),
+                    format!("{subject_label} 角色 '{role_key}' 依赖的技能 '{sk}' 不存在"),
+                ));
             }
         }
     }
     if let Some(mcps) = input.role_mcps.get(role_key) {
         for mk in mcps {
             if !input.available_mcps.contains(mk) {
-                issues.push(PreflightIssue {
-                    severity: "error".to_string(),
-                    key: mk.clone(),
-                    node_id: Some(node_id.to_string()),
-                    message: format!("{subject_label} 角色 '{role_key}' 依赖的 MCP '{mk}' 不存在"),
-                });
+                issues.push(PreflightIssue::simple(
+                    "error",
+                    mk.clone(),
+                    Some(node_id.to_string()),
+                    format!("{subject_label} 角色 '{role_key}' 依赖的 MCP '{mk}' 不存在"),
+                ));
             }
         }
     }
     if let Some(rules) = input.role_rules.get(role_key) {
         for rk in rules {
             if !input.available_rules.contains(rk) {
-                issues.push(PreflightIssue {
-                    severity: "warning".to_string(),
-                    key: rk.clone(),
-                    node_id: Some(node_id.to_string()),
-                    message: format!(
+                issues.push(PreflightIssue::simple(
+                    "warning",
+                    rk.clone(),
+                    Some(node_id.to_string()),
+                    format!(
                         "{subject_label} 角色 '{role_key}' 引用的规则 '{rk}' 未在目录中注册（将作为内联文本提示）"
                     ),
-                });
+                ));
             }
         }
     }
@@ -329,12 +325,12 @@ pub fn run_preflight_extended(input: ExtendedPreflightInput<'_>) -> PreflightRep
         && let Some(repos) = input.available_repositories
         && !repos.contains(repo_ref)
     {
-        report.issues.push(PreflightIssue {
-            severity: "error".to_string(),
-            key: repo_ref.to_string(),
-            node_id: None,
-            message: format!("工作流绑定的代码仓库 '{}' 不存在", repo_ref),
-        });
+        report.issues.push(PreflightIssue::simple(
+            "error",
+            repo_ref,
+            None,
+            format!("工作流绑定的代码仓库 '{}' 不存在", repo_ref),
+        ));
     }
 
     report.ready = !report.issues.iter().any(|i| i.severity == "error");

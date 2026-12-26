@@ -6,9 +6,10 @@ use axum::routing::{delete, get, post, put};
 
 use crate::AppState;
 use crate::routes::{
-    account_settings, assistant, bots_rooms, capability_requests, eval_evolution, governance,
-    knowledge_markets, mcp_tools_ext, previews_issues, pricing, run_interactions, run_manager,
-    run_progress, runners, sandbox_console, sandbox_streams, schedules_ext, toolhub, workspace,
+    account_settings, approvals_evidence, assistant, bots_rooms, capability_requests,
+    eval_evolution, governance, knowledge_markets, mcp_tools_ext, previews_issues, pricing,
+    run_interactions, run_manager, run_progress, runners, sandbox_console, sandbox_streams,
+    schedules_ext, toolhub, triage, workspace,
 };
 
 /// 将个人设置、治理、知识库、市场、通知通道、预览、AI 工作台、评估/进化与 Runners 路由挂载至 `/api/v1`。
@@ -428,6 +429,21 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/assistant/generations/{id}/confirm",
             post(assistant::confirm_generation),
+        )
+        // 审批内联证据包、分诊隔离队列与结构化澄清卡片回答
+        .route(
+            "/approvals/{id}/evidence",
+            get(approvals_evidence::get_approval_evidence),
+        )
+        .route(
+            "/projects/{id}/triage",
+            get(triage::list_triage).post(triage::create_triage),
+        )
+        .route("/triage/{issue_id}", delete(triage::delete_triage))
+        .route("/triage/{issue_id}/decide", post(triage::decide_triage))
+        .route(
+            "/issues/{issue_id}/comments/{comment_id}/answer",
+            post(triage::answer_issue_question),
         )
         // 平台能力清单（MCP / OpenAPI 发现）
         .route("/capabilities", get(mcp_tools_ext::capabilities_manifest))

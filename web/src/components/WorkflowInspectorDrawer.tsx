@@ -1,19 +1,23 @@
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { flowApi } from "../api/client";
 import { computePredecessorIds } from "../studio/dagControls";
+import { collectAvailableVariables } from "../studio/variableRefs";
 import type {
   AgentRoleRow,
   EdgeCondition,
   EdgeSpec,
   HarnessDescriptor,
   NodeSpec,
+  WorkflowIr,
   WorkflowRecord,
 } from "../types/flow";
 import { InteractionSpecEditor } from "./InteractionSpecEditor";
+import { VariablePicker } from "./studio/VariablePicker";
 import { IconMaximize, IconTrash, IconX } from "./ui/Icons";
 import { useUiFeedback } from "./ui/ToastProvider";
 
 interface Props {
+  ir?: WorkflowIr;
   selectedNode: NodeSpec | null;
   selectedEdge: EdgeSpec | null;
   isFinallySelected: boolean;
@@ -30,7 +34,14 @@ interface Props {
   onDeleteEdge: () => void;
 }
 
+function appendVarExpr(current: string, expr: string): string {
+  if (!current) return expr;
+  const needsSpace = !current.endsWith(" ") && !current.endsWith("\n") && !current.endsWith("=");
+  return `${current}${needsSpace ? " " : ""}${expr}`;
+}
+
 export function WorkflowInspectorDrawer({
+  ir,
   selectedNode,
   selectedEdge,
   isFinallySelected,
@@ -52,6 +63,12 @@ export function WorkflowInspectorDrawer({
   const [draftId, setDraftId] = useState("");
   const [editingIdFor, setEditingIdFor] = useState<string | null>(null);
   const [probingHarness, setProbingHarness] = useState(false);
+  const injectTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const variableOptions = useMemo(
+    () => (ir && selectedNode ? collectAvailableVariables(ir, selectedNode.id) : []),
+    [ir, selectedNode?.id],
+  );
 
   async function handleProbeHarness(harnessId: string) {
     setProbingHarness(true);
@@ -476,15 +493,26 @@ export function WorkflowInspectorDrawer({
                 )}
               </div>
               <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <span>节点提示词 (node_prompt，支持 Jinja2 {"{{ inputs.xxx }}"})</span>
-                  <button
-                    className="zf-btn"
-                    style={{ padding: "0.18rem 0.5rem", fontSize: "0.72rem" }}
-                    onClick={() => setPromptModalOpen(true)}
-                  >
-                    <IconMaximize size={12} /> 全屏编辑
-                  </button>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <span>节点提示词 (node_prompt，支持 Jinja2 {"{{ nodes.id.key }}"})</span>
+                  <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                    {variableOptions.length > 0 && (
+                      <VariablePicker
+                        options={variableOptions}
+                        onInsert={(expr) =>
+                          onPatchNode({ node_prompt: appendVarExpr(selectedNode.node_prompt || "", expr) })
+                        }
+                      />
+                    )}
+                    <button
+                      type="button"
+                      className="zf-btn"
+                      style={{ padding: "0.18rem 0.5rem", fontSize: "0.72rem" }}
+                      onClick={() => setPromptModalOpen(true)}
+                    >
+                      <IconMaximize size={12} /> 全屏编辑
+                    </button>
+                  </div>
                 </div>
                 <textarea
                   className="zf-textarea"
@@ -520,15 +548,26 @@ export function WorkflowInspectorDrawer({
 
               {executorKind === "shell" && (
                 <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                     <span>Shell 命令 (config.command)</span>
-                    <button
-                      className="zf-btn"
-                      style={{ padding: "0.18rem 0.5rem", fontSize: "0.72rem" }}
-                      onClick={() => setPromptModalOpen(true)}
-                    >
-                      <IconMaximize size={12} /> 全屏编辑脚本
-                    </button>
+                    <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                      {variableOptions.length > 0 && (
+                        <VariablePicker
+                          options={variableOptions}
+                          onInsert={(expr) =>
+                            setCfg({ command: appendVarExpr(String(cfg.command || ""), expr) })
+                          }
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="zf-btn"
+                        style={{ padding: "0.18rem 0.5rem", fontSize: "0.72rem" }}
+                        onClick={() => setPromptModalOpen(true)}
+                      >
+                        <IconMaximize size={12} /> 全屏编辑脚本
+                      </button>
+                    </div>
                   </div>
                   <textarea
                     className="zf-textarea"
@@ -542,7 +581,7 @@ export function WorkflowInspectorDrawer({
 
               {executorKind === "http" && (
                 <div style={{ display: "grid", gap: "0.45rem" }}>
-                  <div style={{ display: "grid", gridTemplateColumns: "130px 1fr", gap: 6 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "130px 1fr auto", gap: 6, alignItems: "center" }}>
                     <select
                       className="zf-select"
                       value={String(cfg.method || "GET")}
@@ -559,14 +598,43 @@ export function WorkflowInspectorDrawer({
                       value={String(cfg.url || "")}
                       onChange={(e) => setCfg({ url: e.target.value })}
                     />
+                    {variableOptions.length > 0 && (
+                      <VariablePicker
+                        label="URL 变量"
+                        options={variableOptions}
+                        onInsert={(expr) =>
+                          setCfg({ url: `${String(cfg.url || "")}${expr}` })
+                        }
+                      />
+                    )}
                   </div>
-                  <textarea
-                    className="zf-textarea"
-                    rows={2}
-                    placeholder="可选 Request Body (JSON 或文本模板)"
-                    value={typeof cfg.body === "string" ? cfg.body : cfg.body ? JSON.stringify(cfg.body, null, 2) : ""}
-                    onChange={(e) => setCfg({ body: e.target.value })}
-                  />
+                  <div style={{ display: "grid", gap: 4 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <span style={{ fontSize: "0.74rem", color: "var(--text-muted)" }}>可选 Request Body (JSON 或文本模板)</span>
+                      {variableOptions.length > 0 && (
+                        <VariablePicker
+                          label="Body 变量"
+                          options={variableOptions}
+                          onInsert={(expr) => {
+                            const cur =
+                              typeof cfg.body === "string"
+                                ? cfg.body
+                                : cfg.body
+                                  ? JSON.stringify(cfg.body, null, 2)
+                                  : "";
+                            setCfg({ body: appendVarExpr(cur, expr) });
+                          }}
+                        />
+                      )}
+                    </div>
+                    <textarea
+                      className="zf-textarea"
+                      rows={2}
+                      placeholder="可选 Request Body (JSON 或文本模板)"
+                      value={typeof cfg.body === "string" ? cfg.body : cfg.body ? JSON.stringify(cfg.body, null, 2) : ""}
+                      onChange={(e) => setCfg({ body: e.target.value })}
+                    />
+                  </div>
                 </div>
               )}
 
@@ -768,7 +836,19 @@ export function WorkflowInspectorDrawer({
             </label>
           </div>
           <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
-            <span>条件跳过表达式 (skip_condition，例如 inputs.skip_qa)</span>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+              <span>条件跳过表达式 (skip_condition，例如 inputs.skip_qa)</span>
+              {variableOptions.length > 0 && (
+                <VariablePicker
+                  label="插入变量"
+                  options={variableOptions}
+                  onInsert={(expr) => {
+                    const bare = expr.replace(/^\{\{\s*|\s*\}\}$/g, "");
+                    onPatchNode({ skip_condition: appendVarExpr(selectedNode.skip_condition || "", bare) });
+                  }}
+                />
+              )}
+            </div>
             <input
               className="zf-input"
               placeholder="留空表示不跳过"
@@ -977,8 +1057,32 @@ export function WorkflowInspectorDrawer({
             />
           </label>
           <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
-            <span>变量提升 inject_variables (JSON)</span>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+              <span>变量提升 inject_variables (JSON)</span>
+              {variableOptions.length > 0 && (
+                <VariablePicker
+                  label="插入变量"
+                  options={variableOptions}
+                  onInsert={(expr) => {
+                    const el = injectTextareaRef.current;
+                    if (!el) return;
+                    const start = el.selectionStart ?? el.value.length;
+                    const end = el.selectionEnd ?? el.value.length;
+                    const next = `${el.value.slice(0, start)}${expr}${el.value.slice(end)}`;
+                    el.value = next;
+                    el.focus();
+                    try {
+                      const parsed = JSON.parse(next || "{}") as Record<string, unknown>;
+                      onPatchNode({ inject_variables: parsed });
+                    } catch {
+                      // 保留编辑态，失焦时再同步合法 JSON
+                    }
+                  }}
+                />
+              )}
+            </div>
             <textarea
+              ref={injectTextareaRef}
               className="zf-textarea"
               rows={5}
               style={{ fontFamily: "var(--font-mono)", fontSize: "0.76rem" }}

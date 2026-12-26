@@ -436,26 +436,26 @@ pub fn check_toolhub_preflight(
                     if let Some(spec) = available_tools.get(key) {
                         for sec in &spec.required_secrets {
                             if !available_credentials.contains(sec) {
-                                issues.push(PreflightIssue {
-                                    severity: "warning".to_string(),
-                                    key: sec.clone(),
-                                    node_id: Some(node.id.clone()),
-                                    message: format!(
+                                issues.push(PreflightIssue::simple(
+                                    "warning",
+                                    sec.clone(),
+                                    Some(node.id.clone()),
+                                    format!(
                                         "ToolHub 工具 '{key}' 声明的凭据 '{sec}' 未在当前可用凭据中命中"
                                     ),
-                                });
+                                ));
                             }
                         }
                     } else {
-                        issues.push(PreflightIssue {
-                            severity: "error".to_string(),
-                            key: key.to_string(),
-                            node_id: Some(node.id.clone()),
-                            message: format!(
+                        issues.push(PreflightIssue::simple(
+                            "error",
+                            key.to_string(),
+                            Some(node.id.clone()),
+                            format!(
                                 "节点 '{}' 引用的 ToolHub 工具 '{key}' 未在项目/平台目录中发布",
                                 node.id
                             ),
-                        });
+                        ));
                     }
                 }
             }
@@ -467,15 +467,15 @@ pub fn check_toolhub_preflight(
                     }
                     let key = s.split('@').next().unwrap_or(s).trim();
                     if !available_tools.contains_key(key) {
-                        issues.push(PreflightIssue {
-                            severity: "warning".to_string(),
-                            key: key.to_string(),
-                            node_id: Some(node.id.clone()),
-                            message: format!(
+                        issues.push(PreflightIssue::simple(
+                            "warning",
+                            key.to_string(),
+                            Some(node.id.clone()),
+                            format!(
                                 "Agent 节点 '{}' 显式引用的 ToolHub 工具 '{key}' 尚未发布",
                                 node.id
                             ),
-                        });
+                        ));
                     }
                 }
             }

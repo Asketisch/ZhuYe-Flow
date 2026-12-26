@@ -12,6 +12,7 @@ import { RichMarkdown } from "../components/ui/RichMarkdown";
 import { useUiFeedback } from "../components/ui/ToastProvider";
 import { WorkspacePane } from "../components/WorkspacePane";
 import { toggleRuntimeBreakpoint } from "../studio/dagControls";
+import { useReviewComments } from "../utils/reviewComments";
 import type { I18nDict } from "../i18n/translations";
 import type {
   ApprovalRecord,
@@ -61,6 +62,7 @@ export function RunInspectorPage({
   onRefresh,
 }: Props) {
   const ui = useUiFeedback();
+  const reviewState = useReviewComments(selectedRunId);
   const [run, setRun] = useState<RunRecord | null>(null);
   const [nodeRuns, setNodeRuns] = useState<NodeRunRecord[]>([]);
   const [artifacts, setArtifacts] = useState<ArtifactRecord[]>([]);
@@ -628,6 +630,8 @@ export function RunInspectorPage({
               run={run}
               approvals={approvals}
               ir={run.workflow_snapshot.workflow}
+              reviewComments={reviewState.comments}
+              onClearReviewComments={reviewState.clearComments}
               onDone={async () => {
                 await loadDetail(run.id);
                 onRefresh();
@@ -737,6 +741,8 @@ export function RunInspectorPage({
               <JumpBackModal
                 run={run}
                 fromNodeId={jumpModalFromNode}
+                reviewComments={reviewState.comments}
+                onClearReviewComments={reviewState.clearComments}
                 onClose={() => setJumpModalFromNode(undefined)}
                 onJumped={async (deferred) => {
                   ui.success(deferred ? "已登记延迟跳转请求，将在当前节点暂停后回跳" : "已重置下游子图并入队重跑");
@@ -787,6 +793,8 @@ export function RunInspectorPage({
                 runStartedAt={run.started_at}
                 runFinishedAt={run.finished_at}
                 managerOverview={managerOverview}
+                reviewComments={reviewState.comments}
+                onClearReviewComments={reviewState.clearComments}
                 onSelectNode={(nid) => setDrawerNodeId(nid)}
                 onOpenSandbox={onOpenSandbox}
                 onOpenLogs={() => void downloadLogsAuthorized()}
@@ -872,7 +880,14 @@ export function RunInspectorPage({
                   {dict.workspaceDestroyedHint}
                 </div>
               ) : (
-                <WorkspacePane kind="run" targetId={run.id} />
+                <WorkspacePane
+                  kind="run"
+                  targetId={run.id}
+                  reviewComments={reviewState.comments}
+                  onAddReviewComment={reviewState.addComment}
+                  onRemoveReviewComment={reviewState.removeComment}
+                  onClearReviewComments={reviewState.clearComments}
+                />
               )
             )}
 

@@ -4,6 +4,7 @@
 pub mod account_settings;
 pub mod analytics;
 pub mod approvals;
+pub mod approvals_evidence;
 pub mod assets_extra;
 pub mod assistant;
 pub mod assistant_drafts;
@@ -38,5 +39,6 @@ pub mod sandbox_streams;
 pub mod sandboxes;
 pub mod schedules_ext;
 pub mod toolhub;
+pub mod triage;
 pub mod workflows;
 pub mod workspace;

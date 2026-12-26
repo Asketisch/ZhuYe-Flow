@@ -826,4 +826,110 @@ export interface CapabilityRequestItem {
   updated_at: string;
 }
 
+// ── P0 协同增强：审批证据包、分诊隔离队列与结构化澄清卡片 ────────────────────
+export interface ApprovalEvidenceArtifact {
+  id: string;
+  name: string;
+  relative_path: string;
+  media_type: string;
+  size_bytes: number;
+  is_html_preview: boolean;
+  preview_url: string;
+}
 
+export interface ApprovalEvidenceSummary {
+  approval_id: string;
+  run_id: string;
+  node_id: string;
+  node_title: string;
+  run_status: string;
+  workflow_name: string;
+  interaction_kind: string;
+  interaction_phase: string;
+  wait_reason: string;
+  upstream_nodes?: string[];
+  next_on_approve?: string[];
+  next_on_reject?: string | null;
+  turns_exhausted: boolean;
+  gate_summary?: string | null;
+  gate_findings?: Array<{
+    code?: string;
+    severity?: string;
+    file?: string;
+    line?: number;
+    message: string;
+  }>;
+  artifacts?: ApprovalEvidenceArtifact[];
+  preview_url?: string | null;
+  source_issue_seq?: number | null;
+  clarification_comment_count?: number | null;
+  has_workspace_diff: boolean;
+  git_head_sha?: string | null;
+  work_branch?: string | null;
+}
+
+export interface TriageDuplicateCandidate {
+  issue_id: string;
+  seq_num: number;
+  title: string;
+  status: string;
+  score: number;
+  reason: string;
+}
+
+export interface TriageSuggestion {
+  suggested_priority?: string | null;
+  priority_reason?: string | null;
+  suggested_workflow_id?: string | null;
+  suggested_workflow_name?: string | null;
+  workflow_reason?: string | null;
+  suggested_labels?: string[];
+  duplicate_candidates?: TriageDuplicateCandidate[];
+  confidence: number;
+  rationale: string;
+}
+
+export interface TriageItemSummary {
+  issue_id: string;
+  project_id: string;
+  seq_num: number;
+  title: string;
+  description: string;
+  priority: string;
+  issue_status: string;
+  workflow_id?: string | null;
+  repository_id?: string | null;
+  base_branch?: string | null;
+  triage_status: "pending" | "accepted" | "declined" | "snoozed" | "duplicate" | string;
+  source: string;
+  external_ref?: string | null;
+  duplicate_of_issue_id?: string | null;
+  snoozed_until?: string | null;
+  suggestions: TriageSuggestion;
+  decided_by?: string | null;
+  decided_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StructuredQuestionField {
+  id: string;
+  label: string;
+  kind: "single_select" | "multi_select" | "text" | "boolean";
+  required?: boolean;
+  options?: string[];
+  placeholder?: string | null;
+  description?: string | null;
+}
+
+export interface StructuredQuestionSpec {
+  title: string;
+  summary?: string | null;
+  allow_other?: boolean;
+  questions: StructuredQuestionField[];
+}
+
+export interface StructuredQuestionAnswer {
+  answers: Record<string, unknown>;
+  note?: string | null;
+}

@@ -536,7 +536,7 @@ export const flowExtApi = {
     runId: string,
     nodeId: string,
     payload: {
-      action: "continue" | "submit" | "approve" | "guide" | "jump" | "reject";
+      action: "continue" | "submit" | "approve" | "guide" | "jump" | "reject" | "ignore";
       values?: Record<string, unknown>;
       feedback?: string;
       jump_to?: string;
@@ -804,4 +804,69 @@ export const flowExtApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  // ── P0：审批内联证据包、分诊隔离队列与结构化澄清卡片 ────────────────────────
+  getApprovalEvidence: (approvalId: string) =>
+    apiFetch<import("../types/flowExt").ApprovalEvidenceSummary>(
+      `/approvals/${approvalId}/evidence`,
+    ),
+  listTriage: (projectId: string, status?: string) =>
+    apiFetch<{ items: import("../types/flowExt").TriageItemSummary[] }>(
+      `/projects/${projectId}/triage${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+    ),
+  createTriage: (
+    projectId: string,
+    payload: {
+      title: string;
+      description?: string;
+      priority?: string;
+      workflow_id?: string | null;
+      repository_id?: string | null;
+      base_branch?: string | null;
+      source?: string;
+      external_ref?: string;
+    },
+  ) =>
+    apiFetch<import("../types/flowExt").TriageItemSummary>(`/projects/${projectId}/triage`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  decideTriage: (
+    issueId: string,
+    payload: {
+      action: "accept" | "decline" | "snooze" | "duplicate" | "reopen";
+      target_status?: "backlog" | "todo";
+      duplicate_of_issue_id?: string | null;
+      snoozed_until?: string | null;
+      apply_workflow_id?: string | null;
+      apply_priority?: string | null;
+      dispatch_now?: boolean;
+    },
+  ) =>
+    apiFetch<{
+      item: import("../types/flowExt").TriageItemSummary;
+      dispatched_run_id?: string | null;
+    }>(`/triage/${issueId}/decide`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteTriage: (issueId: string) =>
+    apiFetch<{ deleted: boolean }>(`/triage/${issueId}`, { method: "DELETE" }),
+  addIssueQuestionComment: (
+    issueId: string,
+    payload: { body?: string; question: import("../types/flowExt").StructuredQuestionSpec },
+  ) =>
+    apiFetch<import("../types/flow").IssueCommentRecord>(`/issues/${issueId}/comments`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  answerIssueQuestion: (
+    issueId: string,
+    commentId: string,
+    payload: import("../types/flowExt").StructuredQuestionAnswer,
+  ) =>
+    apiFetch<import("../types/flow").IssueCommentRecord>(
+      `/issues/${issueId}/comments/${commentId}/answer`,
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
 };

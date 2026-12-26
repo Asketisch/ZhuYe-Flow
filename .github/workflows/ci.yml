@@ -22,14 +22,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
-          version: 10
+          version: 12.21.0
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
+      - name: Rust format check
+        run: cargo fmt --all -- --check
       - name: Repo static policy check
         run: python3 tests/static/check_repo.py
       - name: E2E helper unit tests
@@ -70,11 +72,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Workspace clippy (own crates)
         run: >
-          cargo clippy
+          cargo clippy --no-deps
           -p flow-protocol -p flow-domain -p flow-storage
           -p flow-harness -p flow-nodes -p flow-engine
           -p flow-api -p flow-worker -p zhuye-flow -p flow-gate-mcp
-          --all-targets
+          --all-targets -- -D warnings
       - name: Unit tests (own crates)
         run: >
           cargo test
@@ -88,3 +90,4 @@ jobs:
           cargo test -p flow-storage --lib blob_store
           cargo test -p flow-nodes --lib http
           cargo test -p zhuye-flow --test security_rbac_matrix_e2e
+          cargo test -p zhuye-flow --test security_rbac_matrix_ext_e2e

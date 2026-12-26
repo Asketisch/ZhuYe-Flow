@@ -306,6 +306,8 @@ BASE_URL="http://127.0.0.1:${API_PORT}"
 export ZHUYE_FLOW_DEV_MODE=true
 export ZHUYE_FLOW_ALLOW_SIGNUP=true
 export ZHUYE_FLOW_ALLOW_PRIVATE_HTTP=true
+# 离线 E2E 需直连宿主机 Fake LLM 与包装的伪装外部 CLI，显式指定默认驱动为 passthrough（生产代码保持 fail-closed）。
+export ZHUYE_FLOW_DEFAULT_SANDBOX_DRIVER="${ZHUYE_FLOW_DEFAULT_SANDBOX_DRIVER:-passthrough}"
 if [[ "$SPLIT_PROCS" == "true" ]]; then
   "$ZHUYE_FLOW_BIN" api \
     --dev \

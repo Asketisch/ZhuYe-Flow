@@ -41,8 +41,8 @@ test("W1: 注册登录 + Studio 双向编排（含管理 Agent 配置同步 TOML
   await expect(page.getByText(/已发布修订/)).toBeVisible();
 
   await page.getByRole("button", { name: "触发运行" }).click();
-  // 应自动跳转到 RunInspector 视图并显示实时事件 Tab
-  await expect(page.getByRole("button", { name: /实时事件与轨迹/ })).toBeVisible();
+  // 应自动跳转到 RunInspector 视图并显示大节点进度 Tab
+  await expect(page.getByRole("button", { name: /大节点进度/ })).toBeVisible();
 
   guard.assertZeroErrors();
 });

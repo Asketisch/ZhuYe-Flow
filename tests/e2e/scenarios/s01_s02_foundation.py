@@ -139,6 +139,19 @@ def scenario_s2_auth_rbac_and_git_repo(ctx: E2EContext) -> None:
     subprocess.run(["git", "add", "."], cwd=git_src, check=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=git_src, check=True, capture_output=True)
 
+    # 安全红线：非平台管理员不得注册宿主机本地路径或 file:// 仓库
+    ctx.api.raw(
+        "POST",
+        f"/api/v1/projects/{pid}/repositories",
+        {
+            "name": "blocked-local-repo",
+            "repo_url": str(git_src),
+            "default_branch": "main",
+            "work_branch_prefix": "flow/",
+        },
+        token=dev_jwt,
+        expected=400,
+    )
     repo = ctx.api.json(
         "POST",
         f"/api/v1/projects/{pid}/repositories",
@@ -148,7 +161,7 @@ def scenario_s2_auth_rbac_and_git_repo(ctx: E2EContext) -> None:
             "default_branch": "main",
             "work_branch_prefix": "flow/",
         },
-        token=dev_jwt,
+        token=admin_jwt,
     )
     repo_id = repo["id"]
     verified = ctx.api.json(

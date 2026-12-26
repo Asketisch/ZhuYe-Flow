@@ -19,8 +19,9 @@ export function attachZeroErrorGuard(page: Page): ErrorGuard {
     if (msg.type() !== "error") return;
     const text = msg.text();
     const locUrl = msg.location()?.url || "";
-    // 仅忽略浏览器对 favicon.ico 的默认探测 404，其余任何 console.error 均严格拦截
+    // 仅忽略浏览器对 favicon.ico 的默认探测 404，以及首屏未登录探测 HttpOnly 会话的 /api/v1/auth/me 401
     if (text.includes("favicon.ico") || locUrl.endsWith("/favicon.ico")) return;
+    if (text.includes("401") && locUrl.endsWith("/api/v1/auth/me")) return;
     consoleErrors.push(locUrl ? `${text} (${locUrl})` : text);
   });
 

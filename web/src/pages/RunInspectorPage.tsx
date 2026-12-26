@@ -810,7 +810,17 @@ export function RunInspectorPage({
               />
             )}
 
-            {activeTab === "workspace" && <WorkspacePane kind="run" targetId={run.id} />}
+            {activeTab === "workspace" && (
+              sandbox?.status === "destroyed" ||
+              (sandbox?.mode === "ephemeral" &&
+                (run.status === "succeeded" || run.status === "failed" || run.status === "cancelled")) ? (
+                <div className="zf-card" style={{ color: "var(--text-muted)", fontSize: "0.86rem" }}>
+                  {dict.workspaceDestroyedHint}
+                </div>
+              ) : (
+                <WorkspacePane kind="run" targetId={run.id} />
+              )
+            )}
 
             {activeTab === "artifacts" && (
               <div style={{ display: "grid", gridTemplateColumns: "310px 1fr", gap: "0.75rem" }}>

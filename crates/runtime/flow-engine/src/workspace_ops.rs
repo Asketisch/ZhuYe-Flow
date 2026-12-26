@@ -428,13 +428,10 @@ async fn resolve_run_workspace(
         return Err("当前 Run 工作区尚未初始化或已被销毁".to_string());
     }
 
-    let mut active = sbx_row
+    let mut spec = sbx_row
         .as_ref()
         .and_then(|r| serde_json::from_value::<SandboxSpec>(r.spec_json.clone()).ok())
-        .map_or_else(
-            || ActiveSandbox::from_spec(&SandboxSpec::default(), &ws_dir),
-            |spec| ActiveSandbox::from_spec(&spec, &ws_dir),
-        );
+        .unwrap_or_default();
     if let Some(ref row) = sbx_row {
         if row.driver == "docker"
             && matches!(row.status.as_str(), "stopped" | "destroyed" | "paused")
@@ -445,6 +442,13 @@ async fn resolve_run_workspace(
                 row.status
             ));
         }
+        // 修复原因：spec_json.driver 仍保留声明值（如 auto），须以实际解析落库的 row.driver 重建 ActiveSandbox。
+        if !row.driver.trim().is_empty() && row.driver != "auto" {
+            spec.driver = row.driver.clone();
+        }
+    }
+    let mut active = ActiveSandbox::from_spec(&spec, &ws_dir);
+    if let Some(ref row) = sbx_row {
         active.container_name = row.container_name.clone();
     }
     let env = engine.resolve_env_secrets(&run).await.unwrap_or_default();
@@ -470,14 +474,17 @@ async fn resolve_sandbox_workspace(
     if !ws.exists() {
         return Err("沙盒工作区目录不存在或已清理".to_string());
     }
-    let spec: SandboxSpec = serde_json::from_value(row.spec_json.clone()).unwrap_or_default();
-    let mut active = ActiveSandbox::from_spec(&spec, &ws);
+    let mut spec: SandboxSpec = serde_json::from_value(row.spec_json.clone()).unwrap_or_default();
     if row.driver == "docker" && matches!(row.status.as_str(), "stopped" | "destroyed" | "paused") {
         return Err(format!(
             "Docker 沙箱当前处于 `{}` 状态，已拒绝回退宿主机操作",
             row.status
         ));
     }
+    if !row.driver.trim().is_empty() && row.driver != "auto" {
+        spec.driver = row.driver.clone();
+    }
+    let mut active = ActiveSandbox::from_spec(&spec, &ws);
     active.container_name = row.container_name;
     Ok((ws, active))
 }

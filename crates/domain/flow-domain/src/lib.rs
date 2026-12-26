@@ -21,6 +21,8 @@ pub mod preflight_topology;
 pub mod preview_truncate;
 pub mod pricing;
 pub mod rbac;
+pub mod roadmap_collab;
+pub mod roadmap_runtime;
 pub mod run_eval;
 pub mod sandbox_policy;
 pub mod sandbox_validation;
@@ -76,6 +78,14 @@ pub use pricing::{
     project_cost_line,
 };
 pub use rbac::{PlatformRole, ProjectRole, RbacAction, check_project_permission};
+pub use roadmap_collab::{
+    apply_graph_patch_ops, compute_routing_role_fingerprints, detect_routing_role_drift,
+    extract_entity_references, intersect_actor_scopes,
+};
+pub use roadmap_runtime::{
+    PosteriorSample, compute_beta_binomial_score, compute_partial_execution_set,
+    hash_checkpoint_state, runner_satisfies_capabilities, should_quarantine_callback,
+};
 pub use run_eval::{ComputedRunEval, RunEvalInput, compute_run_evaluation};
 pub use sandbox_policy::{
     apply_sandbox_patch, compute_sandbox_spec_hash, domain_matches_allowlist, is_blocked_ip,

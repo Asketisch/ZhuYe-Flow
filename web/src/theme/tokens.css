@@ -35,6 +35,13 @@
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
+  --border-alpha-sm: rgba(255, 255, 255, 0.05);
+  --border-alpha-md: rgba(255, 255, 255, 0.08);
+  --border-alpha-lg: rgba(255, 255, 255, 0.12);
+  --surface-row: #141414;
+  --surface-popup: #1e1e1e;
+  --z-drawer: 401;
+  --z-modal: 1000;
   --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03), 0 8px 24px rgba(0, 0, 0, 0.42);
 }
 

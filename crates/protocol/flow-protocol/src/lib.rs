@@ -17,12 +17,19 @@ pub mod ir;
 pub mod manager;
 pub mod observability;
 pub mod p0_collab;
+pub mod roadmap;
 pub mod run;
 pub mod sandbox;
 pub mod sandbox_ext;
 pub mod toolhub;
 pub mod toolhub_governance;
 pub mod workspace;
+
+pub use roadmap::{
+    ActorAssigneeType, BetaBinomialScore, ClaimOutcome, ClaimReason, CommentEntryKind,
+    DebugRunOptions, ForkRunSpec, GraphPatchOp, OMITTED_SCRIPT_PLACEHOLDER, ParsedEntityRef,
+    RUNNER_CAP_ACP, RUNNER_CAP_DOCKER_EXEC, RUNNER_CAP_EGRESS_PROXY, RUNNER_CAP_WORKTREE, RunKind,
+};
 
 pub use assistant::{
     AssistantActivityEvent, AssistantAssetRef, AssistantChatRequest, AssistantPermissionMode,

@@ -201,6 +201,12 @@ const DICTS = {
     retryThisNode: "重试本节点",
     stopAndSkip: "停止并跳过",
     viewTriage: "分诊队列",
+    viewCycles: "迭代与模块",
+    domainInbox: "工作台",
+    domainWork: "项目协作",
+    domainBuild: "构建运行",
+    domainAssets: "资产市场",
+    domainSystem: "运维治理",
   },
   en: {
     brand: "ZhuYe-Flow",
@@ -402,6 +408,12 @@ const DICTS = {
     retryThisNode: "Retry Node",
     stopAndSkip: "Stop & Skip",
     viewTriage: "Triage",
+    viewCycles: "Cycles & Modules",
+    domainInbox: "Inbox",
+    domainWork: "Work",
+    domainBuild: "Build",
+    domainAssets: "Assets",
+    domainSystem: "System",
   },
 } as const;
 

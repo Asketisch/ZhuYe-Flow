@@ -7,6 +7,7 @@ pub mod authz;
 pub mod error;
 pub mod outbound_http;
 pub mod router_ext;
+pub mod router_roadmap;
 pub mod routes;
 
 use std::net::SocketAddr;

@@ -17,6 +17,7 @@ pub mod reconcile;
 pub mod report_cache;
 pub mod resume;
 pub mod rework;
+pub mod roadmap_ops;
 pub mod sandbox;
 pub mod sandbox_console;
 pub mod sandbox_console_sessions;

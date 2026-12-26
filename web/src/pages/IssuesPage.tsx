@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { flowApi } from "../api/client";
 import { flowExtApi } from "../api/clientExt";
+import { BacklinksPanel } from "../components/issues/BacklinksPanel";
+import { PmCyclesModulesPanel } from "../components/issues/PmCyclesModulesPanel";
 import { StructuredQuestionCard } from "../components/issues/StructuredQuestionCard";
 import { TriagePanel } from "../components/issues/TriagePanel";
 import { RichMarkdown } from "../components/ui/RichMarkdown";
@@ -48,7 +50,7 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
   const [mrs, setMrs] = useState<MrDeliveryItem[]>([]);
   const [pendingTriageCount, setPendingTriageCount] = useState(0);
 
-  const [viewMode, setViewMode] = useState<"list" | "kanban" | "triage">("list");
+  const [viewMode, setViewMode] = useState<"list" | "kanban" | "triage" | "cycles">("list");
   const [statusFilter, setStatusFilter] = useState("");
   const [priorityFilter, setPriorityFilter] = useState("");
   const [searchQ, setSearchQ] = useState("");
@@ -265,9 +267,12 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
               {dict.viewTriage}
               {pendingTriageCount > 0 ? ` (${pendingTriageCount})` : ""}
             </button>
+            <button className={`zf-btn ${viewMode === "cycles" ? "zf-btn-primary" : ""}`} onClick={() => setViewMode("cycles")}>
+              {dict.viewCycles}
+            </button>
           </div>
         </div>
-        {viewMode !== "triage" && (
+        {viewMode !== "triage" && viewMode !== "cycles" && (
           <>
             <div style={{ display: "grid", gridTemplateColumns: "2fr 120px 1fr 1fr 110px", gap: "0.5rem" }}>
               <input className="zf-input" placeholder="需求标题..." value={title} onChange={(e) => setTitle(e.target.value)} />
@@ -311,8 +316,10 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
         />
       )}
 
+      {viewMode === "cycles" && <PmCyclesModulesPanel projectId={activeProjectId} />}
+
       {/* 过滤、搜索与批量工具栏 */}
-      {viewMode !== "triage" && (
+      {viewMode !== "triage" && viewMode !== "cycles" && (
       <div className="zf-card" style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", alignItems: "center" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 4, width: 220 }}>
           <IconSearch size={14} />
@@ -853,6 +860,11 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
                   })}
               </div>
             )}
+            <BacklinksPanel
+              projectId={activeProjectId}
+              dstType="issue"
+              dstId={String(drawerIssue.seq_num)}
+            />
           </div>
         </div>
       )}

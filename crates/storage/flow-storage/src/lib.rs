@@ -7,6 +7,7 @@
 
 pub mod blob_store;
 pub mod event_bus;
+mod migrations;
 pub mod repos;
 pub mod run_launch;
 
@@ -25,104 +26,34 @@ pub use event_bus::{
     CONSOLE_IO_CHANNEL, NODE_STEER_CHANNEL, PgEventBus, RUN_QUEUED_CHANNEL, SANDBOX_OPS_CHANNEL,
     WORKSPACE_OPS_CHANNEL, WORKSPACE_OPS_DONE_CHANNEL,
 };
+use migrations::MIGRATIONS;
 pub use repos::{
-    AgentRoleRow, AnalyticsRepo, ApiTokenRow, ApplyJumpParams, ApprovalRow, ApprovalsRepo,
-    ArtifactRow, ArtifactsRepo, AssistantGenerationRow, AssistantMessageRow, AssistantRepo,
-    AssistantSessionRow, AuditLogRow, BusinessDomainRow, CapabilityRequestRow,
-    CapabilityRequestsRepo, CatalogRepo, CompleteDecisionParams, CredentialSecretRow,
-    CredentialSummaryRow, CredentialsRepo, DecideTriageParams, DomainAssignmentRow,
-    EvalEvolutionRepo, EvolutionFindingRow, EvolutionProposalRow, GovernanceRepo, HostTrustRow,
-    IssueAttachmentRow, IssueCommentRow, IssueRow, IssuesRepo, KnowledgeConnectorRow,
+    ActivityRefsRepo, AgentRoleRow, AnalyticsRepo, ApiTokenRow, ApplyJumpParams, ApprovalRow,
+    ApprovalsRepo, ArtifactRow, ArtifactsRepo, AssistantGenerationRow, AssistantMessageRow,
+    AssistantRepo, AssistantSessionRow, AuditLogRow, BusinessDomainRow, CapabilityRequestRow,
+    CapabilityRequestsRepo, CatalogRepo, ClaimDecisionRow, ClaimEvoRepo, CompleteDecisionParams,
+    CredentialSecretRow, CredentialSummaryRow, CredentialsRepo, DebugPinsRepo, DecideTriageParams,
+    DomainAssignmentRow, EntityActivityRow, EntityReferenceRow, EvalEvolutionRepo, EvoReplayRow,
+    EvolutionFindingRow, EvolutionProposalRow, GovernanceRepo, HandoffJobsRepo, HostTrustRow,
+    IssueAttachmentRow, IssueCommentRow, IssueCycleRow, IssueHandoffRuleRow, IssueModuleRow,
+    IssueRelationRow, IssueRow, IssueViewRow, IssueWakeupRow, IssuesRepo, KnowledgeConnectorRow,
     KnowledgeRepo, KnowledgeUsageRow, ManagerInterventionRow, ManagerInterventionsRepo,
     McpServerRow, MrDeliveryRow, NewCapabilityRequestParams, NewInterventionParams,
-    NewSandboxParams, NewTriageIssueParams, NodeRunRow, NodeSteersRepo, NotificationBotRow,
-    NotificationDeliveryRow, NotificationsRepo, OpsRepo, PreviewsMrsRepo, PricingRepo,
-    ProjectJoinRequestRow, ProjectMemberRow, ProjectRow, ProjectsRepo, RepositoriesRepo,
-    RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow, RunControlFlags, RunEvaluationRow,
-    RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow, RunnerRow, RunnerTaskRow, RunnersRepo,
-    RunsRepo, SandboxConsoleFrameRow, SandboxConsoleRepo, SandboxConsoleSessionRow,
-    SandboxEventRow, SandboxEventsRepo, SandboxProfileRow, SandboxProfilesRepo, SandboxRow,
-    SandboxRuntimeMeta, SandboxesRepo, ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo,
-    SharedScheduleTaskRow, SharedScheduleVersionRow, SharedSchedulesRepo, SkillRow, TeamRoomRow,
-    TokensCredsRepo, ToolHubListFilter, ToolHubRepo, ToolHubToolRow, ToolHubVersionRow, TriageRepo,
-    UpsertToolHubParams, UserGitCredRow, UserRow, UsersRepo, WebhookRow, WorkflowRevisionRow,
-    WorkflowRow, WorkflowsRepo, WorkspaceOpRow, WorkspaceOpsRepo,
+    NewSandboxParams, NewThreadedCommentParams, NewTriageIssueParams, NodeRunRow, NodeSteersRepo,
+    NotificationBotRow, NotificationDeliveryRow, NotificationsRepo, OpsRepo, PmHandoffRepo,
+    PmViewsRepo, PreviewsMrsRepo, PricingRepo, ProjectJoinRequestRow, ProjectMemberRow, ProjectRow,
+    ProjectsRepo, RepositoriesRepo, RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow,
+    RunCheckpointRow, RunControlFlags, RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow,
+    RunnerBindCodeRow, RunnerRow, RunnerTaskRow, RunnersRepo, RunsRepo, SandboxConsoleFrameRow,
+    SandboxConsoleRepo, SandboxConsoleSessionRow, SandboxEventRow, SandboxEventsRepo,
+    SandboxProfileRow, SandboxProfilesRepo, SandboxRow, SandboxRuntimeMeta, SandboxesRepo,
+    ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo, SharedScheduleTaskRow,
+    SharedScheduleVersionRow, SharedSchedulesRepo, SkillRow, TeamRoomRow, TokensCredsRepo,
+    ToolHubListFilter, ToolHubRepo, ToolHubToolRow, ToolHubVersionRow, TriageRepo,
+    UpsertToolHubParams, UserGitCredRow, UserRow, UsersRepo, WebhookRow, WorkflowPinRow,
+    WorkflowRevisionRow, WorkflowRow, WorkflowsRepo, WorkspaceHandoffJobRow, WorkspaceOpRow,
+    WorkspaceOpsRepo,
 };
-
-const MIGRATIONS: &[(&str, &str)] = &[
-    (
-        "001_init_auth_and_projects",
-        include_str!("../../../../migrations/001_init_auth_and_projects.sql"),
-    ),
-    (
-        "002_init_credentials_and_catalog",
-        include_str!("../../../../migrations/002_init_credentials_and_catalog.sql"),
-    ),
-    (
-        "003_init_workflows_and_revisions",
-        include_str!("../../../../migrations/003_init_workflows_and_revisions.sql"),
-    ),
-    (
-        "004_init_runs_events_artifacts",
-        include_str!("../../../../migrations/004_init_runs_events_artifacts.sql"),
-    ),
-    (
-        "005_init_approvals_schedules_audit",
-        include_str!("../../../../migrations/005_init_approvals_schedules_audit.sql"),
-    ),
-    (
-        "006_init_sandboxes",
-        include_str!("../../../../migrations/006_init_sandboxes.sql"),
-    ),
-    (
-        "007_repositories_rules_and_ops",
-        include_str!("../../../../migrations/007_repositories_rules_and_ops.sql"),
-    ),
-    (
-        "008_platform_auth_governance_knowledge",
-        include_str!("../../../../migrations/008_platform_auth_governance_knowledge.sql"),
-    ),
-    (
-        "009_assistant_runners_eval_evolution",
-        include_str!("../../../../migrations/009_assistant_runners_eval_evolution.sql"),
-    ),
-    (
-        "010_model_pricing",
-        include_str!("../../../../migrations/010_model_pricing.sql"),
-    ),
-    (
-        "011_workflow_run_endpoints",
-        include_str!("../../../../migrations/011_workflow_run_endpoints.sql"),
-    ),
-    (
-        "012_node_interactive_controls",
-        include_str!("../../../../migrations/012_node_interactive_controls.sql"),
-    ),
-    (
-        "013_workflow_manager_agent",
-        include_str!("../../../../migrations/013_workflow_manager_agent.sql"),
-    ),
-    (
-        "014_sandbox_profiles_and_runtime",
-        include_str!("../../../../migrations/014_sandbox_profiles_and_runtime.sql"),
-    ),
-    (
-        "015_observability_and_steering",
-        include_str!("../../../../migrations/015_observability_and_steering.sql"),
-    ),
-    (
-        "016_integrity_and_leases",
-        include_str!("../../../../migrations/016_integrity_and_leases.sql"),
-    ),
-    (
-        "017_toolhub_and_capability_requests",
-        include_str!("../../../../migrations/017_toolhub_and_capability_requests.sql"),
-    ),
-    (
-        "018_triage_and_question_cards",
-        include_str!("../../../../migrations/018_triage_and_question_cards.sql"),
-    ),
-];
 
 /// 存储层统一错误类型。
 #[derive(Debug, Error)]
@@ -429,5 +360,29 @@ impl PgStorage {
 
     pub fn triage(&self) -> TriageRepo {
         TriageRepo::new(self.pool.clone())
+    }
+
+    pub fn pm_handoff(&self) -> PmHandoffRepo {
+        PmHandoffRepo::new(self.pool.clone())
+    }
+
+    pub fn debug_pins(&self) -> DebugPinsRepo {
+        DebugPinsRepo::new(self.pool.clone())
+    }
+
+    pub fn handoff_jobs(&self) -> HandoffJobsRepo {
+        HandoffJobsRepo::new(self.pool.clone())
+    }
+
+    pub fn activity_refs(&self) -> ActivityRefsRepo {
+        ActivityRefsRepo::new(self.pool.clone())
+    }
+
+    pub fn pm_views(&self) -> PmViewsRepo {
+        PmViewsRepo::new(self.pool.clone())
+    }
+
+    pub fn claim_evo(&self) -> ClaimEvoRepo {
+        ClaimEvoRepo::new(self.pool.clone())
     }
 }

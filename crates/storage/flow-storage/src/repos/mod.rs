@@ -1,14 +1,18 @@
 //! PostgreSQL 领域仓储导出索引。
 
+pub mod activity_refs;
 pub mod analytics;
 pub mod approvals;
 pub mod artifacts;
 pub mod assistant;
 pub mod capability_requests;
 pub mod catalog;
+pub mod claim_evo;
 pub mod credentials;
+pub mod debug_pins;
 pub mod eval_evolution;
 pub mod governance;
+pub mod handoff_jobs;
 pub mod issues;
 pub mod knowledge;
 pub mod manager_interventions;
@@ -17,6 +21,8 @@ pub mod node_steers;
 pub mod notifications;
 pub mod notifications_auth;
 pub mod ops;
+pub mod pm_handoff;
+pub mod pm_views;
 pub mod previews_mrs;
 pub mod pricing;
 pub mod projects;
@@ -43,6 +49,9 @@ pub mod workflows;
 pub mod workflows_ops;
 pub mod workspace_ops;
 
+pub use activity_refs::{
+    ActivityRefsRepo, EntityActivityRow, EntityReferenceRow, NewThreadedCommentParams,
+};
 pub use analytics::AnalyticsRepo;
 pub use approvals::{ApprovalRow, ApprovalsRepo};
 pub use artifacts::{ArtifactRow, ArtifactsRepo};
@@ -53,13 +62,16 @@ pub use capability_requests::{
     CapabilityRequestRow, CapabilityRequestsRepo, NewCapabilityRequestParams,
 };
 pub use catalog::{AgentRoleRow, CatalogRepo, McpServerRow, SkillRow};
+pub use claim_evo::{ClaimDecisionRow, ClaimEvoRepo, EvoReplayRow};
 pub use credentials::{CredentialSecretRow, CredentialSummaryRow, CredentialsRepo};
+pub use debug_pins::{DebugPinsRepo, RunCheckpointRow, WorkflowPinRow};
 pub use eval_evolution::{
     EvalEvolutionRepo, EvolutionFindingRow, EvolutionProposalRow, RunEvaluationRow,
 };
 pub use governance::{
     BusinessDomainRow, DomainAssignmentRow, GovernanceRepo, ProjectJoinRequestRow,
 };
+pub use handoff_jobs::{HandoffJobsRepo, WorkspaceHandoffJobRow};
 pub use issues::{IssueCommentRow, IssueRow, IssuesRepo};
 pub use knowledge::{KnowledgeConnectorRow, KnowledgeRepo, KnowledgeUsageRow};
 pub use manager_interventions::{
@@ -71,6 +83,8 @@ pub use notifications::{
     NotificationBotRow, NotificationDeliveryRow, NotificationsRepo, RoomMessageRow, TeamRoomRow,
 };
 pub use ops::{AuditLogRow, OpsRepo, WebhookRow};
+pub use pm_handoff::{IssueHandoffRuleRow, IssueWakeupRow, PmHandoffRepo};
+pub use pm_views::{IssueCycleRow, IssueModuleRow, IssueRelationRow, IssueViewRow, PmViewsRepo};
 pub use previews_mrs::{IssueAttachmentRow, MrDeliveryRow, PreviewsMrsRepo, RunPreviewRow};
 pub use pricing::PricingRepo;
 pub use projects::{ProjectMemberRow, ProjectRow, ProjectsRepo};

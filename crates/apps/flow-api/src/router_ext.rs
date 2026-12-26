@@ -14,7 +14,7 @@ use crate::routes::{
 
 /// 将个人设置、治理、知识库、市场、通知通道、预览、AI 工作台、评估/进化与 Runners 路由挂载至 `/api/v1`。
 pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
-    router
+    let router = router
         // 个人配置、PAT 揭示、Git 凭据、GitHub 连接与执行器模型目录
         .route(
             "/users/me/preferences",
@@ -446,5 +446,6 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
             post(triage::answer_issue_question),
         )
         // 平台能力清单（MCP / OpenAPI 发现）
-        .route("/capabilities", get(mcp_tools_ext::capabilities_manifest))
+        .route("/capabilities", get(mcp_tools_ext::capabilities_manifest));
+    crate::router_roadmap::mount_roadmap_routes(router)
 }

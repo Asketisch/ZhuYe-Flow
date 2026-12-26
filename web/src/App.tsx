@@ -51,6 +51,7 @@ import type {
   WorkflowRecord,
 } from "./types/flow";
 import { formatHashRoute, parseHashRoute, type TabKey } from "./utils/hashRoute";
+import { isEditableTarget, resolveGoSequence } from "./utils/shortcutEngine";
 
 export function App() {
   const ui = useUiFeedback();
@@ -155,15 +156,39 @@ export function App() {
   }, [activeProjectId]);
 
   useEffect(() => {
+    let pendingGoTimer: number | null = null;
+    let awaitingGo = false;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target)) return;
+      const k = e.key.toLowerCase();
+      if (awaitingGo) {
+        awaitingGo = false;
+        if (pendingGoTimer !== null) window.clearTimeout(pendingGoTimer);
+        const dest = resolveGoSequence(k);
+        if (dest) {
+          e.preventDefault();
+          navigate(dest === "triage" ? "issues" : dest);
+        }
+        return;
+      }
+      if (k === "g") {
+        awaitingGo = true;
+        pendingGoTimer = window.setTimeout(() => {
+          awaitingGo = false;
+        }, 900);
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (pendingGoTimer !== null) window.clearTimeout(pendingGoTimer);
+    };
+  }, [navigate]);
 
   const refreshAll = useCallback(
     async (pid = activeProjectId) => {
@@ -280,20 +305,55 @@ export function App() {
     );
   }
 
-  const railNav: Array<{ key: TabKey; icon: React.ReactNode; label: string; badge?: number }> = [
-    { key: "workbench", icon: <IconBot size={16} />, label: dict.navWorkbench },
-    { key: "dashboard", icon: <IconDashboard size={16} />, label: dict.navDashboard },
-    { key: "projects", icon: <IconProjects size={16} />, label: dict.navProjects },
-    { key: "issues", icon: <IconIssues size={16} />, label: dict.navIssues },
-    { key: "approvals", icon: <IconApprovals size={16} />, label: dict.navApprovals, badge: approvals.length },
-    { key: "studio", icon: <IconStudio size={16} />, label: dict.navStudio },
-    { key: "runs", icon: <IconRuns size={16} />, label: dict.navRuns },
-    { key: "sandboxes", icon: <IconSandboxes size={16} />, label: dict.navSandboxes },
-    { key: "markets", icon: <IconMarkets size={16} />, label: dict.navMarkets },
-    { key: "ops", icon: <IconOps size={16} />, label: dict.navOps },
-    { key: "admin", icon: <IconCatalog size={16} />, label: dict.navAdmin },
-    { key: "account", icon: <IconAccount size={16} />, label: dict.navAccount },
+  const railDomains: Array<{
+    key: string;
+    label: string;
+    items: Array<{ key: TabKey; icon: React.ReactNode; label: string; badge?: number }>;
+  }> = [
+    {
+      key: "inbox",
+      label: dict.domainInbox,
+      items: [
+        { key: "workbench", icon: <IconBot size={16} />, label: dict.navWorkbench },
+        { key: "approvals", icon: <IconApprovals size={16} />, label: dict.navApprovals, badge: approvals.length },
+      ],
+    },
+    {
+      key: "work",
+      label: dict.domainWork,
+      items: [
+        { key: "issues", icon: <IconIssues size={16} />, label: dict.navIssues },
+        { key: "projects", icon: <IconProjects size={16} />, label: dict.navProjects },
+        { key: "dashboard", icon: <IconDashboard size={16} />, label: dict.navDashboard },
+      ],
+    },
+    {
+      key: "build",
+      label: dict.domainBuild,
+      items: [
+        { key: "studio", icon: <IconStudio size={16} />, label: dict.navStudio },
+        { key: "runs", icon: <IconRuns size={16} />, label: dict.navRuns },
+        { key: "sandboxes", icon: <IconSandboxes size={16} />, label: dict.navSandboxes },
+      ],
+    },
+    {
+      key: "assets",
+      label: dict.domainAssets,
+      items: [
+        { key: "admin", icon: <IconCatalog size={16} />, label: dict.navAdmin },
+        { key: "markets", icon: <IconMarkets size={16} />, label: dict.navMarkets },
+      ],
+    },
+    {
+      key: "system",
+      label: dict.domainSystem,
+      items: [
+        { key: "ops", icon: <IconOps size={16} />, label: dict.navOps },
+        { key: "account", icon: <IconAccount size={16} />, label: dict.navAccount },
+      ],
+    },
   ];
+  const railNav = railDomains.flatMap((d) => d.items);
 
   const activeRuns = runs.filter((r) =>
     ["running", "queued", "waiting_approval", "waiting_input", "paused"].includes(r.status),
@@ -311,15 +371,15 @@ export function App() {
         gridTemplateColumns: sidebarCollapsed ? "62px 1fr" : "212px 1fr",
       }}
     >
-      {/* 左侧主导航栏 */}
+      {/* 左侧五域主导航栏 */}
       <aside
         style={{
-          borderRight: "1px solid var(--border-subtle)",
+          borderRight: "1px solid var(--border-alpha-md, var(--border-subtle))",
           background: "var(--bg-rail)",
           padding: "0.75rem 0.5rem",
           display: "flex",
           flexDirection: "column",
-          gap: "0.22rem",
+          gap: "0.28rem",
           minWidth: 0,
         }}
       >
@@ -352,42 +412,61 @@ export function App() {
           </button>
         </div>
 
-        {railNav.map((item) => (
-          <button
-            key={item.key}
-            className={`zf-nav-item ${tab === item.key ? "is-active" : ""}`}
-            style={{
-              justifyContent: sidebarCollapsed ? "center" : "space-between",
-              gap: "0.45rem",
-              textAlign: "left",
-              padding: sidebarCollapsed ? "0.48rem" : "0.44rem 0.65rem",
-            }}
-            title={item.label}
-            onClick={() => navigate(item.key)}
-          >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem", minWidth: 0 }}>
-              {item.icon}
-              {!sidebarCollapsed && (
-                <span className="zf-hide-compact" style={{ fontSize: "0.82rem", overflow: "hidden", textOverflow: "ellipsis" }}>
-                  {item.label}
-                </span>
-              )}
-            </span>
-            {!sidebarCollapsed && typeof item.badge === "number" && item.badge > 0 && (
-              <span
-                className="zf-badge zf-hide-compact"
+        {railDomains.map((domain, dIdx) => (
+          <div key={domain.key} style={{ display: "grid", gap: "0.14rem", marginTop: dIdx > 0 ? "0.24rem" : 0 }}>
+            {!sidebarCollapsed && (
+              <div
+                className="zf-hide-compact"
                 style={{
-                  background: "var(--status-warning-soft)",
-                  color: "var(--status-warning)",
-                  borderColor: "var(--status-warning)",
-                  padding: "0 0.4rem",
-                  fontSize: "0.68rem",
+                  fontSize: "0.64rem",
+                  fontWeight: 600,
+                  letterSpacing: "0.04em",
+                  color: "var(--text-muted)",
+                  padding: "0.12rem 0.55rem",
+                  textTransform: "uppercase",
                 }}
               >
-                {item.badge}
-              </span>
+                {domain.label}
+              </div>
             )}
-          </button>
+            {domain.items.map((item) => (
+              <button
+                key={item.key}
+                className={`zf-nav-item ${tab === item.key ? "is-active" : ""}`}
+                style={{
+                  justifyContent: sidebarCollapsed ? "center" : "space-between",
+                  gap: "0.45rem",
+                  textAlign: "left",
+                  padding: sidebarCollapsed ? "0.44rem" : "0.38rem 0.65rem",
+                }}
+                title={item.label}
+                onClick={() => navigate(item.key)}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem", minWidth: 0 }}>
+                  {item.icon}
+                  {!sidebarCollapsed && (
+                    <span className="zf-hide-compact" style={{ fontSize: "0.82rem", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {item.label}
+                    </span>
+                  )}
+                </span>
+                {!sidebarCollapsed && typeof item.badge === "number" && item.badge > 0 && (
+                  <span
+                    className="zf-badge zf-hide-compact"
+                    style={{
+                      background: "var(--status-warning-soft)",
+                      color: "var(--status-warning)",
+                      borderColor: "var(--status-warning)",
+                      padding: "0 0.4rem",
+                      fontSize: "0.68rem",
+                    }}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
         ))}
 
         {/* 实时运行中任务快速切换区 */}

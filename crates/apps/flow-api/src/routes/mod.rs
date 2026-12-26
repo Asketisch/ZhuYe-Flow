@@ -2,6 +2,7 @@
 //! 控制面 REST 与 SSE 路由模块化入口。
 
 pub mod account_settings;
+pub mod activity_backlinks;
 pub mod analytics;
 pub mod approvals;
 pub mod approvals_evidence;
@@ -19,6 +20,7 @@ pub mod knowledge_markets;
 pub mod mcp_gateway;
 pub mod mcp_tools_ext;
 pub mod ops;
+pub mod pm_roadmap;
 pub mod previews_issues;
 pub mod pricing;
 pub mod projects;
@@ -28,6 +30,7 @@ pub mod run_endpoint;
 pub mod run_events_pump;
 pub mod run_events_ws;
 pub mod run_exports;
+pub mod run_fork_ops;
 pub mod run_interactions;
 pub mod run_manager;
 pub mod run_progress;
@@ -38,6 +41,7 @@ pub mod sandbox_console;
 pub mod sandbox_streams;
 pub mod sandboxes;
 pub mod schedules_ext;
+pub mod studio_debug_ops;
 pub mod toolhub;
 pub mod triage;
 pub mod workflows;

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { flowApi } from "../api/client";
 import { flowExtApi } from "../api/clientExt";
+import { ClaimFunnelCard } from "../components/ops/ClaimFunnelCard";
 import { DiffViewer } from "../components/ui/DiffViewer";
 import { IconCheck, IconClock, IconCopy, IconPlay, IconPlus, IconTrash } from "../components/ui/Icons";
 import { RichMarkdown } from "../components/ui/RichMarkdown";
@@ -188,6 +189,7 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
       {/* 1. RUNNERS */}
       {tab === "runners" && (
         <div style={{ display: "grid", gap: "0.85rem" }}>
+          <ClaimFunnelCard projectId={activeProjectId} />
           <div className="zf-card" style={{ padding: "0.9rem", display: "grid", gap: "0.55rem" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
               <strong>注册本机或私有节点为远程 Runner（免上传本地模型密钥）</strong>

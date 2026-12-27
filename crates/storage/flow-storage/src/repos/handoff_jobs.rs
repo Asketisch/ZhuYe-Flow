@@ -62,17 +62,17 @@ impl HandoffJobsRepo {
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
 
-        // 先回收已过期租约，避免历史崩溃导致永久锁死。
-        let _ = tx
-            .execute(
-                r#"
-                UPDATE workspace_handoff_jobs
-                SET status = 'expired', updated_at = NOW()
-                WHERE status IN ('pending', 'active') AND expires_at < NOW()
-                "#,
-                &[],
-            )
-            .await;
+        // 先回收已过期租约，避免历史崩溃导致永久锁死；事务内禁止吞错以免触发 25P02。
+        tx.execute(
+            r#"
+            UPDATE workspace_handoff_jobs
+            SET status = 'expired', updated_at = NOW()
+            WHERE status IN ('pending', 'active') AND expires_at < NOW()
+            "#,
+            &[],
+        )
+        .await
+        .map_err(|e| StorageError::Backend(e.to_string()))?;
 
         if let Some(sbx) = sandbox_id {
             let active_count: i64 = tx
@@ -123,16 +123,25 @@ impl HandoffJobsRepo {
                 ],
             )
             .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
+            .map_err(|e| {
+                if e.as_db_error()
+                    .is_some_and(|db| db.code().code() == "23505")
+                {
+                    StorageError::Conflict("沙盒当前正被活跃交接租约占用，请稍后重试".to_string())
+                } else {
+                    StorageError::Backend(e.to_string())
+                }
+            })?;
         tx.commit()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(handoff_from_row(row))
     }
 
-    /// 校验租约并更新交接状态（`completed` / `released` / `failed`）。
+    /// 校验项目归属、租约令牌、活跃态与有效期后更新交接状态（`completed` / `released` / `failed`）。
     pub async fn finish_handoff(
         &self,
+        project_id: Uuid,
         id: Uuid,
         lease_token: &str,
         status: &str,
@@ -146,17 +155,25 @@ impl HandoffJobsRepo {
             .query_opt(
                 r#"
                 UPDATE workspace_handoff_jobs
-                SET status = $3, updated_at = NOW()
-                WHERE id = $1 AND lease_token = $2
+                SET status = $4, updated_at = NOW()
+                WHERE id = $1
+                  AND project_id = $2
+                  AND lease_token = $3
+                  AND status IN ('pending', 'active')
+                  AND expires_at >= NOW()
                 RETURNING id, project_id, source_kind, source_id, target_kind, target_id,
                           sandbox_id, lease_token, status, metadata_json, expires_at,
                           created_by, created_at, updated_at
                 "#,
-                &[&id, &lease_token, &status],
+                &[&id, &project_id, &lease_token, &status],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?
-            .ok_or_else(|| StorageError::Conflict("交接租约不存在或令牌不匹配".to_string()))?;
+            .ok_or_else(|| {
+                StorageError::Conflict(
+                    "交接租约不存在、不属于该项目、已过期或令牌不匹配".to_string(),
+                )
+            })?;
         Ok(handoff_from_row(row))
     }
 
@@ -171,7 +188,7 @@ impl HandoffJobsRepo {
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let _ = client
+        client
             .execute(
                 r#"
                 UPDATE workspace_handoff_jobs
@@ -180,7 +197,8 @@ impl HandoffJobsRepo {
                 "#,
                 &[&project_id],
             )
-            .await;
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
         let rows = client
             .query(
                 r#"

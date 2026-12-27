@@ -32,6 +32,9 @@ pub fn parse_http_url_authority(raw_url: &str) -> Result<(&str, String, u16), St
     if authority.is_empty() {
         return Err(format!("出站 URL 缺少主机名: `{raw_url}`"));
     }
+    if authority.contains('\\') {
+        return Err(format!("出站 URL 主机段不允许包含反斜杠: `{raw_url}`"));
+    }
     // 拒绝 userinfo（如 http://user:pass@127.0.0.1），避免混淆目标解析。
     let host_port = authority.rsplit('@').next().unwrap_or(authority);
     if authority.contains('@') {
@@ -68,10 +71,39 @@ pub fn parse_http_url_authority(raw_url: &str) -> Result<(&str, String, u16), St
     Ok((scheme, host, port))
 }
 
+/// 识别非规范 IPv4 字面量（十进制整数如 `2130706433`、十六进制 `0x7f000001`、八进制前导零 `0177.0.0.1` 等）。
+fn is_non_canonical_ipv4_literal(host: &str) -> bool {
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return false;
+    }
+    let all_numeric_style = parts.iter().all(|p| {
+        if p.is_empty() {
+            return false;
+        }
+        if let Some(hex) = p.strip_prefix("0x").or_else(|| p.strip_prefix("0X")) {
+            !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        } else {
+            p.bytes().all(|b| b.is_ascii_digit())
+        }
+    });
+    if !all_numeric_style {
+        return false;
+    }
+    // 只有标准十进制四段且无前导零才视为规范 IPv4，其余均视为绕过企图。
+    parts.len() != 4
+        || parts.iter().any(|p| {
+            p.starts_with("0x") || p.starts_with("0X") || (p.len() > 1 && p.starts_with('0'))
+        })
+}
+
 /// 仅基于语法、保留域名与 IP 字面量执行静态 SSRF 校验（不触发外部 DNS，适用于注册期写前校验）。
 pub fn validate_outbound_url_static(raw_url: &str, allow_private: bool) -> Result<(), String> {
     let (_scheme, host, _port) = parse_http_url_authority(raw_url)?;
     let normalized_host = host.trim_end_matches('.');
+    if !allow_private && is_non_canonical_ipv4_literal(normalized_host) {
+        return Err(format!("出站请求拒绝非规范数字/进制 IPv4 字面量 `{host}`"));
+    }
     if !allow_private
         && (normalized_host == "localhost"
             || normalized_host.ends_with(".localhost")

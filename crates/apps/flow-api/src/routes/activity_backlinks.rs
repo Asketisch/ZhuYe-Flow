@@ -17,6 +17,8 @@ use crate::error::ApiError;
 pub struct ThreadedCommentsQuery {
     /// `discussion`（仅人工讨论）、`summary`（含 Agent 摘要）、`all`（全部动态）。
     pub mode: Option<String>,
+    /// 可选过滤可见性：`internal` / `external`。
+    pub visibility: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -55,10 +57,20 @@ pub async fn list_threaded_comments(
         .ok_or_else(|| ApiError::NotFound("需求不存在".to_string()))?;
     require_project_permission(&state, &auth, issue.project_id, RbacAction::ReadProject).await?;
     let mode = q.mode.as_deref().unwrap_or("summary");
+    let vis = q
+        .visibility
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(v) = vis
+        && !matches!(v, "internal" | "external")
+    {
+        return Err(ApiError::BadRequest("visibility 不合法".to_string()));
+    }
     let items = state
         .storage
         .activity_refs()
-        .list_comments_filtered(issue_id, mode)
+        .list_comments_filtered(issue_id, mode, vis)
         .await?;
     Ok(Json(json!({ "items": items, "mode": mode })))
 }
@@ -98,6 +110,13 @@ pub async fn add_threaded_comment(
     )
     .await?;
 
+    if let Some(pid) = req.parent_comment_id {
+        crate::routes::ownership::ensure_comment_in_issue(&state, issue_id, pid).await?;
+    }
+    if let Some(rid) = req.linked_run_id {
+        crate::routes::ownership::ensure_run_in_project(&state, issue.project_id, rid).await?;
+    }
+
     let cid = state
         .storage
         .activity_refs()
@@ -117,8 +136,8 @@ pub async fn add_threaded_comment(
         .into_iter()
         .map(|r| (r.dst_type, r.dst_id, r.excerpt))
         .collect();
-    if !parsed_refs.is_empty() {
-        let _ = state
+    if !parsed_refs.is_empty()
+        && let Err(err) = state
             .storage
             .activity_refs()
             .replace_references(
@@ -128,10 +147,12 @@ pub async fn add_threaded_comment(
                 &cid.to_string(),
                 &parsed_refs,
             )
-            .await;
+            .await
+    {
+        tracing::warn!(issue_id = %issue_id, comment_id = %cid, error = %err, "更新评论反向引用失败");
     }
 
-    let _ = state
+    if let Err(err) = state
         .storage
         .activity_refs()
         .record_activity(
@@ -144,7 +165,19 @@ pub async fn add_threaded_comment(
             &json!({ "entry_kind": entry_kind, "refs_count": parsed_refs.len() }),
             body,
         )
-        .await;
+        .await
+    {
+        tracing::warn!(issue_id = %issue_id, comment_id = %cid, error = %err, "记录评论活动失败");
+    }
+
+    crate::routes::project_events::emit_project_event(
+        &state,
+        issue.project_id,
+        "comment.created",
+        Some(issue_id.to_string()),
+        json!({ "comment_id": cid, "refs_indexed": parsed_refs.len() }),
+    )
+    .await;
 
     Ok(Json(json!({
         "id": cid,

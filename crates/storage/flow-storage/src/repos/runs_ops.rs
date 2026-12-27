@@ -89,7 +89,7 @@ impl RunsRepo {
                     error = COALESCE(error, '用户手动取消运行'),
                     finished_at = NOW(),
                     updated_at = NOW()
-                WHERE id = $1 AND status IN ('queued', 'waiting_input', 'waiting_approval', 'paused')
+                WHERE id = $1 AND status IN ('queued', 'waiting_input', 'waiting_approval', 'waiting_capability', 'paused')
                 "#,
                 &[&run_id],
             )
@@ -103,7 +103,13 @@ impl RunsRepo {
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
             tx.execute(
-                "UPDATE node_runs SET status = 'cancelled', finished_at = NOW(), updated_at = NOW() WHERE run_id = $1 AND status IN ('running', 'paused', 'waiting_input', 'waiting_approval', 'pending')",
+                "UPDATE capability_requests SET status = 'cancelled', updated_at = NOW() WHERE origin_run_id = $1 AND status IN ('requested', 'approved', 'forging')",
+                &[&run_id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+            tx.execute(
+                "UPDATE node_runs SET status = 'cancelled', finished_at = NOW(), updated_at = NOW() WHERE run_id = $1 AND status IN ('running', 'paused', 'waiting_input', 'waiting_approval', 'waiting_capability', 'pending')",
                 &[&run_id],
             )
             .await
@@ -440,5 +446,52 @@ impl RunsRepo {
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(())
+    }
+
+    /// 将澄清卡片的答复写入关联非终态 Run 的 `variables._question_answers[comment_id]`。
+    /// 返回 `Ok(true)` 表示目标 Run 处于 `paused` / `waiting_input` 等挂起态，调用方可据此广播唤醒。
+    pub async fn record_question_answer_on_run(
+        &self,
+        project_id: Uuid,
+        run_id: Uuid,
+        comment_id: Uuid,
+        answer_json: &serde_json::Value,
+    ) -> Result<bool, StorageError> {
+        let client = self
+            .pool()
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let key = comment_id.to_string();
+        let row = client
+            .query_opt(
+                r#"
+                UPDATE runs
+                SET variables = jsonb_set(
+                    jsonb_set(
+                        CASE WHEN jsonb_typeof(variables) = 'object' THEN variables ELSE '{}'::jsonb END,
+                        '{_question_answers}',
+                        CASE WHEN jsonb_typeof(variables->'_question_answers') = 'object'
+                             THEN variables->'_question_answers' ELSE '{}'::jsonb END,
+                        true
+                    ),
+                    ARRAY['_question_answers', $3::text],
+                    $4::jsonb,
+                    true
+                ),
+                updated_at = NOW()
+                WHERE id = $1
+                  AND project_id = $2
+                  AND status NOT IN ('succeeded', 'failed', 'cancelled')
+                RETURNING status
+                "#,
+                &[&run_id, &project_id, &key, answer_json],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(row.is_some_and(|r| {
+            let st: String = r.get(0);
+            matches!(st.as_str(), "paused" | "waiting_input" | "waiting_approval")
+        }))
     }
 }

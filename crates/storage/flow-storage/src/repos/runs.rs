@@ -171,7 +171,7 @@ impl RunsRepo {
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let rows = client
-            .query(&sql, &[&project_id, &limit])
+            .query(&sql, &[&project_id, &limit.clamp(1, 200)])
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(rows.iter().map(RunRow::from_row).collect())
@@ -293,6 +293,8 @@ impl RunsRepo {
                 updated_at = NOW()
             WHERE id = $1
               AND status IN ('queued', 'running')
+              AND (status <> 'queued' OR pause_requested = FALSE)
+              AND target_runner_id IS NULL
               AND (lease_until IS NULL OR lease_until < NOW())
             RETURNING {RUN_COLS}
             "#
@@ -428,11 +430,18 @@ impl RunsRepo {
                 r#"
                 UPDATE runs
                 SET cancel_requested = TRUE,
-                    status = CASE WHEN status IN ('queued', 'paused', 'waiting_input', 'waiting_approval') THEN 'cancelled' ELSE status END,
-                    finished_at = CASE WHEN status IN ('queued', 'paused', 'waiting_input', 'waiting_approval') THEN NOW() ELSE finished_at END,
+                    status = CASE WHEN status IN ('queued', 'paused', 'waiting_input', 'waiting_approval', 'waiting_capability') THEN 'cancelled' ELSE status END,
+                    finished_at = CASE WHEN status IN ('queued', 'paused', 'waiting_input', 'waiting_approval', 'waiting_capability') THEN NOW() ELSE finished_at END,
                     updated_at = NOW()
                 WHERE id = $1
                 "#,
+                &[&run_id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        client
+            .execute(
+                "UPDATE capability_requests SET status = 'cancelled', updated_at = NOW() WHERE origin_run_id = $1 AND status IN ('requested', 'approved', 'forging')",
                 &[&run_id],
             )
             .await
@@ -462,7 +471,7 @@ impl RunsRepo {
                     pause_requested = FALSE,
                     taken_over_by = NULL,
                     updated_at = NOW()
-                WHERE id = $1 AND status IN ('waiting_input', 'waiting_approval', 'paused', 'failed')
+                WHERE id = $1 AND status IN ('waiting_input', 'waiting_approval', 'waiting_capability', 'paused', 'failed')
                 "#,
                 &[&run_id, &variables],
             )

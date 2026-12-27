@@ -31,18 +31,33 @@ pub enum ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (status, code) = match &self {
-            Self::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "unauthorized"),
-            Self::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
-            Self::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
-            Self::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
-            Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
-            Self::TooManyRequests(_) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
-            Self::NotImplemented(_) => (StatusCode::NOT_IMPLEMENTED, "not_implemented"),
-            Self::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
+        let (status, code, public_msg) = match &self {
+            Self::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "unauthorized", self.to_string()),
+            Self::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden", self.to_string()),
+            Self::NotFound(_) => (StatusCode::NOT_FOUND, "not_found", self.to_string()),
+            Self::Conflict(_) => (StatusCode::CONFLICT, "conflict", self.to_string()),
+            Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request", self.to_string()),
+            Self::TooManyRequests(_) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                self.to_string(),
+            ),
+            Self::NotImplemented(_) => (
+                StatusCode::NOT_IMPLEMENTED,
+                "not_implemented",
+                self.to_string(),
+            ),
+            Self::Internal(detail) => {
+                tracing::error!(error = %detail, "控制面内部错误（已对客户端脱敏）");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "内部服务错误，请查看服务端日志".to_string(),
+                )
+            }
         };
         let body = Json(json!({
-            "error": self.to_string(),
+            "error": public_msg,
             "code": code,
         }));
         (status, body).into_response()

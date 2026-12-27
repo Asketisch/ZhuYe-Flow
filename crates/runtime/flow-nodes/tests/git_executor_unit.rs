@@ -97,7 +97,7 @@ async fn git_executor_handles_clone_commit_push_and_log_offline() {
         sandbox: None,
     };
     let bare_url = format!("file://{}", bare.display());
-    let out = GitExecutor
+    let blocked_clone = GitExecutor
         .execute(
             &node,
             git_ctx(
@@ -106,9 +106,20 @@ async fn git_executor_handles_clone_commit_push_and_log_offline() {
                 serde_json::json!({ "action": "clone", "url": bare_url, "dir": "." }),
             ),
         )
-        .await
-        .unwrap();
-    assert_eq!(out.outputs["action"], serde_json::json!("clone"));
+        .await;
+    assert!(
+        matches!(blocked_clone, Err(flow_nodes::NodeError::InvalidConfig(_))),
+        "默认应拒绝 file:// 本地仓库 clone: {blocked_clone:?}"
+    );
+
+    assert!(
+        std::process::Command::new("git")
+            .args(["clone", "--", &bare_url, "."])
+            .current_dir(&work)
+            .status()
+            .unwrap()
+            .success()
+    );
 
     std::fs::write(work.join("README.md"), "hello zhuye-flow\n").unwrap();
     for args in [
@@ -138,7 +149,20 @@ async fn git_executor_handles_clone_commit_push_and_log_offline() {
         .unwrap();
     assert_eq!(commit_out.outputs["action"], serde_json::json!("commit"));
 
-    let push_out = GitExecutor
+    let branch_out = GitExecutor
+        .execute(
+            &node,
+            git_ctx(
+                &work,
+                &scratch,
+                serde_json::json!({ "action": "checkout", "branch": "feat/offline", "create": true }),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(branch_out.outputs["action"], serde_json::json!("checkout"));
+
+    let push_blocked = GitExecutor
         .execute(
             &node,
             git_ctx(
@@ -147,9 +171,11 @@ async fn git_executor_handles_clone_commit_push_and_log_offline() {
                 serde_json::json!({ "action": "push", "branch": "HEAD" }),
             ),
         )
-        .await
-        .unwrap();
-    assert_eq!(push_out.outputs["action"], serde_json::json!("push"));
+        .await;
+    assert!(
+        push_blocked.is_err(),
+        "protocol.file.allow=never 应拒绝向 file:// 远端 push"
+    );
 
     let log_out = GitExecutor
         .execute(

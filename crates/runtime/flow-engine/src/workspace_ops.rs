@@ -4,9 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use flow_domain::validate_repo_url;
 use flow_nodes::ActiveSandbox;
-use flow_nodes::git::run_git_in_sandbox;
 use flow_protocol::{McpServerSpec, SandboxSpec};
 use flow_storage::WorkspaceOpRow;
 use serde_json::{Value, json};
@@ -164,13 +162,14 @@ async fn handle_repository_op(
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "代码仓库不存在".to_string())?;
-    let remote = repo
+    let local_override = repo
         .local_path
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(repo.repo_url.as_str());
-    let validated_url = validate_repo_url(remote)?;
+        .filter(|s| !s.is_empty());
+    let (remote, allow_local) =
+        local_override.map_or((repo.repo_url.as_str(), false), |lp| (lp, true));
+    let validated_url = flow_domain::validate_repo_url_with_policy(remote, allow_local)?;
 
     let mut env = BTreeMap::new();
     if let Some(cid) = repo.credential_id {
@@ -180,7 +179,7 @@ async fn handle_repository_op(
     }
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let sbx = ActiveSandbox::from_spec(&SandboxSpec::default(), tmp.path());
-    let (code, stdout, stderr) = run_git_in_sandbox(
+    let (code, stdout, stderr) = flow_nodes::git::run_git_in_sandbox_with_policy(
         &["ls-remote", "--heads", "--", &validated_url],
         tmp.path(),
         tmp.path(),
@@ -188,6 +187,8 @@ async fn handle_repository_op(
         &env,
         Duration::from_secs(20),
         &CancellationToken::new(),
+        true,
+        allow_local,
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -229,6 +230,9 @@ async fn handle_mcp_op(engine: &WorkflowEngine, row: &WorkspaceOpRow) -> Result<
             .ok_or_else(|| "MCP Server 不存在".to_string())?;
         serde_json::from_value(found.spec_json).map_err(|e| e.to_string())?
     };
+    if matches!(spec.transport, flow_protocol::McpTransport::Stdio { .. }) {
+        flow_harness::host_exec::ensure_host_exec_allowed("stdio MCP probe")?;
+    }
     let tools = flow_harness::mcp_bridge::probe_mcp_server(&spec, &BTreeMap::new()).await?;
     Ok(json!({
         "ok": true,

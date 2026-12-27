@@ -73,6 +73,8 @@ pub fn apply_graph_patch_ops(
                 if let Some(t) = title {
                     target.title = t.clone();
                 }
+                let has_agent_patch =
+                    node_prompt.is_some() || model.is_some() || role_ref.is_some();
                 if let NodeKind::Agent {
                     node_prompt: ref mut dst_prompt,
                     model: ref mut dst_model,
@@ -91,6 +93,10 @@ pub fn apply_graph_patch_ops(
                     if let Some(r) = role_ref {
                         *dst_role = Some(r.clone());
                     }
+                } else if has_agent_patch {
+                    return Err(format!(
+                        "节点 '{node_id}' 非 Agent 类型，无法更新 Agent 专属字段"
+                    ));
                 }
                 if let Some(en) = enabled {
                     target.enabled = *en;
@@ -106,6 +112,17 @@ pub fn apply_graph_patch_ops(
                 }
                 next.edges
                     .retain(|e| e.source != *node_id && e.target != *node_id);
+                // 同步清理悬空的打回与跳转目标，防止图补丁产生失效引用。
+                for n in next.nodes.iter_mut().chain(next.finally_nodes.iter_mut()) {
+                    if let NodeKind::Approval { reject_to, .. } = &mut n.kind
+                        && reject_to.as_deref() == Some(node_id.as_str())
+                    {
+                        *reject_to = None;
+                    }
+                    if n.policy.reject_to.as_deref() == Some(node_id.as_str()) {
+                        n.policy.reject_to = None;
+                    }
+                }
                 applied += 1;
             }
             GraphPatchOp::AddEdge { edge } => {
@@ -114,11 +131,12 @@ pub fn apply_graph_patch_ops(
                 {
                     return Err(format!("边端点不存在: {} -> {}", edge.source, edge.target));
                 }
-                if !next
-                    .edges
-                    .iter()
-                    .any(|e| e.source == edge.source && e.target == edge.target)
-                {
+                // 按源、目标及条件联合去重，允许同一对节点挂载多条并行条件边。
+                if !next.edges.iter().any(|e| {
+                    e.source == edge.source
+                        && e.target == edge.target
+                        && e.condition == edge.condition
+                }) {
                     next.edges.push(edge.clone());
                     applied += 1;
                 }
@@ -180,20 +198,16 @@ pub fn compute_routing_role_fingerprints(
     out
 }
 
-/// 检查当前角色指纹相对 Run 快照是否发生漂移。
+/// 检查当前角色指纹相对 Run 快照是否发生漂移（目标角色被删除或缺失一律视为漂移，fail-closed）。
 pub fn detect_routing_role_drift(
     snapshot: &BTreeMap<String, String>,
     current: &BTreeMap<String, String>,
 ) -> Vec<String> {
     snapshot
         .iter()
-        .filter_map(|(node_id, old_fp)| {
-            let cur_fp = current.get(node_id)?;
-            if cur_fp != old_fp {
-                Some(node_id.clone())
-            } else {
-                None
-            }
+        .filter_map(|(node_id, old_fp)| match current.get(node_id) {
+            Some(cur_fp) if cur_fp == old_fp => None,
+            _ => Some(node_id.clone()),
         })
         .collect()
 }

@@ -182,15 +182,18 @@ impl PmHandoffRepo {
         Ok(rule_from_row(row))
     }
 
-    /// 删除指定交接规则。
-    pub async fn delete_rule(&self, rule_id: Uuid) -> Result<bool, StorageError> {
+    /// 删除指定项目下的交接规则（强制校验 `project_id` 防止跨租户删除）。
+    pub async fn delete_rule(&self, project_id: Uuid, rule_id: Uuid) -> Result<bool, StorageError> {
         let client = self
             .pool
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let n = client
-            .execute("DELETE FROM issue_handoff_rules WHERE id = $1", &[&rule_id])
+            .execute(
+                "DELETE FROM issue_handoff_rules WHERE id = $1 AND project_id = $2",
+                &[&rule_id, &project_id],
+            )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(n > 0)

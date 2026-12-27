@@ -190,6 +190,44 @@ impl PgEventBus {
         });
         Ok(rx)
     }
+
+    /// 返回项目级实时事件的 PG NOTIFY 频道名（供前端 SSE 多面板订阅）。
+    pub fn project_event_channel(project_id: Uuid) -> String {
+        format!("proj_event_{}", project_id.simple())
+    }
+
+    /// 广播轻量级项目级变更通知（控制载荷 ≤ 7KB，客户端按事件类型刷新对应视图）。
+    pub async fn publish_project_event(
+        &self,
+        project_id: Uuid,
+        event_type: &str,
+        entity_id: Option<&str>,
+        payload: serde_json::Value,
+    ) -> Result<(), StorageError> {
+        let mut msg = serde_json::json!({
+            "event_type": event_type,
+            "project_id": project_id,
+            "entity_id": entity_id,
+            "ts": chrono::Utc::now().to_rfc3339(),
+            "payload": payload,
+        });
+        let mut encoded = msg.to_string();
+        if encoded.len() > 7000 {
+            msg["payload"] = serde_json::json!({ "truncated": true });
+            encoded = msg.to_string();
+        }
+        let channel = Self::project_event_channel(project_id);
+        self.notify_raw(&channel, &encoded).await
+    }
+
+    /// 订阅指定项目的实时变更通知流。
+    pub async fn spawn_project_listener(
+        &self,
+        project_id: Uuid,
+    ) -> Result<broadcast::Receiver<String>, StorageError> {
+        let channel = Self::project_event_channel(project_id);
+        Self::spawn_channel_listener(&self.database_url, &channel).await
+    }
 }
 
 enum HubCmd {

@@ -52,13 +52,17 @@ impl IssueRow {
     }
 }
 
-/// 需求评论行（可选附带结构化澄清提问卡片与回答）。
+/// 需求评论行（可选附带线程、可见性及结构化澄清提问卡片与回答）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IssueCommentRow {
     pub id: Uuid,
     pub issue_id: Uuid,
     pub author_user_id: Option<Uuid>,
     pub body: String,
+    pub parent_comment_id: Option<Uuid>,
+    pub entry_kind: String,
+    pub visibility: String,
+    pub linked_run_id: Option<Uuid>,
     pub question_json: Option<serde_json::Value>,
     pub question_answer_json: Option<serde_json::Value>,
     pub question_answered_at: Option<DateTime<Utc>>,
@@ -67,7 +71,7 @@ pub struct IssueCommentRow {
 }
 
 const ISSUE_COLS: &str = "id, project_id, seq_num, title, description, status, priority, workflow_id, repository_id, base_branch, latest_run_id, delivery_url, assignee_id, created_by, created_at, updated_at";
-const COMMENT_COLS: &str = "id, issue_id, author_user_id, body, question_json, question_answer_json, question_answered_at, question_answered_by, created_at";
+const COMMENT_COLS: &str = "id, issue_id, author_user_id, body, parent_comment_id, entry_kind, visibility, linked_run_id, question_json, question_answer_json, question_answered_at, question_answered_by, created_at";
 
 fn comment_from_row(r: &Row) -> IssueCommentRow {
     IssueCommentRow {
@@ -75,6 +79,10 @@ fn comment_from_row(r: &Row) -> IssueCommentRow {
         issue_id: r.get("issue_id"),
         author_user_id: r.get("author_user_id"),
         body: r.get("body"),
+        parent_comment_id: r.get("parent_comment_id"),
+        entry_kind: r.get("entry_kind"),
+        visibility: r.get("visibility"),
+        linked_run_id: r.get("linked_run_id"),
         question_json: r.get("question_json"),
         question_answer_json: r.get("question_answer_json"),
         question_answered_at: r.get("question_answered_at"),
@@ -175,8 +183,8 @@ impl IssuesRepo {
             r#"
             INSERT INTO issues (
                 id, project_id, seq_num, title, description, priority,
-                workflow_id, repository_id, base_branch, assignee_id, created_by
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                workflow_id, repository_id, base_branch, assignee_id, assignee_type, assignee_ref_id, created_by
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'user', $10, $11)
             RETURNING {ISSUE_COLS}
             "#
         );
@@ -231,9 +239,14 @@ impl IssuesRepo {
                 description = COALESCE($3, description),
                 status = COALESCE($4, status),
                 closed_at = CASE
-                    WHEN $4 IN ('done', 'closed', 'cancelled') THEN COALESCE(closed_at, NOW())
+                    WHEN $4 IN ('done', 'cancelled') THEN COALESCE(closed_at, NOW())
                     WHEN $4 IS NOT NULL THEN NULL
                     ELSE closed_at
+                END,
+                completed_at = CASE
+                    WHEN $4 = 'done' THEN COALESCE(completed_at, NOW())
+                    WHEN $4 IS NOT NULL THEN NULL
+                    ELSE completed_at
                 END,
                 priority = COALESCE($5, priority),
                 workflow_id = COALESCE($6, workflow_id),
@@ -241,6 +254,8 @@ impl IssuesRepo {
                 base_branch = COALESCE($8, base_branch),
                 delivery_url = COALESCE($9, delivery_url),
                 assignee_id = COALESCE($10, assignee_id),
+                assignee_type = CASE WHEN $10 IS NOT NULL THEN 'user' ELSE assignee_type END,
+                assignee_ref_id = COALESCE($10, assignee_ref_id),
                 updated_at = NOW()
             WHERE id = $1
             RETURNING {ISSUE_COLS}
@@ -371,7 +386,7 @@ impl IssuesRepo {
         Ok(row.as_ref().map(comment_from_row))
     }
 
-    /// 提交对结构化澄清卡片的答复。
+    /// 提交对结构化澄清卡片的答复（仅允许首次回答，防止并发静默覆盖）。
     pub async fn answer_question_comment(
         &self,
         comment_id: Uuid,
@@ -389,7 +404,7 @@ impl IssuesRepo {
             SET question_answer_json = $2,
                 question_answered_at = NOW(),
                 question_answered_by = $3
-            WHERE id = $1 AND question_json IS NOT NULL
+            WHERE id = $1 AND question_json IS NOT NULL AND question_answered_at IS NULL
             RETURNING {COMMENT_COLS}
             "#
         );
@@ -397,9 +412,25 @@ impl IssuesRepo {
             .query_opt(&sql, &[&comment_id, &answer_json, &answered_by])
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        row.as_ref()
-            .map(comment_from_row)
-            .ok_or_else(|| StorageError::NotFound("结构化澄清卡片评论不存在".to_string()))
+        if let Some(r) = row.as_ref() {
+            return Ok(comment_from_row(r));
+        }
+        let exists = client
+            .query_opt(
+                "SELECT question_answered_at FROM issue_comments WHERE id = $1 AND question_json IS NOT NULL",
+                &[&comment_id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        if exists.is_some() {
+            Err(StorageError::Conflict(
+                "该澄清卡片已回答，禁止覆盖".to_string(),
+            ))
+        } else {
+            Err(StorageError::NotFound(
+                "结构化澄清卡片评论不存在".to_string(),
+            ))
+        }
     }
 
     pub async fn list_comments(

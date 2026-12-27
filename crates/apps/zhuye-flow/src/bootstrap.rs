@@ -172,3 +172,9 @@ pub async fn run_exec_command(
     }
     Ok(())
 }
+
+/// 按「显式 `--url` 参数 > `ZHUYE_FLOW_URL` 环境变量 > 默认本地端口」顺序解析控制面地址。
+pub fn resolve_server_url(url: Option<String>) -> String {
+    url.or_else(|| std::env::var("ZHUYE_FLOW_URL").ok())
+        .unwrap_or_else(|| "http://127.0.0.1:8090".to_string())
+}

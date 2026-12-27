@@ -3,7 +3,7 @@
 
 use axum::Json;
 use axum::extract::{Path, State};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use flow_domain::{RbacAction, intersect_actor_scopes};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -52,68 +52,7 @@ pub struct CreateWakeupReq {
     pub payload_json: Value,
 }
 
-#[derive(Deserialize)]
-pub struct CreateCycleReq {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    pub start_date: NaiveDate,
-    pub end_date: NaiveDate,
-}
-
-#[derive(Deserialize)]
-pub struct LinkIssueReq {
-    pub issue_id: Uuid,
-}
-
-#[derive(Deserialize)]
-pub struct CreateModuleReq {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default = "default_planned")]
-    pub status: String,
-    pub start_date: Option<NaiveDate>,
-    pub target_date: Option<NaiveDate>,
-    pub lead_user_id: Option<Uuid>,
-}
-
-fn default_planned() -> String {
-    "planned".to_string()
-}
-
-#[derive(Deserialize)]
-pub struct CreateRelationReq {
-    pub src_issue_id: Uuid,
-    pub dst_issue_id: Uuid,
-    pub relation_type: String,
-}
-
-#[derive(Deserialize)]
-pub struct CreateViewReq {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub filters_json: Value,
-    #[serde(default)]
-    pub rich_filters_json: Value,
-    #[serde(default)]
-    pub display_filters_json: Value,
-    #[serde(default)]
-    pub display_properties_json: Value,
-}
-
-#[derive(Deserialize)]
-pub struct UpdateScheduleReq {
-    pub parent_issue_id: Option<Uuid>,
-    pub sort_order: Option<f64>,
-    pub start_date: Option<NaiveDate>,
-    pub due_date: Option<NaiveDate>,
-    pub estimate_points: Option<i32>,
-}
-
-/// 更新需求多态责任人，并计算触发人与角色的授权交集。
+/// 更新需求多态责任人，并基于服务端真实 RBAC 角色计算授权范围（绝不信任客户端自报 scopes）。
 pub async fn assign_actor(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -136,18 +75,62 @@ pub async fn assign_actor(
         RbacAction::TriggerAndOperateRun,
     )
     .await?;
-    let effective_scopes = if req.assignee_type == "agent_role" {
-        intersect_actor_scopes(&req.user_scopes, &req.role_scopes)
+    if let Some(ref_id) = req.assignee_ref_id {
+        match req.assignee_type.as_str() {
+            "user" => {
+                crate::routes::ownership::ensure_member_in_project(
+                    &state,
+                    issue.project_id,
+                    ref_id,
+                )
+                .await?;
+            }
+            "agent_role" => {
+                crate::routes::ownership::ensure_role_visible_in_project(
+                    &state,
+                    issue.project_id,
+                    ref_id,
+                )
+                .await?;
+            }
+            _ => {}
+        }
+    }
+    let ret_user = if let Some(uid) = req.return_to_user_id {
+        crate::routes::ownership::ensure_member_in_project(&state, issue.project_id, uid).await?;
+        Some(uid)
     } else {
-        req.user_scopes.clone()
+        Some(auth.user_id)
     };
-    let ret_user = req.return_to_user_id.or(Some(auth.user_id));
+    let member_role = state
+        .storage
+        .projects()
+        .get_member_role(issue.project_id, auth.user_id)
+        .await?;
+    let server_user_scopes: Vec<String> = match (
+        auth.platform_role == flow_domain::PlatformRole::PlatformAdmin,
+        member_role.as_deref(),
+    ) {
+        (true, _) | (_, Some("owner")) => vec!["read", "operate", "edit", "approve", "admin"],
+        (_, Some("maintainer")) => vec!["read", "operate", "edit", "approve"],
+        (_, Some("operator")) => vec!["read", "operate"],
+        _ => vec!["read"],
+    }
+    .into_iter()
+    .map(ToString::to_string)
+    .collect();
+    let effective_scopes = if req.assignee_type == "agent_role" {
+        let role_scopes = vec!["read".to_string(), "operate".to_string()];
+        intersect_actor_scopes(&server_user_scopes, &role_scopes)
+    } else {
+        server_user_scopes
+    };
     state
         .storage
         .pm_handoff()
         .assign_actor(issue_id, &req.assignee_type, req.assignee_ref_id, ret_user)
         .await?;
-    let _ = state
+    if let Err(err) = state
         .storage
         .activity_refs()
         .record_activity(
@@ -160,7 +143,10 @@ pub async fn assign_actor(
             &json!({ "assignee_type": req.assignee_type, "assignee_ref_id": req.assignee_ref_id }),
             &format!("已将需求指派给 {} 对象", req.assignee_type),
         )
-        .await;
+        .await
+    {
+        tracing::warn!(issue_id = %issue_id, error = %err, "记录 assigned_actor 活动失败");
+    }
     Ok(Json(json!({
         "issue_id": issue_id,
         "assignee_type": req.assignee_type,
@@ -193,6 +179,14 @@ pub async fn upsert_handoff_rule(
         RbacAction::EditWorkflowAndCatalog,
     )
     .await?;
+    if let Some(wf_id) = req.target_workflow_id {
+        crate::routes::ownership::ensure_workflow_visible_in_project(&state, project_id, wf_id)
+            .await?;
+    }
+    if let Some(role_id) = req.handler_role_id {
+        crate::routes::ownership::ensure_role_visible_in_project(&state, project_id, role_id)
+            .await?;
+    }
     let rule = state
         .storage
         .pm_handoff()
@@ -223,7 +217,11 @@ pub async fn delete_handoff_rule(
         RbacAction::EditWorkflowAndCatalog,
     )
     .await?;
-    let deleted = state.storage.pm_handoff().delete_rule(rule_id).await?;
+    let deleted = state
+        .storage
+        .pm_handoff()
+        .delete_rule(project_id, rule_id)
+        .await?;
     Ok(Json(json!({ "deleted": deleted })))
 }
 
@@ -265,6 +263,10 @@ pub async fn create_wakeup(
         RbacAction::TriggerAndOperateRun,
     )
     .await?;
+    if let Some(role_id) = req.target_role_id {
+        crate::routes::ownership::ensure_role_visible_in_project(&state, issue.project_id, role_id)
+            .await?;
+    }
     let item = state
         .storage
         .pm_handoff()
@@ -279,197 +281,4 @@ pub async fn create_wakeup(
         )
         .await?;
     Ok(Json(json!(item)))
-}
-
-pub async fn list_cycles(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(project_id): Path<Uuid>,
-) -> Result<Json<Value>, ApiError> {
-    require_project_permission(&state, &auth, project_id, RbacAction::ReadProject).await?;
-    let items = state.storage.pm_views().list_cycles(project_id).await?;
-    Ok(Json(json!({ "items": items })))
-}
-
-pub async fn create_cycle(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(project_id): Path<Uuid>,
-    Json(req): Json<CreateCycleReq>,
-) -> Result<Json<Value>, ApiError> {
-    require_project_permission(&state, &auth, project_id, RbacAction::TriggerAndOperateRun).await?;
-    let item = state
-        .storage
-        .pm_views()
-        .create_cycle(
-            project_id,
-            req.name.trim(),
-            req.description.trim(),
-            req.start_date,
-            req.end_date,
-            Some(auth.user_id),
-        )
-        .await?;
-    Ok(Json(json!(item)))
-}
-
-pub async fn add_issue_to_cycle(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path((project_id, cycle_id)): Path<(Uuid, Uuid)>,
-    Json(req): Json<LinkIssueReq>,
-) -> Result<Json<Value>, ApiError> {
-    require_project_permission(&state, &auth, project_id, RbacAction::TriggerAndOperateRun).await?;
-    state
-        .storage
-        .pm_views()
-        .add_issue_to_cycle(cycle_id, req.issue_id)
-        .await?;
-    Ok(Json(json!({ "linked": true })))
-}
-
-pub async fn list_modules(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(project_id): Path<Uuid>,
-) -> Result<Json<Value>, ApiError> {
-    require_project_permission(&state, &auth, project_id, RbacAction::ReadProject).await?;
-    let items = state.storage.pm_views().list_modules(project_id).await?;
-    Ok(Json(json!({ "items": items })))
-}
-
-pub async fn create_module(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(project_id): Path<Uuid>,
-    Json(req): Json<CreateModuleReq>,
-) -> Result<Json<Value>, ApiError> {
-    require_project_permission(&state, &auth, project_id, RbacAction::TriggerAndOperateRun).await?;
-    let item = state
-        .storage
-        .pm_views()
-        .create_module(
-            project_id,
-            req.name.trim(),
-            req.description.trim(),
-            &req.status,
-            req.start_date,
-            req.target_date,
-            req.lead_user_id,
-        )
-        .await?;
-    Ok(Json(json!(item)))
-}
-
-pub async fn add_issue_to_module(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path((project_id, module_id)): Path<(Uuid, Uuid)>,
-    Json(req): Json<LinkIssueReq>,
-) -> Result<Json<Value>, ApiError> {
-    require_project_permission(&state, &auth, project_id, RbacAction::TriggerAndOperateRun).await?;
-    state
-        .storage
-        .pm_views()
-        .add_issue_to_module(module_id, req.issue_id)
-        .await?;
-    Ok(Json(json!({ "linked": true })))
-}
-
-pub async fn list_relations(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(project_id): Path<Uuid>,
-) -> Result<Json<Value>, ApiError> {
-    require_project_permission(&state, &auth, project_id, RbacAction::ReadProject).await?;
-    let items = state.storage.pm_views().list_relations(project_id).await?;
-    Ok(Json(json!({ "items": items })))
-}
-
-pub async fn create_relation(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(project_id): Path<Uuid>,
-    Json(req): Json<CreateRelationReq>,
-) -> Result<Json<Value>, ApiError> {
-    require_project_permission(&state, &auth, project_id, RbacAction::TriggerAndOperateRun).await?;
-    let item = state
-        .storage
-        .pm_views()
-        .create_relation(
-            project_id,
-            req.src_issue_id,
-            req.dst_issue_id,
-            &req.relation_type,
-        )
-        .await?;
-    Ok(Json(json!(item)))
-}
-
-pub async fn list_views(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(project_id): Path<Uuid>,
-) -> Result<Json<Value>, ApiError> {
-    require_project_permission(&state, &auth, project_id, RbacAction::ReadProject).await?;
-    let items = state.storage.pm_views().list_views(project_id).await?;
-    Ok(Json(json!({ "items": items })))
-}
-
-pub async fn create_view(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(project_id): Path<Uuid>,
-    Json(req): Json<CreateViewReq>,
-) -> Result<Json<Value>, ApiError> {
-    require_project_permission(&state, &auth, project_id, RbacAction::TriggerAndOperateRun).await?;
-    let item = state
-        .storage
-        .pm_views()
-        .create_view(
-            project_id,
-            req.name.trim(),
-            req.description.trim(),
-            &req.filters_json,
-            &req.rich_filters_json,
-            &req.display_filters_json,
-            &req.display_properties_json,
-            Some(auth.user_id),
-        )
-        .await?;
-    Ok(Json(json!(item)))
-}
-
-pub async fn update_issue_schedule(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(issue_id): Path<Uuid>,
-    Json(req): Json<UpdateScheduleReq>,
-) -> Result<Json<Value>, ApiError> {
-    let issue = state
-        .storage
-        .issues()
-        .get_by_id(issue_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("需求不存在".to_string()))?;
-    require_project_permission(
-        &state,
-        &auth,
-        issue.project_id,
-        RbacAction::TriggerAndOperateRun,
-    )
-    .await?;
-    state
-        .storage
-        .pm_views()
-        .update_issue_schedule(
-            issue_id,
-            req.parent_issue_id,
-            req.sort_order,
-            req.start_date,
-            req.due_date,
-            req.estimate_points,
-        )
-        .await?;
-    Ok(Json(json!({ "updated": true })))
 }

@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: zhuye_flow
       POSTGRES_USER: zhuye_flow
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -13,18 +13,43 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  migrate:
+    image: ${ZHUYE_FLOW_API_IMAGE:-zhuye-flow-api:latest}
+    build:
+      context: .
+      target: runtime-api
+    restart: "no"
+    command: ["zhuye-flow", "migrate"]
+    environment:
+      DATABASE_URL: postgres://zhuye_flow:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/zhuye_flow
+      ZHUYE_FLOW_MASTER_KEY: ${ZHUYE_FLOW_MASTER_KEY:?ZHUYE_FLOW_MASTER_KEY must be set}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 
   api:
-    image: ${ZHUYE_FLOW_IMAGE:-zhuye-flow:latest}
-    build: .
+    image: ${ZHUYE_FLOW_API_IMAGE:-zhuye-flow-api:latest}
+    build:
+      context: .
+      target: runtime-api
     restart: unless-stopped
     command: ["zhuye-flow", "api", "--bind", "0.0.0.0:8090", "--static-dir", "/app/web"]
     ports:
       - "${ZHUYE_FLOW_PORT:-8090}:8090"
     environment:
-      DATABASE_URL: postgres://zhuye_flow:${POSTGRES_PASSWORD:-}@postgres:5432/zhuye_flow
-      ZHUYE_FLOW_MASTER_KEY: ${ZHUYE_FLOW_MASTER_KEY:-}
-      ZHUYE_FLOW_JWT_SECRET: ${ZHUYE_FLOW_JWT_SECRET:-}
+      DATABASE_URL: postgres://zhuye_flow:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/zhuye_flow
+      ZHUYE_FLOW_MASTER_KEY: ${ZHUYE_FLOW_MASTER_KEY:?ZHUYE_FLOW_MASTER_KEY must be set}
+      ZHUYE_FLOW_JWT_SECRET: ${ZHUYE_FLOW_JWT_SECRET:?ZHUYE_FLOW_JWT_SECRET must be set}
       ZHUYE_FLOW_ALLOW_SIGNUP: ${ZHUYE_FLOW_ALLOW_SIGNUP:-false}
       ZHUYE_FLOW_COOKIE_SECURE: ${ZHUYE_FLOW_COOKIE_SECURE:-false}
       ZHUYE_FLOW_CORS_ORIGINS: ${ZHUYE_FLOW_CORS_ORIGINS:-}
@@ -34,15 +59,34 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8090/readyz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
 
   worker:
-    image: ${ZHUYE_FLOW_IMAGE:-zhuye-flow:latest}
-    build: .
+    image: ${ZHUYE_FLOW_WORKER_IMAGE:-zhuye-flow-worker:latest}
+    build:
+      context: .
+      target: runtime-worker
     restart: unless-stopped
     command: ["zhuye-flow", "worker", "--concurrency", "${WORKER_CONCURRENCY:-4}"]
     environment:
-      DATABASE_URL: postgres://zhuye_flow:${POSTGRES_PASSWORD:-}@postgres:5432/zhuye_flow
-      ZHUYE_FLOW_MASTER_KEY: ${ZHUYE_FLOW_MASTER_KEY:-}
+      DATABASE_URL: postgres://zhuye_flow:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/zhuye_flow
+      ZHUYE_FLOW_MASTER_KEY: ${ZHUYE_FLOW_MASTER_KEY:?ZHUYE_FLOW_MASTER_KEY must be set}
       ZHUYE_FLOW_ARTIFACT_DIR: /data/artifacts
       ZHUYE_FLOW_WORKSPACE_ROOT: /data/workspaces
       ZHUYE_FLOW_SANDBOX_IMAGE: ${ZHUYE_FLOW_SANDBOX_IMAGE:-zhuye-flow-sandbox:latest}
@@ -50,6 +94,7 @@ services:
       ZHUYE_FLOW_DOCKER_VOLUME: ${ZHUYE_FLOW_DOCKER_VOLUME:-zhuye-flow_worker_workspaces}
       ZHUYE_FLOW_SANDBOX_EXEC_BIN: ${ZHUYE_FLOW_SANDBOX_EXEC_BIN:-/usr/local/bin/flow-sandbox-exec}
       ZHUYE_FLOW_EGRESS_PROXY_ENABLED: ${ZHUYE_FLOW_EGRESS_PROXY_ENABLED:-true}
+      ZHUYE_FLOW_ALLOW_HOST_UNSANDBOXED_EXEC: ${ZHUYE_FLOW_ALLOW_HOST_UNSANDBOXED_EXEC:-0}
     volumes:
       - artifact_data:/data/artifacts
       - worker_workspaces:/data/workspaces
@@ -57,6 +102,15 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
 
   sandbox:
     image: ${ZHUYE_FLOW_SANDBOX_IMAGE:-zhuye-flow-sandbox:latest}

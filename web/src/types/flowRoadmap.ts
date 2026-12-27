@@ -104,3 +104,17 @@ export interface BetaBinomialScore {
   sample_weight: number;
   half_life_days: number;
 }
+
+export interface ThreadedCommentItem {
+  id: string;
+  issue_id: string;
+  author_user_id?: string | null;
+  body: string;
+  parent_comment_id?: string | null;
+  entry_kind: CommentEntryKind | string;
+  visibility: "internal" | "external" | string;
+  linked_run_id?: string | null;
+  question_json?: Record<string, unknown> | null;
+  question_answer_json?: Record<string, unknown> | null;
+  created_at: string;
+}

@@ -26,8 +26,9 @@ pub async fn handle_post_run(engine: &WorkflowEngine, run: &RunRow, outcome: &En
     if matches!(
         outcome.status,
         RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-    ) {
-        let _ = compute_and_save_run_eval(engine, run.id, run.project_id, outcome).await;
+    ) && let Err(err) = compute_and_save_run_eval(engine, run.id, run.project_id, outcome).await
+    {
+        tracing::warn!(run_id = %run.id, error = %err, "计算 Run 自动评估报告失败");
     }
 
     let event_type = match outcome.status {
@@ -167,6 +168,21 @@ async fn dispatch_run_notifications(
             .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(event_type)));
         if !subscribed {
             continue;
+        }
+        if matches!(event_type, "run.succeeded" | "run.failed") {
+            let dedupe_key = format!("{}:{}:{event_type}", run.id, bot.id);
+            match engine
+                .storage()
+                .notifications()
+                .try_claim_dispatch_dedupe(&dedupe_key, run.id, bot.id, event_type)
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(err) => {
+                    tracing::warn!(run_id = %run.id, bot_id = %bot.id, error = %err, "通知去重登记失败");
+                }
+            }
         }
         let Ok(url) = vault.decrypt_hex(
             bot.id,

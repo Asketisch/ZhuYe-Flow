@@ -98,13 +98,35 @@ fn extract_client_key(headers: &HeaderMap, peer: Option<IpAddr>) -> String {
     peer.map_or_else(|| "direct".to_string(), |ip| ip.to_string())
 }
 
+tokio::task_local! {
+    /// 由顶层 HTTP 中间件注入当前请求的真实 TCP 对端 IP（避免无代理时全站共享 `"direct"` 限流桶）。
+    pub(crate) static CURRENT_PEER_IP: Option<IpAddr>;
+}
+
+/// 读取当前异步请求上下文中的对端 IP。
+fn current_peer_ip() -> Option<IpAddr> {
+    CURRENT_PEER_IP.try_with(|ip| *ip).ok().flatten()
+}
+
+/// 将 Axum `ConnectInfo<SocketAddr>` 注入任务局部存储，供限流器与审计共用。
+pub(crate) async fn peer_ip_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let peer = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip());
+    CURRENT_PEER_IP.scope(peer, next.run(req)).await
+}
+
 /// 对登录 / 注册 / 刷新接口执行滑窗限流，超限时返回 `429 Too Many Requests`。
 pub(crate) fn enforce_auth_rate_limit(
     action: &str,
     headers: &HeaderMap,
     account_hint: Option<&str>,
 ) -> Result<(), ApiError> {
-    let client_ip = extract_client_key(headers, None);
+    let client_ip = extract_client_key(headers, current_peer_ip());
     let ip_key = format!("{action}:ip:{client_ip}");
     if !login_limiter().check_and_record(&ip_key) {
         return Err(ApiError::TooManyRequests(
@@ -128,11 +150,25 @@ pub(crate) fn enforce_public_rate_limit(
     headers: &HeaderMap,
     resource_key: &str,
 ) -> Result<(), ApiError> {
-    let client_ip = extract_client_key(headers, None);
+    let client_ip = extract_client_key(headers, current_peer_ip());
     let key = format!("{action}:{client_ip}:{resource_key}");
     if !public_endpoint_limiter().check_and_record(&key) {
         return Err(ApiError::TooManyRequests(
             "请求过于频繁，请稍后再试".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// 对高开销写操作（分叉/调试/图补丁/分诊/能力扩展）按用户执行滑窗限流。
+pub(crate) fn enforce_user_write_rate_limit(
+    action: &str,
+    user_id: uuid::Uuid,
+) -> Result<(), ApiError> {
+    let key = format!("write:{action}:{user_id}");
+    if !public_endpoint_limiter().check_and_record(&key) {
+        return Err(ApiError::TooManyRequests(
+            "写操作过于频繁，请稍后再试".to_string(),
         ));
     }
     Ok(())

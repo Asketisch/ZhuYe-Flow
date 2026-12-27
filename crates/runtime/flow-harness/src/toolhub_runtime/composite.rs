@@ -28,11 +28,37 @@ pub async fn execute_composite(
         );
     }
 
+    const MAX_COMPOSITE_STEPS: usize = 20;
+    const MAX_COMPOSITE_TOTAL_SECS: u64 = 300;
+    if steps.len() > MAX_COMPOSITE_STEPS {
+        return ToolHubExecResult::err(
+            format!(
+                "Composite 工具 `{tool_key}` 步骤数超限（{} > {MAX_COMPOSITE_STEPS}）",
+                steps.len()
+            ),
+            0,
+        );
+    }
+
     let mut step_outputs = Map::new();
     let mut child_ctx = ctx.clone();
     child_ctx.depth = ctx.depth + 1;
 
     for step in steps {
+        if ctx.cancel.is_cancelled() {
+            return ToolHubExecResult::err(
+                format!("Composite 工具 `{tool_key}` 执行被取消"),
+                started.elapsed().as_millis() as u64,
+            );
+        }
+        if started.elapsed().as_secs() >= MAX_COMPOSITE_TOTAL_SECS {
+            return ToolHubExecResult::err(
+                format!(
+                    "Composite 工具 `{tool_key}` 总执行时长超过 {MAX_COMPOSITE_TOTAL_SECS}s 上限"
+                ),
+                started.elapsed().as_millis() as u64,
+            );
+        }
         let Some(target_spec) = ctx.available_tools.get(&step.tool_key) else {
             return ToolHubExecResult::err(
                 format!(

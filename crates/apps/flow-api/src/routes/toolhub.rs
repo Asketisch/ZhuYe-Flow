@@ -145,7 +145,9 @@ pub async fn get_tool(
         .get_by_id(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("ToolHub 工具不存在".to_string()))?;
-    if let Some(pid) = row.project_id {
+    if let Some(pid) = row.project_id
+        && !row.shared
+    {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
     }
     let versions = state.storage.toolhub().list_versions(row.id).await?;
@@ -164,7 +166,9 @@ pub async fn list_tool_versions(
         .get_by_id(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("ToolHub 工具不存在".to_string()))?;
-    if let Some(pid) = row.project_id {
+    if let Some(pid) = row.project_id
+        && !row.shared
+    {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
     }
     let versions = state.storage.toolhub().list_versions(row.id).await?;
@@ -272,7 +276,9 @@ pub async fn install_tool(
         .get_by_id(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("源 ToolHub 工具不存在".to_string()))?;
-    if let Some(src_pid) = src.project_id {
+    if let Some(src_pid) = src.project_id
+        && !src.shared
+    {
         require_project_permission(&state, &auth, src_pid, RbacAction::ReadProject).await?;
     }
     require_project_permission(

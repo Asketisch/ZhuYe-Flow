@@ -23,6 +23,8 @@ interface Props {
   activeProjectId: string | null;
   workflows: WorkflowRecord[];
   repositories: RepositoryRecord[];
+  initialViewMode?: { mode: "list" | "kanban" | "triage" | "cycles"; nonce: number } | null;
+  projectEventSeq?: number;
   onOpenRun: (runId: string) => void;
 }
 
@@ -43,14 +45,29 @@ const PRIORITY_COLOR: Record<string, string> = {
   low: "var(--text-muted)",
 };
 
-export function IssuesPage({ dict, activeProjectId, workflows, repositories, onOpenRun }: Props) {
+export function IssuesPage({
+  dict,
+  activeProjectId,
+  workflows,
+  repositories,
+  initialViewMode,
+  projectEventSeq = 0,
+  onOpenRun,
+}: Props) {
   const ui = useUiFeedback();
   const [issues, setIssues] = useState<IssueRecord[]>([]);
   const [members, setMembers] = useState<ProjectMember[]>([]);
   const [mrs, setMrs] = useState<MrDeliveryItem[]>([]);
   const [pendingTriageCount, setPendingTriageCount] = useState(0);
 
-  const [viewMode, setViewMode] = useState<"list" | "kanban" | "triage" | "cycles">("list");
+  const [viewMode, setViewMode] = useState<"list" | "kanban" | "triage" | "cycles">(
+    initialViewMode?.mode ?? "list",
+  );
+  useEffect(() => {
+    if (initialViewMode?.mode) {
+      setViewMode(initialViewMode.mode);
+    }
+  }, [initialViewMode?.nonce, initialViewMode?.mode]);
   const [statusFilter, setStatusFilter] = useState("");
   const [priorityFilter, setPriorityFilter] = useState("");
   const [searchQ, setSearchQ] = useState("");
@@ -310,6 +327,7 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
           projectId={activeProjectId}
           workflows={workflows}
           repositories={repositories}
+          refreshKey={projectEventSeq}
           onPendingCountChange={setPendingTriageCount}
           onAccepted={() => void loadIssues()}
           onOpenRun={onOpenRun}
@@ -864,6 +882,7 @@ export function IssuesPage({ dict, activeProjectId, workflows, repositories, onO
               projectId={activeProjectId}
               dstType="issue"
               dstId={String(drawerIssue.seq_num)}
+              refreshKey={projectEventSeq}
             />
           </div>
         </div>

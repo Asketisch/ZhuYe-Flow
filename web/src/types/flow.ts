@@ -706,6 +706,10 @@ export interface IssueCommentRecord {
   issue_id: string;
   author_user_id?: string | null;
   body: string;
+  parent_comment_id?: string | null;
+  entry_kind?: import("./flowRoadmap").CommentEntryKind | string;
+  visibility?: "internal" | "external" | string;
+  linked_run_id?: string | null;
   question_json?: import("./flowExt").StructuredQuestionSpec | null;
   question_answer_json?: import("./flowExt").StructuredQuestionAnswer | null;
   question_answered_at?: string | null;

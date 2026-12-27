@@ -3,13 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Stdio;
 
 use async_trait::async_trait;
 use flow_domain::{validate_branch_name, validate_repo_url};
 use flow_protocol::{FlowEvent, FlowEventCategory, GateDecision, GateResult, NodeSpec};
 use tokio::process::Command;
-use zhuye_sanitize::redact_string;
 
 use crate::git_auth::EphemeralGitAuth;
 use crate::sandbox::{ActiveSandbox, build_docker_exec_command};
@@ -85,6 +83,33 @@ pub async fn run_git_in_sandbox_with_auth(
     cancel: &tokio_util::sync::CancellationToken,
     use_remote_auth: bool,
 ) -> Result<(i32, String, String), NodeError> {
+    run_git_in_sandbox_with_policy(
+        args,
+        workspace_dir,
+        scratch_dir,
+        sandbox,
+        env_map,
+        timeout,
+        cancel,
+        use_remote_auth,
+        false,
+    )
+    .await
+}
+
+/// 在指定工作区或 Docker 沙箱内安全执行 Git 命令（仅管理员显式绑定 `local_path` 时传 `allow_file_protocol = true` 使用 `user`）。
+#[allow(clippy::too_many_arguments)]
+pub async fn run_git_in_sandbox_with_policy(
+    args: &[&str],
+    workspace_dir: &Path,
+    scratch_dir: &Path,
+    sandbox: &ActiveSandbox,
+    env_map: &BTreeMap<String, String>,
+    timeout: std::time::Duration,
+    cancel: &tokio_util::sync::CancellationToken,
+    use_remote_auth: bool,
+    allow_file_protocol: bool,
+) -> Result<(i32, String, String), NodeError> {
     let auth = if use_remote_auth {
         Some(
             EphemeralGitAuth::prepare(workspace_dir, scratch_dir, sandbox, env_map, None, None)
@@ -100,52 +125,38 @@ pub async fn run_git_in_sandbox_with_auth(
             ("GIT_PAGER".to_string(), "cat".to_string()),
         ],
     };
+    owned_pairs.push(("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()));
     let pair_refs: Vec<(&str, &str)> = owned_pairs
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
+    // 管理员显式绑定 local_path 时仅放行顶层 user 传输（仍拦截子模块递归 file://）。
+    let file_policy = if allow_file_protocol {
+        "protocol.file.allow=user"
+    } else {
+        "protocol.file.allow=never"
+    };
+    let mut hardened_args: Vec<&str> = vec!["-c", "core.hooksPath=/dev/null", "-c", file_policy];
+    hardened_args.extend_from_slice(args);
 
-    let (mut cmd, _env_guard) = if sandbox.uses_docker() {
+    let (cmd, _env_guard) = if sandbox.uses_docker() {
         let cname = sandbox.container_name.as_deref().unwrap_or_default();
-        build_docker_exec_command(cname, env_map, &pair_refs, "git", args)
+        build_docker_exec_command(cname, env_map, &pair_refs, "git", &hardened_args)
     } else {
         let mut c = Command::new("git");
-        c.args(args)
+        c.args(&hardened_args)
             .current_dir(workspace_dir)
             .envs(env_map)
             .envs(owned_pairs.iter().map(|(k, v)| (k, v)));
         (c, None)
     };
     owned_pairs.clear();
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let child = cmd.spawn()?;
-    let res = tokio::select! {
-        _ = cancel.cancelled() => {
-            if let Some(a) = &auth {
-                a.cleanup().await;
-            }
-            return Err(NodeError::Cancelled);
-        }
-        r = tokio::time::timeout(timeout, child.wait_with_output()) => r,
-    };
+    let secret_vals: Vec<&str> = env_map.values().map(String::as_str).collect();
+    let res = crate::cmd_exec::run_command_capped(cmd, timeout, cancel, &secret_vals).await;
     if let Some(a) = &auth {
         a.cleanup().await;
     }
-
-    let out = match res {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) => return Err(NodeError::Io(e)),
-        Err(_) => return Err(NodeError::Timeout(timeout.as_secs())),
-    };
-    Ok((
-        out.status.code().unwrap_or(-1),
-        redact_string(&String::from_utf8_lossy(&out.stdout)),
-        redact_string(&String::from_utf8_lossy(&out.stderr)),
-    ))
+    res
 }
 
 /// 在指定工作区或 Docker 沙箱内安全执行一次带临时凭据注入的 Git 命令。

@@ -32,6 +32,30 @@ pub async fn execute_wasm(
         Err(e) => return ToolHubExecResult::err(e, 0),
     };
 
+    const MAX_WASM_BYTES: u64 = 64 * 1024 * 1024;
+    match tokio::fs::metadata(&wasm_path).await {
+        Ok(meta) if meta.len() > MAX_WASM_BYTES => {
+            return ToolHubExecResult::err(
+                format!(
+                    "WASM 工具 `{tool_key}` 产物过大（{} 字节 > {} 字节上限）",
+                    meta.len(),
+                    MAX_WASM_BYTES
+                ),
+                started.elapsed().as_millis() as u64,
+            );
+        }
+        Ok(_) => {}
+        Err(e) => {
+            return ToolHubExecResult::err(
+                format!(
+                    "读取 WASM 工具 `{tool_key}` 元信息失败（{}）: {e}",
+                    wasm_path.display()
+                ),
+                started.elapsed().as_millis() as u64,
+            );
+        }
+    }
+
     let bytes = match tokio::fs::read(&wasm_path).await {
         Ok(b) => b,
         Err(e) => {
@@ -60,21 +84,33 @@ pub async fn execute_wasm(
 
     let http_cfg = HostHttpConfig::allowlist(allowed_domains.to_vec());
 
-    let tool = match WasmTool::from_file_with_options(
-        &wasm_path,
-        config_json.unwrap_or("{}"),
-        PluginKvStore::new(),
-        http_cfg,
-        WasmTrustPolicy::Off,
-    )
-    .await
-    {
-        Ok(t) => t,
-        Err(e) => {
-            return ToolHubExecResult::err(
-                format!("装载 WASM 工具 `{tool_key}` 组件失败: {e}"),
-                started.elapsed().as_millis() as u64,
-            );
+    let tool = tokio::select! {
+        _ = ctx.cancel.cancelled() => {
+            return ToolHubExecResult::err("WASM 工具装载被取消", started.elapsed().as_millis() as u64);
+        }
+        r = tokio::time::timeout(
+            timeout,
+            WasmTool::from_file_with_options(
+                &wasm_path,
+                config_json.unwrap_or("{}"),
+                PluginKvStore::new(),
+                http_cfg,
+                WasmTrustPolicy::Off,
+            ),
+        ) => match r {
+            Ok(Ok(t)) => t,
+            Ok(Err(e)) => {
+                return ToolHubExecResult::err(
+                    format!("装载 WASM 工具 `{tool_key}` 组件失败: {e}"),
+                    started.elapsed().as_millis() as u64,
+                );
+            }
+            Err(_) => {
+                return ToolHubExecResult::err(
+                    format!("WASM 工具 `{tool_key}` 编译装载超时（>{}s）", timeout.as_secs()),
+                    started.elapsed().as_millis() as u64,
+                );
+            }
         }
     };
 

@@ -83,6 +83,13 @@ pub async fn archive_run_preview_if_enabled(
             if !ft.is_file() || file_count as usize >= MAX_PREVIEW_FILES {
                 continue;
             }
+            let Ok(meta) = entry.metadata().await else {
+                continue;
+            };
+            let remaining = MAX_PREVIEW_BYTES.saturating_sub(total_bytes as usize) as u64;
+            if meta.len() > remaining {
+                continue;
+            }
             let Ok(bytes) = tokio::fs::read(&path).await else {
                 continue;
             };

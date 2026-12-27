@@ -59,12 +59,24 @@ pub async fn execute_toolhub_publish_node(
     } = &mut spec.runtime
         && !raw_uri.starts_with("local://")
     {
+        if let Err(e) = flow_domain::validate_wasm_artifact_uri(raw_uri) {
+            return Err(EngineError::Domain(format!(
+                "待发布 ToolHub WASM artifact_uri 校验失败: {e}"
+            )));
+        }
         let manifest_dir = manifest_full.parent().unwrap_or(workspace_dir);
-        let candidate = if workspace_dir.join(raw_uri.as_str()).is_file() {
-            workspace_dir.join(raw_uri.as_str())
-        } else {
-            manifest_dir.join(raw_uri.as_str())
-        };
+        let candidate = flow_harness::host_exec::resolve_contained_file(workspace_dir, raw_uri)
+            .or_else(|_| {
+                let rel_from_manifest = manifest_dir
+                    .strip_prefix(workspace_dir)
+                    .unwrap_or_else(|_| std::path::Path::new(""));
+                let combined = rel_from_manifest
+                    .join(raw_uri.as_str())
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                flow_harness::host_exec::resolve_contained_file(workspace_dir, &combined)
+            })
+            .map_err(|e| EngineError::Domain(format!("读取待发布 WASM 产物越权或失败: {e}")))?;
         let bytes = tokio::fs::read(&candidate).await.map_err(|e| {
             EngineError::Execution(format!(
                 "读取待发布 WASM 产物 `{}` 失败: {e}",

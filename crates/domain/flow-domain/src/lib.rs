@@ -31,6 +31,7 @@ pub mod security;
 pub mod template;
 pub mod toml_codec;
 pub mod toolhub_validation;
+pub mod toolhub_validation_extra;
 pub mod triage;
 pub mod vault;
 
@@ -92,7 +93,9 @@ pub use sandbox_policy::{
     resolve_effective_sandbox, validate_allowed_domain, validate_sandbox_override,
     validate_sandbox_spec,
 };
-pub use sanitize::{is_sensitive_field_name, redact_json_value, redact_secrets};
+pub use sanitize::{
+    is_sensitive_field_name, redact_json_value, redact_secrets, redact_with_values,
+};
 pub use security::{
     MIN_PASSWORD_LEN, constant_time_eq, is_weak_or_placeholder_secret, pat_scope_allows,
     validate_password_strength,
@@ -111,6 +114,7 @@ pub use toolhub_validation::{
     evaluate_capability_request_guard, resolve_bound_toolhub_specs, validate_semver,
     validate_tool_key, validate_toolhub_spec,
 };
+pub use toolhub_validation_extra::validate_wasm_artifact_uri;
 pub use triage::{
     ExistingIssueDigest, WorkflowDigest, build_triage_suggestions, render_question_markdown,
     validate_question_spec, validate_triage_decision,

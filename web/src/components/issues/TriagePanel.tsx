@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flowExtApi } from "../../api/clientExt";
 import type { RepositoryRecord, WorkflowRecord } from "../../types/flow";
 import type { TriageItemSummary } from "../../types/flowExt";
+import { isEditableTarget } from "../../utils/shortcutEngine";
 import { IconCheck, IconPlus, IconTrash } from "../ui/Icons";
 import { RichMarkdown } from "../ui/RichMarkdown";
 import { useUiFeedback } from "../ui/ToastProvider";
@@ -10,6 +11,7 @@ interface Props {
   projectId: string;
   workflows: WorkflowRecord[];
   repositories: RepositoryRecord[];
+  refreshKey?: number;
   onPendingCountChange?: (count: number) => void;
   onAccepted?: () => void;
   onOpenRun: (runId: string) => void;
@@ -21,6 +23,7 @@ export function TriagePanel({
   projectId,
   workflows,
   repositories,
+  refreshKey = 0,
   onPendingCountChange,
   onAccepted,
   onOpenRun,
@@ -30,9 +33,13 @@ export function TriagePanel({
   const [items, setItems] = useState<TriageItemSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
   const [ignoredSuggestions, setIgnoredSuggestions] = useState<Record<string, boolean>>({});
   const [appliedPriority, setAppliedPriority] = useState<Record<string, string>>({});
   const [appliedWorkflow, setAppliedWorkflow] = useState<Record<string, string>>({});
+  const pendingSelectRef = useRef<string | null>(null);
+  const reqSeqRef = useRef(0);
 
   const [showCreate, setShowCreate] = useState(false);
   const [newTitle, setNewTitle] = useState("");
@@ -40,37 +47,54 @@ export function TriagePanel({
   const [newSource, setNewSource] = useState("manual");
   const [newRepoId, setNewRepoId] = useState("");
 
-  async function load(filter = statusFilter) {
-    try {
-      const res = await flowExtApi.listTriage(projectId, filter || undefined);
-      const list = res.items || [];
-      setItems(list);
-      if (filter === "pending") {
-        onPendingCountChange?.(list.length);
-      } else {
-        void flowExtApi
-          .listTriage(projectId, "pending")
-          .then((p) => onPendingCountChange?.(p.items.length))
-          .catch(() => {});
+  const load = useCallback(
+    async (filter = statusFilter, preferId?: string | null) => {
+      const seq = ++reqSeqRef.current;
+      setLoading(true);
+      setLoadErr(null);
+      try {
+        const res = await flowExtApi.listTriage(projectId, filter || undefined);
+        if (seq !== reqSeqRef.current) return;
+        const list = res.items || [];
+        setItems(list);
+        if (filter === "pending") {
+          onPendingCountChange?.(list.length);
+        } else {
+          void flowExtApi
+            .listTriage(projectId, "pending")
+            .then((p) => {
+              if (seq === reqSeqRef.current) onPendingCountChange?.(p.items.length);
+            })
+            .catch(() => {});
+        }
+        const preferred = preferId ?? pendingSelectRef.current;
+        pendingSelectRef.current = null;
+        setSelectedId((prev) => {
+          if (preferred && list.some((it) => it.issue_id === preferred)) return preferred;
+          if (prev && list.some((it) => it.issue_id === prev)) return prev;
+          return list[0]?.issue_id ?? null;
+        });
+      } catch (e) {
+        if (seq !== reqSeqRef.current) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        setLoadErr(msg);
+        ui.error(msg);
+      } finally {
+        if (seq === reqSeqRef.current) setLoading(false);
       }
-      setSelectedId((prev) =>
-        prev && list.some((it) => it.issue_id === prev) ? prev : list[0]?.issue_id ?? null,
-      );
-    } catch (e) {
-      ui.error(e instanceof Error ? e.message : String(e));
-    }
-  }
+    },
+    [projectId, statusFilter, onPendingCountChange, ui],
+  );
 
   useEffect(() => {
     void load(statusFilter);
-  }, [projectId, statusFilter]);
+  }, [load, statusFilter, refreshKey]);
 
   // 支持 ↑ / ↓ 在分诊队列中快速切项（输入控件聚焦时自动让路）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-      const target = e.target as HTMLElement | null;
-      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      if (isEditableTarget(e.target)) return;
       if (items.length === 0) return;
       const idx = items.findIndex((i) => i.issue_id === selectedId);
       const nextIdx =
@@ -104,9 +128,12 @@ export function TriagePanel({
       setNewDesc("");
       setShowCreate(false);
       ui.success(`已收入分诊队列 #${created.seq_num}`);
-      await load("pending");
-      setStatusFilter("pending");
-      setSelectedId(created.issue_id);
+      pendingSelectRef.current = created.issue_id;
+      if (statusFilter === "pending") {
+        await load("pending", created.issue_id);
+      } else {
+        setStatusFilter("pending");
+      }
     } catch (e) {
       ui.error(e instanceof Error ? e.message : String(e));
     }
@@ -117,6 +144,14 @@ export function TriagePanel({
     payload: Parameters<typeof flowExtApi.decideTriage>[1],
     label: string,
   ) {
+    if (payload.action === "decline") {
+      const ok = await ui.confirm({
+        title: "拒绝分诊项",
+        message: `确定拒绝并移出 #${item.seq_num} ${item.title}？`,
+        danger: true,
+      });
+      if (!ok) return;
+    }
     const idx = items.findIndex((x) => x.issue_id === item.issue_id);
     const fallbackNextId = items[idx + 1]?.issue_id ?? items[idx - 1]?.issue_id ?? null;
     setBusyId(item.issue_id);
@@ -134,8 +169,7 @@ export function TriagePanel({
       if (payload.action === "accept") {
         onAccepted?.();
       }
-      await load(statusFilter);
-      setSelectedId(fallbackNextId);
+      await load(statusFilter, fallbackNextId);
       if (res.dispatched_run_id) {
         onOpenRun(res.dispatched_run_id);
       }
@@ -166,12 +200,24 @@ export function TriagePanel({
 
   return (
     <div style={{ display: "grid", gap: "0.75rem" }}>
+      {loadErr && (
+        <div
+          className="zf-card"
+          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", color: "var(--status-danger)", fontSize: "0.82rem" }}
+        >
+          <span>加载失败：{loadErr}</span>
+          <button type="button" className="zf-btn" onClick={() => void load(statusFilter)}>
+            重试
+          </button>
+        </div>
+      )}
       <div
         className="zf-card"
         style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}
       >
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
           <strong style={{ marginRight: 6 }}>分诊收件箱 (Triage)</strong>
+          {loading && <span style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>加载中…</span>}
           {STATUS_TABS.map((st) => (
             <button
               key={st || "all"}

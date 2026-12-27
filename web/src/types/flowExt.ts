@@ -753,12 +753,14 @@ export interface ToolHubSpec {
   tags?: string[];
   risk_level?: ToolRiskLevel;
   status?: ToolHubStatus;
+  readonly?: boolean;
   input_schema?: Record<string, unknown>;
   output_schema?: Record<string, unknown>;
+  required_secrets?: string[];
+  allowed_domains?: string[];
   runtime: Record<string, unknown>;
   test_cases?: Array<Record<string, unknown>>;
-  required_secrets?: string[];
-  timeout_secs?: number;
+  export_as_mcp?: boolean;
   shared?: boolean;
 }
 
@@ -776,9 +778,11 @@ export interface ToolHubToolItem {
   latest_version: string;
   published_version?: string | null;
   spec_json: ToolHubSpec;
+  readonly: boolean;
   shared: boolean;
   is_builtin: boolean;
   usage_count: number;
+  success_count: number;
   created_by?: string | null;
   created_at: string;
   updated_at: string;
@@ -853,11 +857,9 @@ export interface ApprovalEvidenceSummary {
   turns_exhausted: boolean;
   gate_summary?: string | null;
   gate_findings?: Array<{
-    code?: string;
     severity?: string;
-    file?: string;
-    line?: number;
-    message: string;
+    title: string;
+    evidence?: string | null;
   }>;
   artifacts?: ApprovalEvidenceArtifact[];
   preview_url?: string | null;

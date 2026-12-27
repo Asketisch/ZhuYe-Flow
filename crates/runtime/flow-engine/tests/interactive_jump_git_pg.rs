@@ -212,7 +212,7 @@ async fn immediate_pause_and_git_rollback_on_jump_pg() {
             default_branch: "main".to_string(),
             work_branch_prefix: "feat/".to_string(),
             credential_id: None,
-            local_path: None,
+            local_path: Some(bare.display().to_string()),
         })
         .await
         .unwrap();

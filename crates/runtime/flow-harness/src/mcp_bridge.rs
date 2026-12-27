@@ -324,9 +324,14 @@ async fn stdio_rpc(
             dc.arg("--env-file").arg(&guard.0);
             _env_file_guard = Some(guard);
         }
-        dc.arg(cname).arg(command).args(args);
+        dc.arg(cname)
+            .arg("timeout")
+            .arg(timeout.as_secs().max(1).to_string())
+            .arg(command)
+            .args(args);
         dc
     } else {
+        crate::host_exec::ensure_host_exec_allowed(&format!("stdio MCP `{command}`"))?;
         let mut local = Command::new(command);
         local.args(args).env_clear();
         for key in SAFE_BASE_ENV_KEYS {
@@ -346,6 +351,13 @@ async fn stdio_rpc(
         .map_err(|e| format!("启动 stdio MCP 进程 `{command}` 失败: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("stdio MCP 缺少 stdin")?;
     let stdout = child.stdout.take().ok_or("stdio MCP 缺少 stdout")?;
+    let stderr = child.stderr.take();
+    // 并发排空 stderr，防止子进程输出超过管道缓冲区（64KB）后永久死锁。
+    let stderr_task = stderr.map(|err_pipe| {
+        tokio::spawn(async move {
+            let _ = crate::host_exec::read_stream_capped(err_pipe, 32 * 1024).await;
+        })
+    });
 
     let init_req = json!({
         "jsonrpc": "2.0",
@@ -368,39 +380,52 @@ async fn stdio_rpc(
         "params": params
     });
     let payload = format!("{init_req}\n{init_notif}\n{call_req}\n");
-    stdin
-        .write_all(payload.as_bytes())
-        .await
-        .map_err(|e| format!("写入 stdio MCP 请求失败: {e}"))?;
-    let _ = stdin.flush().await;
+    tokio::time::timeout(timeout, async {
+        stdin
+            .write_all(payload.as_bytes())
+            .await
+            .map_err(|e| format!("写入 stdio MCP 请求失败: {e}"))?;
+        let _ = stdin.flush().await;
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|_| format!("MCP `{method}` 写入请求超时"))??;
     drop(stdin);
 
     let mut lines = BufReader::new(stdout).lines();
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
 
-    loop {
+    let outcome = loop {
         tokio::select! {
             _ = &mut deadline => {
                 let _ = child.kill().await;
-                return Err(format!("MCP `{method}` 调用超时"));
+                let _ = child.wait().await;
+                break Err(format!("MCP `{method}` 调用超时"));
             }
             res = lines.next_line() => {
-                let line = res
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| "MCP 进程未返回 id=2 响应就提前退出".to_string())?;
+                let line = match res {
+                    Ok(Some(l)) => l,
+                    Ok(None) => break Err("MCP 进程未返回 id=2 响应就提前退出".to_string()),
+                    Err(e) => break Err(e.to_string()),
+                };
                 if let Ok(val) = serde_json::from_str::<Value>(&line)
                     && val.get("id").and_then(|v| v.as_i64()) == Some(2)
                 {
                     let _ = child.kill().await;
+                    let _ = child.wait().await;
                     if let Some(err) = val.get("error") {
-                        return Err(format!("MCP 返回错误: {err}"));
+                        break Err(format!("MCP 返回错误: {err}"));
                     }
-                    return Ok(val.get("result").cloned().unwrap_or(Value::Null));
+                    break Ok(val.get("result").cloned().unwrap_or(Value::Null));
                 }
             }
         }
+    };
+    if let Some(t) = stderr_task {
+        t.abort();
     }
+    outcome
 }
 
 #[cfg(test)]

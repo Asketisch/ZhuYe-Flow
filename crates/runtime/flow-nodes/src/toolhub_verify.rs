@@ -102,13 +102,24 @@ impl NodeExecutor for ToolHubVerifyExecutor {
             ..
         } = &mut spec.runtime
             && !artifact_uri.starts_with("local://")
+            && flow_domain::validate_wasm_artifact_uri(artifact_uri).is_ok()
         {
-            let candidate = if ctx.workspace_dir.join(artifact_uri.as_str()).is_file() {
-                ctx.workspace_dir.join(artifact_uri.as_str())
-            } else {
-                manifest_dir.join(artifact_uri.as_str())
-            };
-            if candidate.is_file()
+            let resolved =
+                flow_harness::host_exec::resolve_contained_file(&ctx.workspace_dir, artifact_uri)
+                    .or_else(|_| {
+                        let rel_dir = manifest_dir
+                            .strip_prefix(&ctx.workspace_dir)
+                            .unwrap_or_else(|_| std::path::Path::new(""));
+                        let combined = rel_dir
+                            .join(artifact_uri.as_str())
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        flow_harness::host_exec::resolve_contained_file(
+                            &ctx.workspace_dir,
+                            &combined,
+                        )
+                    });
+            if let Ok(candidate) = resolved
                 && let Ok(bytes) = tokio::fs::read(&candidate).await
             {
                 let mut h = Sha256::new();
@@ -118,7 +129,9 @@ impl NodeExecutor for ToolHubVerifyExecutor {
                     *sha256 = digest.clone();
                 }
                 artifact_sha256 = Some(digest);
-                if let Ok(rel) = candidate.strip_prefix(&ctx.workspace_dir) {
+                if let Ok(root_canon) = ctx.workspace_dir.canonicalize()
+                    && let Ok(rel) = candidate.strip_prefix(&root_canon)
+                {
                     *artifact_uri = rel.to_string_lossy().replace('\\', "/");
                 }
             }

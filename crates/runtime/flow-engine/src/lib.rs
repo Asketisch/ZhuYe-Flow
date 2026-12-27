@@ -11,6 +11,7 @@ pub mod manager_actions;
 pub mod manager_agent;
 pub mod manager_helpers;
 pub mod node_exec;
+mod node_exec_interact;
 pub mod phase_watchdog;
 pub mod preview_archive;
 pub mod reconcile;

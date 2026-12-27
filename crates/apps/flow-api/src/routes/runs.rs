@@ -369,7 +369,7 @@ pub async fn rerun_run(
         )
         .await?;
     if prev.repository_id.is_some() || prev.base_branch.is_some() || prev.work_branch.is_some() {
-        let _ = state
+        state
             .storage
             .runs()
             .set_git_context(
@@ -379,17 +379,17 @@ pub async fn rerun_run(
                 prev.work_branch.as_deref(),
                 None,
             )
-            .await;
+            .await?;
     }
     if let Some(iid) = prev.issue_id {
-        let _ = state.storage.runs().set_issue_id(next.id, iid).await;
+        state.storage.runs().set_issue_id(next.id, iid).await?;
     }
     if let Some(sid) = prev.sandbox_id
         && let Ok(Some(sbx)) = state.storage.sandboxes().get_by_id(sid).await
         && sbx.mode == "persistent"
         && sbx.status != "destroyed"
     {
-        let _ = state.storage.runs().set_sandbox_id(next.id, sid).await;
+        state.storage.runs().set_sandbox_id(next.id, sid).await?;
     }
     let final_next = state
         .storage
@@ -397,7 +397,9 @@ pub async fn rerun_run(
         .get_by_id(next.id)
         .await?
         .unwrap_or(next);
-    let _ = state.storage.event_bus().notify_run_queued().await;
+    if let Err(err) = state.storage.event_bus().notify_run_queued().await {
+        tracing::warn!(run_id = %final_next.id, error = %err, "重跑广播 run_queued 失败");
+    }
     Ok(Json(serde_json::json!(final_next)))
 }
 

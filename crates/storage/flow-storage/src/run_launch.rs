@@ -365,8 +365,28 @@ pub async fn launch_run(
         )
         .await?;
 
-    let _ = storage.event_bus().notify_run_queued().await;
-    let _ = storage
+    // 计算并保存路由角色指纹（供 fork/重放前拦截静默角色漂移）。
+    let role_defs: BTreeMap<String, String> = snapshot
+        .roles
+        .iter()
+        .filter_map(|(k, v)| serde_json::to_string(v).ok().map(|s| (k.clone(), s)))
+        .collect();
+    let role_fps = flow_domain::compute_routing_role_fingerprints(&snapshot.workflow, &role_defs);
+    if !role_fps.is_empty() {
+        let fps_val = serde_json::to_value(&role_fps).unwrap_or_else(|_| serde_json::json!({}));
+        if let Err(err) = storage
+            .handoff_jobs()
+            .save_run_role_fingerprints(final_run.id, &fps_val)
+            .await
+        {
+            tracing::warn!(run_id = %final_run.id, error = %err, "保存路由角色指纹失败");
+        }
+    }
+
+    if let Err(err) = storage.event_bus().notify_run_queued().await {
+        tracing::warn!(run_id = %final_run.id, error = %err, "广播 run_queued 通知失败");
+    }
+    if let Err(err) = storage
         .ops()
         .record_audit(
             req.triggered_by,
@@ -376,6 +396,9 @@ pub async fn launch_run(
             &final_run.id.to_string(),
             serde_json::json!({ "workflow_key": wf.key, "revision": rev }),
         )
-        .await;
+        .await
+    {
+        tracing::warn!(run_id = %final_run.id, error = %err, "记录 run.triggered 审计日志失败");
+    }
     Ok(final_run)
 }

@@ -228,36 +228,50 @@ impl ToolHubRepo {
         } else {
             serde_json::json!({})
         };
-        tx.execute(
-            r#"
-            INSERT INTO toolhub_versions (
-                id, tool_id, version, spec_json, artifact_uri, artifact_sha256,
-                test_report, changelog, source_run_id, published_by
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-            ON CONFLICT (tool_id, version)
-            DO UPDATE SET
-                spec_json = EXCLUDED.spec_json,
-                artifact_uri = COALESCE(EXCLUDED.artifact_uri, toolhub_versions.artifact_uri),
-                artifact_sha256 = COALESCE(EXCLUDED.artifact_sha256, toolhub_versions.artifact_sha256),
-                test_report = EXCLUDED.test_report,
-                changelog = EXCLUDED.changelog,
-                source_run_id = COALESCE(EXCLUDED.source_run_id, toolhub_versions.source_run_id)
-            "#,
-            &[
-                &ver_id,
-                &saved.id,
-                &spec.version,
-                &spec_json,
-                &params.artifact_uri,
-                &params.artifact_sha256,
-                &report_val,
-                &params.changelog,
-                &params.source_run_id,
-                &params.actor_id,
-            ],
-        )
-        .await
-        .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let inserted = tx
+            .execute(
+                r#"
+                INSERT INTO toolhub_versions (
+                    id, tool_id, version, spec_json, artifact_uri, artifact_sha256,
+                    test_report, changelog, source_run_id, published_by
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+                ON CONFLICT (tool_id, version) DO NOTHING
+                "#,
+                &[
+                    &ver_id,
+                    &saved.id,
+                    &spec.version,
+                    &spec_json,
+                    &params.artifact_uri,
+                    &params.artifact_sha256,
+                    &report_val,
+                    &params.changelog,
+                    &params.source_run_id,
+                    &params.actor_id,
+                ],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        if inserted == 0 {
+            let existing = tx
+                .query_one(
+                    "SELECT spec_json, artifact_sha256 FROM toolhub_versions WHERE tool_id = $1 AND version = $2",
+                    &[&saved.id, &spec.version],
+                )
+                .await
+                .map_err(|e| StorageError::Backend(e.to_string()))?;
+            let old_spec: serde_json::Value = existing.get(0);
+            let old_sha: Option<String> = existing.get(1);
+            if old_spec != spec_json
+                || (params.artifact_sha256.is_some()
+                    && old_sha.as_deref() != params.artifact_sha256)
+            {
+                return Err(StorageError::Conflict(format!(
+                    "ToolHub 版本 `{}`@{} 已存在不可变快照，请递增版本号后重新发布",
+                    spec.key, spec.version
+                )));
+            }
+        }
 
         tx.commit()
             .await
@@ -279,7 +293,14 @@ impl ToolHubRepo {
             .query
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| format!("%{}%", s.to_ascii_lowercase()));
+            .map(|s| {
+                let escaped = s
+                    .to_ascii_lowercase()
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_");
+                format!("%{escaped}%")
+            });
         let cat = filter.category.map(str::trim).filter(|s| !s.is_empty());
         let rt = filter.runtime_kind.map(str::trim).filter(|s| !s.is_empty());
         let st = filter.status.map(str::trim).filter(|s| !s.is_empty());
@@ -289,12 +310,12 @@ impl ToolHubRepo {
             SELECT {TOOL_COLS}
             FROM toolhub_tools
             WHERE (project_id IS NULL OR project_id = $1 OR shared = TRUE)
-              AND ($2::text IS NULL OR LOWER(key) LIKE $2 OR LOWER(name) LIKE $2 OR LOWER(description) LIKE $2 OR LOWER(tags::text) LIKE $2)
+              AND ($2::text IS NULL OR LOWER(key) LIKE $2 ESCAPE '\' OR LOWER(name) LIKE $2 ESCAPE '\' OR LOWER(description) LIKE $2 ESCAPE '\' OR LOWER(tags::text) LIKE $2 ESCAPE '\')
               AND ($3::text IS NULL OR category = $3)
               AND ($4::text IS NULL OR runtime_kind = $4)
               AND ($5::text IS NULL OR status = $5)
               AND (NOT $6 OR status = 'published')
-            ORDER BY CASE WHEN project_id = $1 THEN 2 WHEN project_id IS NULL THEN 1 ELSE 0 END ASC,
+            ORDER BY CASE WHEN project_id = $1 THEN 0 WHEN project_id IS NULL THEN 1 ELSE 2 END ASC,
                      is_builtin DESC, usage_count DESC, key ASC
             "#
         );
@@ -455,26 +476,5 @@ impl ToolHubRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?
             .ok_or_else(|| StorageError::NotFound("ToolHub 工具不存在".to_string()))?;
         Ok(ToolHubToolRow::from_row(&row))
-    }
-
-    pub async fn record_invocation(
-        &self,
-        tool_id: Uuid,
-        succeeded: bool,
-    ) -> Result<(), StorageError> {
-        let client = self
-            .pool
-            .get()
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let inc_ok: i64 = if succeeded { 1 } else { 0 };
-        client
-            .execute(
-                "UPDATE toolhub_tools SET usage_count = usage_count + 1, success_count = success_count + $2 WHERE id = $1",
-                &[&tool_id, &inc_ok],
-            )
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(())
     }
 }

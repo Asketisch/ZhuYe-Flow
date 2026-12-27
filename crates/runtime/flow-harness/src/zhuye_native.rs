@@ -347,11 +347,17 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
     let mut session_tid: Option<ThreadId> = agent.thread().config().session_id;
     let mut abort_err: Option<HarnessError> = None;
 
-    while let Some(ev) = stream.next().await {
-        if inv.cancel.is_cancelled() {
-            abort_err = Some(HarnessError::Cancelled);
-            break;
-        }
+    loop {
+        let ev = tokio::select! {
+            _ = inv.cancel.cancelled() => {
+                abort_err = Some(HarnessError::Cancelled);
+                break;
+            }
+            maybe_ev = stream.next() => match maybe_ev {
+                Some(ev) => ev,
+                None => break,
+            },
+        };
         match &ev.msg {
             EventMsg::SessionConfigured(sc) => {
                 session_tid = Some(sc.session_id);
@@ -433,11 +439,28 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
     if final_output.is_empty() {
         final_output = streamed_buffer;
     }
-    let usage = if per_call_usage.input_tokens + per_call_usage.output_tokens > 0 {
-        per_call_usage
+    let per_sum = per_call_usage.input_tokens
+        + per_call_usage.output_tokens
+        + per_call_usage.cache_read_tokens
+        + per_call_usage.cache_write_tokens;
+    let turn_sum = turn_total_usage.input_tokens
+        + turn_total_usage.output_tokens
+        + turn_total_usage.cache_read_tokens
+        + turn_total_usage.cache_write_tokens;
+    let (mut usage, fallback) = if per_sum >= turn_sum && per_sum > 0 {
+        (per_call_usage, turn_total_usage)
     } else {
-        turn_total_usage
+        (turn_total_usage, per_call_usage)
     };
+    if usage.cost_usd == 0.0 && fallback.cost_usd > 0.0 {
+        usage.cost_usd = fallback.cost_usd;
+    }
+    if usage.provider.is_empty() && !fallback.provider.is_empty() {
+        usage.provider = fallback.provider;
+    }
+    if usage.model.is_empty() && !fallback.model.is_empty() {
+        usage.model = fallback.model;
+    }
 
     let rollout_uri = session_tid
         .and_then(|sid| {

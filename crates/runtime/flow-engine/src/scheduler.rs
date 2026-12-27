@@ -103,6 +103,8 @@ pub async fn run_scheduler_loop(
     }
 
     let mut suspend_status: Option<RunStatus> = None;
+    let (debug_target_node, debug_pinned_map, mut superstep_seq) =
+        crate::roadmap_ops::prepare_run_roadmap_guards(engine.storage(), run, &snapshot).await?;
 
     emit_flow_event(
         engine.storage(),
@@ -113,6 +115,7 @@ pub async fn run_scheduler_loop(
         json!({
             "worker_id": engine.config().worker_id,
             "generation": run.execution_generation,
+            "debug_target_node": debug_target_node,
         }),
     )
     .await;
@@ -332,33 +335,36 @@ pub async fn run_scheduler_loop(
             )
             .await;
 
-            let eng = engine.clone();
-            let run_clone = run.clone();
-            let snap_clone = snapshot.clone();
-            let vars_clone = state.variables.clone();
-            let env_clone = decrypted_env.clone();
-            let ws_clone = workspace_dir.clone();
-            let sbx_clone = sandbox.clone();
-            let tok = batch_cancel.clone();
+            let pinned_val = crate::roadmap_ops::lookup_pinned_output(&debug_pinned_map, &node.id);
             let nid = node.id.clone();
-
-            join_set.spawn(async move {
-                let res = run_node_attempt(
-                    &eng,
-                    &run_clone,
-                    &snap_clone,
-                    &node,
-                    attempt,
-                    &vars_clone,
-                    &env_clone,
-                    &ws_clone,
-                    &sbx_clone,
-                    &tok,
-                    depth,
-                )
-                .await;
-                (nid, attempt, res)
-            });
+            if let Some(pv) = pinned_val {
+                join_set.spawn(async move {
+                    (
+                        nid,
+                        attempt,
+                        Ok(crate::roadmap_ops::build_pinned_node_outcome(pv)),
+                    )
+                });
+            } else {
+                let (eng, run_c, snap_c, vars_c, env_c, ws_c, sbx_c, tok) = (
+                    engine.clone(),
+                    run.clone(),
+                    snapshot.clone(),
+                    state.variables.clone(),
+                    decrypted_env.clone(),
+                    workspace_dir.clone(),
+                    sandbox.clone(),
+                    batch_cancel.clone(),
+                );
+                join_set.spawn(async move {
+                    let res = run_node_attempt(
+                        &eng, &run_c, &snap_c, &node, attempt, &vars_c, &env_c, &ws_c, &sbx_c,
+                        &tok, depth,
+                    )
+                    .await;
+                    (nid, attempt, res)
+                });
+            }
         }
 
         let mut batch_reset_nodes: BTreeSet<String> = BTreeSet::new();
@@ -460,6 +466,17 @@ pub async fn run_scheduler_loop(
 
         if let Some(yield_out) = persist_fenced_runtime_vars(engine, run, &state).await? {
             return Ok(yield_out);
+        }
+        if crate::roadmap_ops::after_batch_checkpoint_and_debug_stop(
+            engine,
+            run.id,
+            &mut superstep_seq,
+            debug_target_node.as_deref(),
+            &state,
+        )
+        .await
+        {
+            break;
         }
         if suspend_status.is_some() {
             break;

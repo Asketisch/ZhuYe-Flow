@@ -67,6 +67,13 @@ pub async fn record_superstep_checkpoint(
         .debug_pins()
         .upsert_state_blob(&vars_hash, &uri, encoded.len() as i64)
         .await?;
+    let guarded_hashes = guard_snapshot_size(
+        blob_store,
+        run_id,
+        &format!("cp-step-{step}"),
+        completed_node_hashes,
+    )
+    .await?;
     let cp = storage
         .debug_pins()
         .append_checkpoint(
@@ -76,7 +83,7 @@ pub async fn record_superstep_checkpoint(
             source,
             node_id,
             &vars_hash,
-            completed_node_hashes,
+            &guarded_hashes,
             &json!({ "blob_uri": uri, "size_bytes": encoded.len() }),
         )
         .await?;
@@ -101,6 +108,152 @@ pub fn guard_routing_role_drift(
         )));
     }
     Ok(())
+}
+
+/// 从调试 Run 的 `inputs` 中解析单节点调试目标与 Pin Data 覆盖表。
+pub fn extract_debug_run_overrides(inputs: &Value) -> (Option<String>, BTreeMap<String, Value>) {
+    let target = inputs
+        .get("__debug_target_node__")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let mut pins = BTreeMap::new();
+    if let Some(obj) = inputs.get("__debug_pinned__").and_then(|v| v.as_object()) {
+        for (k, v) in obj {
+            pins.insert(k.clone(), v.clone());
+        }
+    }
+    (target, pins)
+}
+
+/// 在单批次调度结束后收集已完成节点摘要并安全落盘检查点（失败仅告警，不中断主调度）。
+pub async fn try_record_batch_checkpoint(
+    storage: &PgStorage,
+    blob_store: &dyn ArtifactBlobStore,
+    run_id: Uuid,
+    step: i32,
+    node_id: Option<&str>,
+    variables: &BTreeMap<String, Value>,
+    completed_nodes: &BTreeMap<String, Value>,
+) {
+    let hashes = serde_json::to_value(completed_nodes).unwrap_or_else(|_| json!({}));
+    if let Err(err) = record_superstep_checkpoint(
+        storage,
+        blob_store,
+        run_id,
+        None,
+        step,
+        "superstep",
+        node_id,
+        variables,
+        &hashes,
+    )
+    .await
+    {
+        tracing::warn!(run_id = %run_id, step, error = %err, "写入 superstep 检查点失败");
+    }
+}
+
+/// 调度入口准备：提取调试覆盖参数、读取检查点序号，并对分叉重放执行路由角色漂移拦截。
+pub async fn prepare_run_roadmap_guards(
+    storage: &PgStorage,
+    run: &flow_storage::RunRow,
+    snapshot: &flow_protocol::WorkflowSnapshot,
+) -> Result<(Option<String>, BTreeMap<String, Value>, i32), EngineError> {
+    let is_fork_replay = run.variables.get("__fork_source_run_id__").is_some();
+    if is_fork_replay
+        && let Ok(raw_fps) = storage
+            .handoff_jobs()
+            .get_run_role_fingerprints(run.id)
+            .await
+        && let Ok(saved_fps) = serde_json::from_value::<BTreeMap<String, String>>(raw_fps)
+        && !saved_fps.is_empty()
+    {
+        let mut current_role_defs = BTreeMap::new();
+        for role_row in storage.catalog().list_roles(run.project_id).await? {
+            if let Ok(spec) =
+                serde_json::from_value::<flow_protocol::AgentRoleSpec>(role_row.spec_json)
+                && let Ok(s) = serde_json::to_string(&spec)
+            {
+                current_role_defs.insert(role_row.key, s);
+            }
+        }
+        guard_routing_role_drift(&snapshot.workflow, &saved_fps, &current_role_defs)?;
+    }
+    let (target, pins) = extract_debug_run_overrides(&run.inputs);
+    let step_seq = init_superstep_seq(storage, run.id).await;
+    Ok((target, pins, step_seq))
+}
+
+/// 读取当前 Run 已落盘的最大 superstep 检查点序号。
+pub async fn init_superstep_seq(storage: &PgStorage, run_id: Uuid) -> i32 {
+    storage
+        .debug_pins()
+        .list_checkpoints(run_id)
+        .await
+        .ok()
+        .and_then(|rows| rows.into_iter().map(|c| c.step).max())
+        .unwrap_or(0)
+}
+
+/// 批末落盘检查点，并判定单节点调试目标是否已进入终态以提前终止调度循环。
+pub async fn after_batch_checkpoint_and_debug_stop(
+    engine: &crate::WorkflowEngine,
+    run_id: Uuid,
+    step: &mut i32,
+    debug_target: Option<&str>,
+    state: &crate::state::RunRuntimeState,
+) -> bool {
+    *step += 1;
+    let done_map: BTreeMap<String, Value> = state
+        .nodes
+        .iter()
+        .filter(|(_, t)| t.status == flow_protocol::NodeRunStatus::Succeeded)
+        .map(|(k, t)| (k.clone(), json!(t.attempt)))
+        .collect();
+    try_record_batch_checkpoint(
+        engine.storage(),
+        engine.storage().blob_store().as_ref(),
+        run_id,
+        *step,
+        debug_target,
+        &state.variables,
+        &done_map,
+    )
+    .await;
+    debug_target.is_some_and(|target| {
+        state.nodes.get(target).is_some_and(|t| {
+            matches!(
+                t.status,
+                flow_protocol::NodeRunStatus::Succeeded
+                    | flow_protocol::NodeRunStatus::Failed
+                    | flow_protocol::NodeRunStatus::Cancelled
+            )
+        })
+    })
+}
+
+/// 将 Pin Data 载荷包装为可直接短路落盘的节点成功结果（跳过执行器与沙箱）。
+pub fn build_pinned_node_outcome(pin_val: Value) -> crate::node_exec::SingleNodeOutcome {
+    let outputs: BTreeMap<String, Value> = match pin_val {
+        Value::Object(map) => map.into_iter().collect(),
+        other => {
+            let mut m = BTreeMap::new();
+            m.insert("result".to_string(), other);
+            m
+        }
+    };
+    crate::node_exec::SingleNodeOutcome {
+        status: flow_protocol::NodeRunStatus::Succeeded,
+        outputs,
+        promoted: BTreeMap::new(),
+        gate_result: None,
+        usage: flow_protocol::TokenUsage::default(),
+        error: None,
+        artifacts_json: BTreeMap::new(),
+        git_head_sha: None,
+    }
 }
 
 #[cfg(test)]

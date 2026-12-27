@@ -158,7 +158,7 @@ async fn git_prep_rules_revisions_human_artifacts_workspace_rpc_and_pass_node_pg
             default_branch: "main".to_string(),
             work_branch_prefix: "feat/".to_string(),
             credential_id: None,
-            local_path: None,
+            local_path: Some(bare_repo.display().to_string()),
         })
         .await
         .unwrap();

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use flow_domain::{generate_work_branch, validate_branch_name, validate_repo_url};
+use flow_domain::{generate_work_branch, validate_branch_name};
 use flow_nodes::ActiveSandbox;
 use flow_nodes::git::run_git_in_sandbox;
 use flow_protocol::{CredentialScope, FlowEventCategory, RunGitContext, WorkflowSnapshot};
@@ -105,13 +105,17 @@ pub async fn prepare_run_repository(
         return Ok(());
     };
 
-    let remote_source = repo
+    let local_override = repo
         .local_path
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(repo.repo_url.as_str());
-    let repo_url = validate_repo_url(remote_source).map_err(EngineError::Domain)?;
+        .filter(|s| !s.is_empty());
+    let (remote_source, allow_local) = match local_override {
+        Some(lp) => (lp, true),
+        None => (repo.repo_url.as_str(), false),
+    };
+    let repo_url = flow_domain::validate_repo_url_with_policy(remote_source, allow_local)
+        .map_err(EngineError::Domain)?;
 
     if let Some(cid) = repo.credential_id {
         resolve_repository_credential_env(engine, cid, decrypted_env).await?;
@@ -175,7 +179,7 @@ pub async fn prepare_run_repository(
         )
         .await?;
         let refspec = format!("+refs/heads/{base_branch}:refs/remotes/origin/{base_branch}");
-        let fetch_res = run_git_in_sandbox(
+        let fetch_res = flow_nodes::git::run_git_in_sandbox_with_policy(
             &["fetch", "--depth=100", "origin", &refspec],
             workspace_dir,
             &scratch_dir,
@@ -183,6 +187,8 @@ pub async fn prepare_run_repository(
             decrypted_env,
             timeout,
             cancel,
+            true,
+            allow_local,
         )
         .await
         .map_err(|e| EngineError::Execution(e.to_string()))?;
@@ -216,7 +222,7 @@ pub async fn prepare_run_repository(
             cancel,
         )
         .await;
-        let _ = run_git_in_sandbox(
+        let _ = flow_nodes::git::run_git_in_sandbox_with_policy(
             &["fetch", "--prune", "origin"],
             workspace_dir,
             &scratch_dir,
@@ -224,6 +230,8 @@ pub async fn prepare_run_repository(
             decrypted_env,
             timeout,
             cancel,
+            true,
+            allow_local,
         )
         .await;
         let exists_local = run_git_in_sandbox(

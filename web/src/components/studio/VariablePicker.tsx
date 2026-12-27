@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { VariableRefOption } from "../../studio/variableRefs";
 
 interface Props {
@@ -12,6 +12,28 @@ export function VariablePicker({ options, onInsert, label = "插入变量 {{}}" 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<string>("all");
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -38,10 +60,12 @@ export function VariablePicker({ options, onInsert, label = "插入变量 {{}}" 
   }, [filtered]);
 
   return (
-    <div style={{ position: "relative", display: "inline-block" }}>
+    <div ref={rootRef} style={{ position: "relative", display: "inline-block" }}>
       <button
         type="button"
         className="zf-btn"
+        aria-haspopup="listbox"
+        aria-expanded={open}
         style={{ fontSize: "0.71rem", padding: "0.14rem 0.48rem" }}
         onClick={() => setOpen((v) => !v)}
       >
@@ -50,6 +74,8 @@ export function VariablePicker({ options, onInsert, label = "插入变量 {{}}" 
       {open && (
         <div
           className="zf-card"
+          role="listbox"
+          aria-label="前置变量列表"
           style={{
             position: "absolute",
             right: 0,
@@ -101,6 +127,8 @@ export function VariablePicker({ options, onInsert, label = "插入变量 {{}}" 
                   <button
                     key={opt.expression}
                     type="button"
+                    role="option"
+                    aria-selected={false}
                     className="zf-nav-item"
                     style={{
                       justifyContent: "space-between",

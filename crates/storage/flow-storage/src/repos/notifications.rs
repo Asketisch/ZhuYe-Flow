@@ -396,12 +396,15 @@ impl NotificationsRepo {
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let _ = client
+        if let Err(err) = client
             .execute(
                 "UPDATE team_rooms SET updated_at = NOW() WHERE id = $1",
                 &[&room_id],
             )
-            .await;
+            .await
+        {
+            tracing::warn!(room_id = %room_id, error = %err, "更新协作室 updated_at 失败");
+        }
         Ok(RoomMessageRow {
             id: r.get("id"),
             room_id: r.get("room_id"),
@@ -412,6 +415,29 @@ impl NotificationsRepo {
             artifacts_json: r.get("artifacts_json"),
             created_at: r.get("created_at"),
         })
+    }
+
+    /// 原子登记一次通知派发幂等键；返回 `true` 表示首次派发、`false` 表示已派发过应跳过。
+    pub async fn try_claim_dispatch_dedupe(
+        &self,
+        dedupe_key: &str,
+        run_id: Uuid,
+        bot_id: Uuid,
+        event_type: &str,
+    ) -> Result<bool, StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let n = client
+            .execute(
+                "INSERT INTO notification_dispatch_dedupe (dedupe_key, run_id, bot_id, event_type) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+                &[&dedupe_key, &run_id, &bot_id, &event_type],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(n > 0)
     }
 
     pub async fn list_room_messages(

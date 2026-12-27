@@ -118,6 +118,7 @@ pub async fn create_capability_request(
         RbacAction::TriggerAndOperateRun,
     )
     .await?;
+    crate::auth_policy::enforce_user_write_rate_limit("capability_create", auth.user_id)?;
 
     if req.title.trim().is_empty() || req.problem_statement.trim().is_empty() {
         return Err(ApiError::BadRequest(
@@ -126,6 +127,16 @@ pub async fn create_capability_request(
     }
     if let Some(ref desired_key) = req.desired_tool_key {
         validate_tool_key(desired_key).map_err(ApiError::BadRequest)?;
+    }
+    if let Some(origin_run_id) = req.origin_run_id {
+        if let Some(pid) = effective_pid {
+            crate::routes::ownership::ensure_run_in_project(&state, pid, origin_run_id).await?;
+        } else {
+            let exists = state.storage.runs().get_by_id(origin_run_id).await?;
+            if exists.is_none() {
+                return Err(ApiError::NotFound("关联 origin_run_id 不存在".to_string()));
+            }
+        }
     }
 
     let governance = match effective_pid {
@@ -236,6 +247,16 @@ pub async fn create_capability_request(
         .attach_forge_run(cap_row.id, forge_run.id)
         .await?;
     let _ = state.storage.event_bus().notify_run_queued().await;
+    if let Some(pid) = effective_pid {
+        crate::routes::project_events::emit_project_event(
+            &state,
+            pid,
+            "capability.created",
+            Some(updated_req.id.to_string()),
+            json!({ "forge_run_id": forge_run.id, "desired_tool_key": desired_key }),
+        )
+        .await;
+    }
 
     Ok(Json(json!({
         "request": updated_req,

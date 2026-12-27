@@ -59,7 +59,7 @@ pub struct IssueViewRow {
 /// PM 迭代/模块/关系/视图仓储。
 #[derive(Clone)]
 pub struct PmViewsRepo {
-    pool: Pool,
+    pub(crate) pool: Pool,
 }
 
 impl PmViewsRepo {
@@ -148,6 +148,7 @@ impl PmViewsRepo {
 
     pub async fn add_issue_to_cycle(
         &self,
+        project_id: Uuid,
         cycle_id: Uuid,
         issue_id: Uuid,
     ) -> Result<(), StorageError> {
@@ -156,13 +157,35 @@ impl PmViewsRepo {
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        client
+        let n = client
             .execute(
-                "INSERT INTO cycle_issues (cycle_id, issue_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
-                &[&cycle_id, &issue_id],
+                r#"
+                INSERT INTO cycle_issues (cycle_id, issue_id)
+                SELECT c.id, i.id
+                FROM issue_cycles c
+                JOIN issues i ON i.project_id = c.project_id
+                WHERE c.id = $1 AND i.id = $2 AND c.project_id = $3
+                ON CONFLICT DO NOTHING
+                "#,
+                &[&cycle_id, &issue_id, &project_id],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
+        if n == 0 {
+            let valid: i64 = client
+                .query_one(
+                    "SELECT COUNT(*)::BIGINT FROM issue_cycles c JOIN issues i ON i.project_id = c.project_id WHERE c.id = $1 AND i.id = $2 AND c.project_id = $3",
+                    &[&cycle_id, &issue_id, &project_id],
+                )
+                .await
+                .map_err(|e| StorageError::Backend(e.to_string()))?
+                .get(0);
+            if valid == 0 {
+                return Err(StorageError::NotFound(
+                    "迭代周期或需求不存在，或不属于该项目".to_string(),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -250,6 +273,7 @@ impl PmViewsRepo {
 
     pub async fn add_issue_to_module(
         &self,
+        project_id: Uuid,
         module_id: Uuid,
         issue_id: Uuid,
     ) -> Result<(), StorageError> {
@@ -258,13 +282,35 @@ impl PmViewsRepo {
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        client
+        let n = client
             .execute(
-                "INSERT INTO module_issues (module_id, issue_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
-                &[&module_id, &issue_id],
+                r#"
+                INSERT INTO module_issues (module_id, issue_id)
+                SELECT m.id, i.id
+                FROM issue_modules m
+                JOIN issues i ON i.project_id = m.project_id
+                WHERE m.id = $1 AND i.id = $2 AND m.project_id = $3
+                ON CONFLICT DO NOTHING
+                "#,
+                &[&module_id, &issue_id, &project_id],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
+        if n == 0 {
+            let valid: i64 = client
+                .query_one(
+                    "SELECT COUNT(*)::BIGINT FROM issue_modules m JOIN issues i ON i.project_id = m.project_id WHERE m.id = $1 AND i.id = $2 AND m.project_id = $3",
+                    &[&module_id, &issue_id, &project_id],
+                )
+                .await
+                .map_err(|e| StorageError::Backend(e.to_string()))?
+                .get(0);
+            if valid == 0 {
+                return Err(StorageError::NotFound(
+                    "模块或需求不存在，或不属于该项目".to_string(),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -285,6 +331,19 @@ impl PmViewsRepo {
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let count: i64 = client
+            .query_one(
+                "SELECT COUNT(*)::BIGINT FROM issues WHERE project_id = $1 AND id = ANY($2)",
+                &[&project_id, &[src_issue_id, dst_issue_id].as_slice()],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?
+            .get(0);
+        if count != 2 {
+            return Err(StorageError::NotFound(
+                "源需求或目标需求不存在，或不属于同一项目".to_string(),
+            ));
+        }
         let id = Uuid::new_v4();
         let r = client
             .query_one(
@@ -431,45 +490,5 @@ impl PmViewsRepo {
             display_properties_json: r.get(7),
             created_at: r.get(8),
         })
-    }
-
-    pub async fn update_issue_schedule(
-        &self,
-        issue_id: Uuid,
-        parent_issue_id: Option<Uuid>,
-        sort_order: Option<f64>,
-        start_date: Option<NaiveDate>,
-        due_date: Option<NaiveDate>,
-        estimate_points: Option<i32>,
-    ) -> Result<(), StorageError> {
-        let client = self
-            .pool
-            .get()
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        client
-            .execute(
-                r#"
-                UPDATE issues
-                SET parent_issue_id = COALESCE($2, parent_issue_id),
-                    sort_order = COALESCE($3, sort_order),
-                    start_date = COALESCE($4, start_date),
-                    due_date = COALESCE($5, due_date),
-                    estimate_points = COALESCE($6, estimate_points),
-                    updated_at = NOW()
-                WHERE id = $1
-                "#,
-                &[
-                    &issue_id,
-                    &parent_issue_id,
-                    &sort_order,
-                    &start_date,
-                    &due_date,
-                    &estimate_points,
-                ],
-            )
-            .await
-            .map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(())
     }
 }

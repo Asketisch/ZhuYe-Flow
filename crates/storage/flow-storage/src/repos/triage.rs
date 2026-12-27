@@ -223,6 +223,26 @@ impl TriageRepo {
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
 
+        if let Some(dup_id) = params.duplicate_of_issue_id {
+            if dup_id == params.issue_id {
+                return Err(StorageError::InvalidInput(
+                    "分诊需求不能标记为自身的重复项".to_string(),
+                ));
+            }
+            let same_proj = tx
+                .query_opt(
+                    "SELECT id FROM issues WHERE id = $1 AND project_id = (SELECT project_id FROM issue_triage_items WHERE issue_id = $2)",
+                    &[&dup_id, &params.issue_id],
+                )
+                .await
+                .map_err(|e| StorageError::Backend(e.to_string()))?;
+            if same_proj.is_none() {
+                return Err(StorageError::InvalidInput(
+                    "重复目标需求不存在或不属于同一项目".to_string(),
+                ));
+            }
+        }
+
         let updated_t = tx
             .query_opt(
                 r#"
@@ -286,7 +306,11 @@ impl TriageRepo {
     }
 
     /// 删除分诊项：未接受项连带删除底层 `triage` Issue；已接受项仅删除分诊元数据以保留主 Issue。
-    pub async fn delete_item(&self, issue_id: Uuid) -> Result<bool, StorageError> {
+    pub async fn delete_item(
+        &self,
+        project_id: Uuid,
+        issue_id: Uuid,
+    ) -> Result<bool, StorageError> {
         let mut client = self
             .pool
             .get()
@@ -298,8 +322,8 @@ impl TriageRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let cur = tx
             .query_opt(
-                "SELECT triage_status FROM issue_triage_items WHERE issue_id = $1",
-                &[&issue_id],
+                "SELECT triage_status FROM issue_triage_items WHERE project_id = $1 AND issue_id = $2",
+                &[&project_id, &issue_id],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
@@ -309,15 +333,18 @@ impl TriageRepo {
         let status: String = row.get("triage_status");
         if status == "accepted" {
             tx.execute(
-                "DELETE FROM issue_triage_items WHERE issue_id = $1",
-                &[&issue_id],
+                "DELETE FROM issue_triage_items WHERE project_id = $1 AND issue_id = $2",
+                &[&project_id, &issue_id],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         } else {
-            tx.execute("DELETE FROM issues WHERE id = $1", &[&issue_id])
-                .await
-                .map_err(|e| StorageError::Backend(e.to_string()))?;
+            tx.execute(
+                "DELETE FROM issues WHERE project_id = $1 AND id = $2",
+                &[&project_id, &issue_id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
         }
         tx.commit()
             .await

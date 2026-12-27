@@ -40,16 +40,16 @@ pnpm --dir web install && pnpm --dir web build
 cargo run -p zhuye-flow -- all --static-dir web/dist
 ```
 
-打开浏览器访问 `http://localhost:8090`，首位注册账号将自动成为平台管理员（`platform_admin`）。
+打开浏览器访问 `http://localhost:8090`。出于安全默认原则，`ZHUYE_FLOW_ALLOW_SIGNUP` 默认为 `false`；首次部署请执行 `zhuye-flow bootstrap-admin` 创建初始平台管理员账号（`platform_admin`）。
 
 ### 容器化团队部署
 
-使用一键部署脚本（自动生成 `.env`、构建镜像、迁移并导入内置蓝图）：
+使用一键部署脚本（自动生成权限 `0600` 的 `.env`、构建非特权控制面与执行面镜像、执行迁移并导入内置蓝图）：
 
 ```bash
-./deploy.sh build        # 一键构建 Docker 镜像
+./deploy.sh build        # 一键构建 Docker 镜像（api / worker / sandbox）
 ./deploy.sh start        # 一键启动（若缺镜像自动构建，并执行迁移与蓝图导入）
-./deploy.sh status       # 查看服务状态与健康探活
+./deploy.sh status       # 查看服务状态与 /readyz 健康探活
 ./deploy.sh stop         # 一键停止服务容器（加 --clean 同时清理数据卷与镜像）
 ```
 
@@ -57,9 +57,10 @@ cargo run -p zhuye-flow -- all --static-dir web/dist
 
 ```bash
 cp .env.example .env
-docker compose build
+# 编辑 .env 填入强随机 POSTGRES_PASSWORD / ZHUYE_FLOW_MASTER_KEY / ZHUYE_FLOW_JWT_SECRET
+docker compose build api worker
 docker compose up -d postgres
-docker compose run --rm api zhuye-flow migrate
+docker compose run --rm migrate
 docker compose run --rm api zhuye-flow seed-blueprints --templates-dir /app/templates
 docker compose up -d api worker
 ```
@@ -72,11 +73,13 @@ docker compose up -d api worker
 - `generic-backend-delivery.toml`：通用后端编码、确定性门禁自纠错与独立只读审校 SOP
 - `generic-frontend-delivery.toml`：通用前端实现、类型/单测校验与交互验收 SOP
 - `generic-bugfix.toml`：通用缺陷复现定位、修复回归与 QA 验证 SOP
+- `builtin-tool-forge.toml`：独立造工具与回归验证工作流（配合 ToolHub 动态能力扩展）
 
 ## 验证与门禁
 
 ```bash
 make check                                      # 全 workspace 编译检查
+make clippy                                     # 严格 Clippy（-D warnings）
 make test                                       # 全量单元测试（离线 mock 模式）
 python3 tests/runner.py run --suite pr          # PR 门禁（静态 + 单测 + 前端）
 python3 tests/runner.py run --suite main        # 主干集成与安全门禁（需 dev-db）
@@ -86,6 +89,7 @@ python3 tests/runner.py run --suite release     # 发布校验（Compose + SOP �
 ## 文档
 
 - [系统架构详解](docs/architecture.md) · [Architecture (EN)](docs/architecture.en.md)
+- [ToolHub 与动态能力扩展](docs/toolhub.md) · [ToolHub (EN)](docs/toolhub.en.md)
 - [AI 协作与开发规范](AGENTS.md)
 
 ## 许可

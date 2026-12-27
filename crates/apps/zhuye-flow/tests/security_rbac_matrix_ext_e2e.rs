@@ -109,7 +109,7 @@ async fn security_rbac_matrix_extensions_ssrf_and_stubs() {
         403
     );
 
-    // S3: eval, room, MR, rule, bot, deliveries
+    // 场景 3：评估、协作室、MR、规则、机器人与投递记录越权拦截
     assert_eq!(
         client
             .get(format!("{base}/api/v1/runs/{run_a_id}/eval"))

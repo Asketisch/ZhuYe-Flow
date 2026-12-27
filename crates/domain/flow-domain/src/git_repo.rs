@@ -3,9 +3,9 @@
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
-/// 校验并规范化远端或本地 Git 仓库 URL（默认允许本地路径，供可信内部测试/管理员入口使用）。
+/// 校验并规范化远端 Git 仓库 URL（默认拒绝本地路径与 `file://`，仅显式调用 `validate_repo_url_with_policy(..., true)` 才放行）。
 pub fn validate_repo_url(raw: &str) -> Result<String, String> {
-    validate_repo_url_with_policy(raw, true)
+    validate_repo_url_with_policy(raw, false)
 }
 
 /// 按策略校验 Git 仓库 URL（`allow_local = false` 时禁止 `file://` 与宿主机绝对路径，并拦截 SSH 选项注入主机名）。

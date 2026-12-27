@@ -9,7 +9,6 @@ use flow_domain::{
     parse_http_url_authority, render_str_strict, render_value_strict, validate_outbound_url,
 };
 use serde_json::{Value, json};
-use zhuye_sanitize::redact_string;
 
 use super::{ToolHubExecContext, ToolHubExecResult};
 
@@ -49,30 +48,45 @@ pub async fn execute_http_template(
         }
     };
 
-    if !allowed_domains.is_empty() {
-        let host = match parse_http_url_authority(&url) {
-            Ok((_, h, _)) => h,
-            Err(e) => {
-                return ToolHubExecResult::err(
-                    format!("HTTP 工具 URL 非法: {e}"),
-                    started.elapsed().as_millis() as u64,
-                );
-            }
-        };
-        if !domain_matches_allowlist(&host, allowed_domains) {
+    let allow_private = allow_private_http_from_env();
+    let host = match parse_http_url_authority(&url) {
+        Ok((_, h, _)) => h,
+        Err(e) => {
             return ToolHubExecResult::err(
-                format!("目标主机 `{host}` 不在工具声明的 allowed_domains 白名单内"),
+                format!("HTTP 工具 URL 非法: {e}"),
                 started.elapsed().as_millis() as u64,
             );
         }
+    };
+    if allowed_domains.is_empty() && !allow_private {
+        return ToolHubExecResult::err(
+            "HTTP 工具未声明 allowed_domains 白名单，默认禁止出站网络访问",
+            started.elapsed().as_millis() as u64,
+        );
+    }
+    if !allowed_domains.is_empty() && !domain_matches_allowlist(&host, allowed_domains) {
+        return ToolHubExecResult::err(
+            format!("目标主机 `{host}` 不在工具声明的 allowed_domains 白名单内"),
+            started.elapsed().as_millis() as u64,
+        );
     }
 
-    let allow_private = allow_private_http_from_env();
-    let pinned = match validate_outbound_url(&url, allow_private) {
-        Ok(p) => p,
-        Err(e) => {
+    let url_for_dns = url.clone();
+    let pinned = match tokio::task::spawn_blocking(move || {
+        validate_outbound_url(&url_for_dns, allow_private)
+    })
+    .await
+    {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => {
             return ToolHubExecResult::err(
                 format!("HTTP 工具出站安全拦截: {e}"),
+                started.elapsed().as_millis() as u64,
+            );
+        }
+        Err(e) => {
+            return ToolHubExecResult::err(
+                format!("HTTP 工具出站校验任务失败: {e}"),
                 started.elapsed().as_millis() as u64,
             );
         }
@@ -120,9 +134,7 @@ pub async fn execute_http_template(
     let mut builder = reqwest::Client::builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none());
-    if !pinned.is_empty()
-        && let Ok((_, host, _)) = parse_http_url_authority(&url)
-    {
+    if !pinned.is_empty() {
         builder = builder.resolve_to_addrs(&host, &pinned);
     }
     let client = match builder.build() {
@@ -143,7 +155,7 @@ pub async fn execute_http_template(
         req = req.json(&b);
     }
 
-    let resp = tokio::select! {
+    let mut resp = tokio::select! {
         _ = ctx.cancel.cancelled() => {
             return ToolHubExecResult::err("HTTP 工具执行被取消", started.elapsed().as_millis() as u64);
         }
@@ -159,21 +171,36 @@ pub async fn execute_http_template(
     };
 
     let status = resp.status();
-    let bytes = match resp.bytes().await {
-        Ok(b) => b,
-        Err(e) => {
-            return ToolHubExecResult::err(
-                format!("读取 HTTP 响应体失败: {e}"),
-                started.elapsed().as_millis() as u64,
-            );
+    let mut buf = Vec::with_capacity(8192);
+    loop {
+        tokio::select! {
+            _ = ctx.cancel.cancelled() => {
+                return ToolHubExecResult::err("读取 HTTP 响应体时被取消", started.elapsed().as_millis() as u64);
+            }
+            chunk_res = resp.chunk() => match chunk_res {
+                Ok(Some(chunk)) => {
+                    let remain = MAX_OUTBOUND_RESPONSE_BYTES.saturating_sub(buf.len());
+                    if chunk.len() > remain {
+                        buf.extend_from_slice(&chunk[..remain]);
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    return ToolHubExecResult::err(
+                        format!("读取 HTTP 响应体失败: {e}"),
+                        started.elapsed().as_millis() as u64,
+                    );
+                }
+            }
         }
-    };
-    let capped = if bytes.len() > MAX_OUTBOUND_RESPONSE_BYTES {
-        &bytes[..MAX_OUTBOUND_RESPONSE_BYTES]
-    } else {
-        &bytes[..]
-    };
-    let raw_text = redact_string(&String::from_utf8_lossy(capped));
+    }
+    let secret_vals: Vec<&str> = required_secrets
+        .iter()
+        .filter_map(|s| ctx.env.get(s).map(String::as_str))
+        .collect();
+    let raw_text = flow_domain::redact_with_values(&String::from_utf8_lossy(&buf), &secret_vals);
     let elapsed = started.elapsed().as_millis() as u64;
 
     if !status.is_success() {

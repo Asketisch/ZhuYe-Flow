@@ -27,3 +27,7 @@ timeout_secs = 15
 [runtime.headers_template]
 User-Agent = "zhuye-flow-toolhub"
 Accept = "application/vnd.github+json"
+
+[output_schema]
+type = "object"
+description = "远端只读 JSON 接口返回的响应对象或状态封装。"

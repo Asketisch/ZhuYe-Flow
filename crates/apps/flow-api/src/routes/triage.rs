@@ -143,6 +143,15 @@ pub async fn create_triage(
         build_triage_suggestions(title, &req.description, &existing_digests, &wf_digests);
     let priority = req.priority.as_deref().unwrap_or("medium");
     let source = req.source.as_deref().unwrap_or("manual");
+    crate::auth_policy::enforce_user_write_rate_limit("triage_create", auth.user_id)?;
+
+    if let Some(wf_id) = req.workflow_id {
+        crate::routes::ownership::ensure_workflow_visible_in_project(&state, project_id, wf_id)
+            .await?;
+    }
+    if let Some(repo_id) = req.repository_id {
+        crate::routes::ownership::ensure_repo_in_project(&state, project_id, repo_id).await?;
+    }
 
     let item = state
         .storage
@@ -161,6 +170,14 @@ pub async fn create_triage(
             created_by: Some(auth.user_id),
         })
         .await?;
+    crate::routes::project_events::emit_project_event(
+        &state,
+        project_id,
+        "triage.created",
+        Some(item.issue_id.to_string()),
+        json!({ "seq_num": item.seq_num, "triage_status": item.triage_status }),
+    )
+    .await;
     Ok(Json(json!(item)))
 }
 
@@ -195,6 +212,13 @@ pub async fn decide_triage(
         return Err(ApiError::BadRequest(
             "标重处置必须提供 duplicate_of_issue_id".to_string(),
         ));
+    }
+    if let Some(dup_id) = req.duplicate_of_issue_id {
+        crate::routes::ownership::ensure_issue_in_project(&state, cur.project_id, dup_id).await?;
+    }
+    if let Some(wf_id) = req.apply_workflow_id {
+        crate::routes::ownership::ensure_workflow_visible_in_project(&state, cur.project_id, wf_id)
+            .await?;
     }
 
     let target_issue_status = match next_status {
@@ -244,13 +268,25 @@ pub async fn decide_triage(
             sandbox_overrides: None,
         };
         let run = start_workflow_run_internal(&state, &auth, wf_id, trigger_req).await?;
-        let _ = state
+        if let Err(err) = state
             .storage
             .issues()
             .bind_dispatched_run(updated.issue_id, run.id)
-            .await;
+            .await
+        {
+            tracing::warn!(issue_id = %updated.issue_id, run_id = %run.id, error = %err, "绑定分诊派发 Run 失败");
+        }
         dispatched_run_id = Some(run.id);
     }
+
+    crate::routes::project_events::emit_project_event(
+        &state,
+        cur.project_id,
+        "triage.decided",
+        Some(updated.issue_id.to_string()),
+        json!({ "triage_status": updated.triage_status, "dispatched_run_id": dispatched_run_id }),
+    )
+    .await;
 
     Ok(Json(json!({
         "item": updated,
@@ -277,11 +313,23 @@ pub async fn delete_triage(
         RbacAction::EditWorkflowAndCatalog,
     )
     .await?;
-    let deleted = state.storage.triage().delete_item(issue_id).await?;
+    let deleted = state
+        .storage
+        .triage()
+        .delete_item(cur.project_id, issue_id)
+        .await?;
+    crate::routes::project_events::emit_project_event(
+        &state,
+        cur.project_id,
+        "triage.deleted",
+        Some(issue_id.to_string()),
+        json!({ "deleted": deleted }),
+    )
+    .await;
     Ok(Json(json!({ "deleted": deleted })))
 }
 
-/// 提交对某条结构化澄清提问卡片的答复。
+/// 提交对某条结构化澄清提问卡片的答复，并尝试同步唤醒关联 Run。
 pub async fn answer_issue_question(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -341,5 +389,54 @@ pub async fn answer_issue_question(
         .issues()
         .answer_question_comment(comment_id, &ans_json, auth.user_id)
         .await?;
+
+    // 若澄清卡片关联了非终态 Run，则注入答复载荷、落盘事件并唤醒调度队列。
+    if let Some(linked_run_id) = comment.linked_run_id {
+        match state
+            .storage
+            .runs()
+            .record_question_answer_on_run(issue.project_id, linked_run_id, comment_id, &ans_json)
+            .await
+        {
+            Ok(is_suspended) => {
+                use flow_storage::EventBus;
+                let _ = state
+                    .storage
+                    .event_bus()
+                    .publish(&flow_protocol::FlowEvent::new(
+                        linked_run_id,
+                        None,
+                        flow_protocol::FlowEventCategory::Control,
+                        "question.answered",
+                        json!({
+                            "issue_id": issue_id,
+                            "comment_id": comment_id,
+                            "answered_by": auth.user_id,
+                            "answers": ans_json,
+                        }),
+                    ))
+                    .await;
+                if is_suspended {
+                    let _ = state.storage.event_bus().notify_run_queued().await;
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    issue_id = %issue_id,
+                    run_id = %linked_run_id,
+                    error = %err,
+                    "将澄清卡片答复注入关联 Run 失败"
+                );
+            }
+        }
+    }
+    crate::routes::project_events::emit_project_event(
+        &state,
+        issue.project_id,
+        "question.answered",
+        Some(issue_id.to_string()),
+        json!({ "comment_id": comment_id, "linked_run_id": comment.linked_run_id }),
+    )
+    .await;
     Ok(Json(json!(updated)))
 }

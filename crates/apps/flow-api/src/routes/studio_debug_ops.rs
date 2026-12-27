@@ -70,6 +70,8 @@ pub async fn list_pins(
         .ok_or_else(|| ApiError::NotFound("工作流不存在".to_string()))?;
     if let Some(pid) = wf.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
+    } else {
+        require_platform_admin(&auth)?;
     }
     let items = state
         .storage
@@ -93,6 +95,9 @@ pub async fn upsert_pin(
         .ok_or_else(|| ApiError::NotFound("工作流不存在".to_string()))?;
     if let Some(pid) = wf.project_id {
         require_project_permission(&state, &auth, pid, RbacAction::TriggerAndOperateRun).await?;
+        if let Some(srid) = req.source_run_id {
+            crate::routes::ownership::ensure_run_in_project(&state, pid, srid).await?;
+        }
     } else {
         require_platform_admin(&auth)?;
     }
@@ -142,6 +147,7 @@ pub async fn test_run_node(
     Path((workflow_id, node_id)): Path<(Uuid, String)>,
     Json(req): Json<TestNodeRunReq>,
 ) -> Result<Json<Value>, ApiError> {
+    crate::auth_policy::enforce_user_write_rate_limit("node_test_run", auth.user_id)?;
     let mut inputs = if req.inputs.is_object() {
         req.inputs
     } else {
@@ -157,7 +163,7 @@ pub async fn test_run_node(
         workflow_id,
         TriggerRunReq {
             inputs,
-            skip_preflight: true,
+            skip_preflight: false,
             repository_id: None,
             base_branch: None,
             work_branch: None,
@@ -185,9 +191,10 @@ pub async fn test_run_node(
 /// 应用 Studio AI 增量图编排补丁并返回校验结果与规范 TOML。
 pub async fn patch_graph(
     State(_state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Json(req): Json<PatchGraphReq>,
 ) -> Result<Json<Value>, ApiError> {
+    crate::auth_policy::enforce_user_write_rate_limit("patch_graph", auth.user_id)?;
     let (next_ir, applied_count) =
         apply_graph_patch_ops(&req.ir, &req.ops).map_err(ApiError::BadRequest)?;
     validate_workflow_ir(&next_ir).map_err(|e| ApiError::BadRequest(e.to_string()))?;
@@ -228,6 +235,17 @@ pub async fn create_handoff_job(
             "交接端类型仅支持 conversation/run".to_string(),
         ));
     }
+    if req.source_kind == "run" {
+        crate::routes::ownership::ensure_run_in_project(&state, project_id, req.source_id).await?;
+    }
+    if req.target_kind == "run"
+        && let Some(tid) = req.target_id
+    {
+        crate::routes::ownership::ensure_run_in_project(&state, project_id, tid).await?;
+    }
+    if let Some(sbx_id) = req.sandbox_id {
+        crate::routes::ownership::ensure_sandbox_in_project(&state, project_id, sbx_id).await?;
+    }
     let job = state
         .storage
         .handoff_jobs()
@@ -259,7 +277,7 @@ pub async fn finish_handoff_job(
     let job = state
         .storage
         .handoff_jobs()
-        .finish_handoff(job_id, &req.lease_token, &req.status)
+        .finish_handoff(project_id, job_id, &req.lease_token, &req.status)
         .await?;
     Ok(Json(json!(job)))
 }

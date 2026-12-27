@@ -56,6 +56,8 @@ pub struct SandboxAgentRequest {
     pub toolhub_catalog: Vec<ToolHubCatalogEntry>,
     #[serde(default)]
     pub allow_dynamic_tool_request: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_root_dir: Option<String>,
     pub workflow_vars: BTreeMap<String, serde_json::Value>,
     pub env: BTreeMap<String, String>,
 }
@@ -127,6 +129,14 @@ pub async fn execute_native_in_docker(
     let bin = sandbox_exec_bin();
     let container_scratch = map_host_to_container_path(&inv.scratch_dir, &inv.workspace_dir);
     let mut mapped_env = inv.env.clone();
+    for forbidden in [
+        "DATABASE_URL",
+        "ZHUYE_FLOW_MASTER_KEY",
+        "ZHUYE_FLOW_JWT_SECRET",
+        "ZHUYE_FLOW_ALLOW_HOST_UNSANDBOXED_EXEC",
+    ] {
+        mapped_env.remove(forbidden);
+    }
     for key in ["ZHUYE_FLOW_ROUTE_FILE", "ZHUYE_FLOW_MANAGER_DECISION_FILE"] {
         if let Some(val) = mapped_env.get(key).cloned() {
             let p = std::path::PathBuf::from(&val);
@@ -155,6 +165,10 @@ pub async fn execute_native_in_docker(
         toolhub_tools: inv.toolhub_tools.clone(),
         toolhub_catalog: inv.toolhub_catalog.clone(),
         allow_dynamic_tool_request: inv.allow_dynamic_tool_request,
+        artifact_root_dir: inv
+            .artifact_root_dir
+            .as_ref()
+            .map(|p| map_host_to_container_path(p, &inv.workspace_dir)),
         workflow_vars: inv.workflow_vars.clone(),
         env: mapped_env,
     };
@@ -285,7 +299,16 @@ pub async fn execute_native_in_docker(
     }
     drop(stdin_guard.take());
 
-    let status = child.wait().await?;
+    let status = match tokio::time::timeout(Duration::from_secs(30), child.wait()).await {
+        Ok(res) => res?,
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            return Err(HarnessError::Execution(format!(
+                "容器内执行器 `{bin}` 退出收尾超时（30s）"
+            )));
+        }
+    };
     let stderr_excerpt = match stderr_task {
         Some(h) => h.await.unwrap_or_default(),
         None => String::new(),
@@ -414,6 +437,9 @@ pub async fn run_http_in_docker(
         ));
     }
 
+    if out_buf.len() as u64 >= max_out {
+        return Err(format!("容器 HTTP 响应超出大小上限（{max_out} 字节）"));
+    }
     serde_json::from_slice::<SandboxHttpResponse>(&out_buf).map_err(|e| {
         format!(
             "解析容器 HTTP 响应失败: {e}（原始输出: {}）",

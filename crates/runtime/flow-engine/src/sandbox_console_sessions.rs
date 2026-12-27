@@ -87,6 +87,7 @@ async fn pump_container_logs(
     let mut out_reader = BufReader::new(child.stdout.take().ok_or("stdout missing")?).lines();
     let mut err_reader = BufReader::new(child.stderr.take().ok_or("stderr missing")?).lines();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
+    let mut last_status_check = tokio::time::Instant::now();
     loop {
         tokio::select! {
             _ = tokio::time::sleep_until(deadline) => break,
@@ -102,15 +103,18 @@ async fn pump_container_logs(
                 let _ = storage.event_bus().notify_console_io(session_id).await;
             },
         }
-        if storage
-            .sandbox_console()
-            .get_session(session_id)
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|s| s.status != "active")
-        {
-            break;
+        if last_status_check.elapsed() >= std::time::Duration::from_secs(1) {
+            last_status_check = tokio::time::Instant::now();
+            if storage
+                .sandbox_console()
+                .get_session(session_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|s| s.status != "active")
+            {
+                break;
+            }
         }
     }
     let _ = child.kill().await;

@@ -132,15 +132,15 @@ enum Commands {
     },
     /// 启动本地 stdio MCP 代理桥接控制面 `/mcp` 网关
     Mcp {
-        #[arg(long, default_value = "http://127.0.0.1:8090")]
-        url: String,
+        #[arg(long)]
+        url: Option<String>,
         #[arg(long)]
         token: Option<String>,
     },
     /// 注册并运行远程执行机 Runner 守护进程
     Runner {
-        #[arg(long, default_value = "http://127.0.0.1:8090")]
-        url: String,
+        #[arg(long)]
+        url: Option<String>,
         #[arg(long)]
         bind_code: Option<String>,
         #[arg(long)]
@@ -475,11 +475,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             .await?;
         }
         Commands::Mcp { url, token } => {
-            let resolved_url = std::env::var("ZHUYE_FLOW_URL").unwrap_or(url);
             let resolved_tok = token
                 .or_else(|| std::env::var("ZHUYE_FLOW_TOKEN").ok())
                 .unwrap_or_default();
-            mcp_stdio::run_mcp_stdio_bridge(resolved_url, resolved_tok).await?;
+            mcp_stdio::run_mcp_stdio_bridge(bootstrap::resolve_server_url(url), resolved_tok)
+                .await?;
         }
         Commands::Runner {
             url,
@@ -488,7 +488,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             name,
             once,
         } => {
-            let resolved_url = std::env::var("ZHUYE_FLOW_URL").unwrap_or(url);
+            let resolved_url = bootstrap::resolve_server_url(url);
             runner_daemon::run_runner_daemon(resolved_url, bind_code, token, name, once).await?;
         }
         Commands::SandboxExec { mode } => {

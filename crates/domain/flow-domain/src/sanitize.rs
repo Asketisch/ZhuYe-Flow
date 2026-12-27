@@ -63,7 +63,31 @@ pub fn redact_secrets(input: &str) -> String {
     out
 }
 
+/// 先按注入的真实密钥值执行精准脱敏（按长度降序避免前缀截断残留），再执行通用正则/前缀兜底。
+pub fn redact_with_values(input: &str, secret_values: &[&str]) -> String {
+    let mut out = input.to_string();
+    let mut vals: Vec<&str> = secret_values
+        .iter()
+        .copied()
+        .map(str::trim)
+        .filter(|s| s.len() >= 4)
+        .collect();
+    vals.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    vals.dedup();
+    for secret in vals {
+        if out.contains(secret) {
+            out = out.replace(secret, "[REDACTED:secret]");
+        }
+    }
+    redact_secrets(&out)
+}
+
 fn redact_prefix_token(input: &str, prefix: &str, replacement: &str) -> String {
+    let min_len = if prefix.eq_ignore_ascii_case("Basic ") {
+        4
+    } else {
+        8
+    };
     let mut result = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(idx) = rest.find(prefix) {
@@ -75,7 +99,7 @@ fn redact_prefix_token(input: &str, prefix: &str, replacement: &str) -> String {
                 b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+' | b'/' | b'=')
             })
             .count();
-        if token_len >= 8 {
+        if token_len >= min_len {
             result.push_str(replacement);
             rest = &after[token_len..];
         } else {
@@ -87,7 +111,7 @@ fn redact_prefix_token(input: &str, prefix: &str, replacement: &str) -> String {
     result
 }
 
-/// 递归对 JSON 值中的字符串执行密钥脱敏（对敏感键名的非空字符串值强制整值脱敏）。
+/// 递归对 JSON 值中的字符串执行密钥脱敏（对敏感键名的非空标量与非空数组强制整值脱敏）。
 pub fn redact_json_value(value: &serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::String(s) => serde_json::Value::String(redact_secrets(s)),
@@ -101,6 +125,16 @@ pub fn redact_json_value(value: &serde_json::Value) -> serde_json::Value {
                     match v {
                         serde_json::Value::String(s) if !s.trim().is_empty() => {
                             serde_json::Value::String("[REDACTED]".to_string())
+                        }
+                        serde_json::Value::Number(_) => {
+                            serde_json::Value::String("[REDACTED]".to_string())
+                        }
+                        serde_json::Value::Array(arr) if !arr.is_empty() => {
+                            serde_json::Value::Array(
+                                arr.iter()
+                                    .map(|_| serde_json::Value::String("[REDACTED]".to_string()))
+                                    .collect(),
+                            )
                         }
                         other => redact_json_value(other),
                     }

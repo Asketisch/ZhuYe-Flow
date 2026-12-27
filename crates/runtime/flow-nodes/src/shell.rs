@@ -123,7 +123,7 @@ pub async fn run_sandboxed_shell_in(
     let mut env_with_gate = extra_env.clone();
     env_with_gate.insert("ZHUYE_FLOW_GATE_FILE".to_string(), gate_env_val);
 
-    let (mut cmd, seatbelt_profile_path) = sandbox.build_exec_command(
+    let (cmd, seatbelt_profile_path) = sandbox.build_exec_command(
         command,
         workspace_dir,
         scratch_dir,
@@ -131,23 +131,10 @@ pub async fn run_sandboxed_shell_in(
         &route_env_val,
     )?;
 
-    cmd.kill_on_drop(true);
-    let child = cmd.spawn()?;
-    let wait_res = tokio::select! {
-        _ = cancel.cancelled() => {
-            cleanup_temp(seatbelt_profile_path.as_deref()).await;
-            return Err(NodeError::Cancelled);
-        }
-        res = tokio::time::timeout(timeout, child.wait_with_output()) => res,
-    };
-
+    let secret_vals: Vec<&str> = extra_env.values().map(String::as_str).collect();
+    let res = crate::cmd_exec::run_command_capped(cmd, timeout, cancel, &secret_vals).await;
     cleanup_temp(seatbelt_profile_path.as_deref()).await;
-
-    let output = match wait_res {
-        Ok(Ok(out)) => out,
-        Ok(Err(e)) => return Err(NodeError::Io(e)),
-        Err(_) => return Err(NodeError::Timeout(timeout.as_secs())),
-    };
+    let (exit_code, stdout, stderr) = res?;
 
     let route = read_route_file(&route_host_path).await;
     let gate_result = read_gate_file(&gate_host_path).await;
@@ -155,9 +142,9 @@ pub async fn run_sandboxed_shell_in(
     cleanup_temp(Some(&gate_host_path)).await;
 
     Ok(ShellCmdOutcome {
-        exit_code: output.status.code().unwrap_or(-1),
-        stdout: redact_string(&String::from_utf8_lossy(&output.stdout)),
-        stderr: redact_string(&String::from_utf8_lossy(&output.stderr)),
+        exit_code,
+        stdout,
+        stderr,
         route,
         gate_result,
     })

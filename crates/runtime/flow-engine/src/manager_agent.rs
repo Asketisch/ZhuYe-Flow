@@ -216,15 +216,7 @@ pub async fn invoke_manager_agent(
         (None, None)
     };
 
-    let stats_json = (params.trigger == ManagerTrigger::WorkflowCompleted).then(|| {
-        json!({
-            "node_count": ir.nodes.len(),
-            "cached_reports": cache_count,
-            "failure_interventions": state.manager_interventions,
-            "usage": state.usage_totals,
-        })
-        .to_string()
-    });
+    let stats_json = (params.trigger == ManagerTrigger::WorkflowCompleted).then(|| json!({"node_count": ir.nodes.len(), "cached_reports": cache_count, "failure_interventions": state.manager_interventions, "usage": state.usage_totals}).to_string());
 
     let prompt = format_manager_prompt(ManagerPromptInput {
         ir,
@@ -240,7 +232,7 @@ pub async fn invoke_manager_agent(
         run_stats_json: stats_json.as_deref(),
     });
 
-    let intervention_id = engine
+    let intervention_res = engine
         .storage()
         .manager_interventions()
         .create(NewInterventionParams {
@@ -256,8 +248,18 @@ pub async fn invoke_manager_agent(
             report_cache_uri: cache_uri,
             cached_report_count: cache_count,
         })
-        .await
-        .map_or_else(|_| Uuid::new_v4(), |r| r.id);
+        .await;
+    let intervention_id = match intervention_res {
+        Ok(r) => r.id,
+        Err(err) => {
+            tracing::error!(run_id = %run.id, error = %err, "写入管理 Agent 介入记录失败");
+            return ManagerCallOutcome::ErrorFallback {
+                intervention_id: Uuid::nil(),
+                fallback: spec.on_manager_error.clone(),
+                reason: format!("写入管理 Agent 介入记录失败: {err}"),
+            };
+        }
+    };
 
     emit_flow_event(
         engine.storage(),

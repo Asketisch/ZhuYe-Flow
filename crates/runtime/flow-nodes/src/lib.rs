@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod artifact;
+pub(crate) mod cmd_exec;
 pub mod control;
 pub mod git;
 pub mod git_auth;

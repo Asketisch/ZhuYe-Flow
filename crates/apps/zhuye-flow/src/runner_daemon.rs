@@ -96,10 +96,13 @@ pub async fn run_runner_daemon(
     };
 
     loop {
+        let rt_list = tokio::task::spawn_blocking(probe_local_runtimes)
+            .await
+            .unwrap_or_default();
         let _ = http
             .post(format!("{base}/api/v1/runners/heartbeat"))
             .header("X-Runner-Token", &runner_token)
-            .json(&json!({ "active_runs": 0, "runtimes": probe_local_runtimes() }))
+            .json(&json!({ "active_runs": 0, "runtimes": rt_list }))
             .send()
             .await;
 
@@ -116,14 +119,25 @@ pub async fn run_runner_daemon(
                 .and_then(|s| Uuid::parse_str(s).ok())
         {
             let action = task.get("action").and_then(|v| v.as_str()).unwrap_or("");
-            let result = match action {
-                "probe_runtimes" => json!({ "runtimes": probe_local_runtimes() }),
-                _ => json!({ "ok": true, "action": action }),
+            let (succeeded, result) = match action {
+                "probe_runtimes" => {
+                    let list = tokio::task::spawn_blocking(probe_local_runtimes)
+                        .await
+                        .unwrap_or_default();
+                    (true, json!({ "runtimes": list }))
+                }
+                other => (
+                    false,
+                    json!({
+                        "ok": false,
+                        "error": format!("当前 Runner 守护进程尚未实现动作 `{other}`，拒绝假报成功"),
+                    }),
+                ),
             };
             let _ = http
                 .post(format!("{base}/api/v1/runners/tasks/{tid}/complete"))
                 .header("X-Runner-Token", &runner_token)
-                .json(&json!({ "succeeded": true, "result": result }))
+                .json(&json!({ "succeeded": succeeded, "result": result }))
                 .send()
                 .await;
         }

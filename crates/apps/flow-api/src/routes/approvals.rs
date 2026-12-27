@@ -114,8 +114,9 @@ pub async fn decide_approval(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         && let Some(run) = state.storage.runs().get_by_id(existing.run_id).await?
-        && let Ok(snap) = serde_json::from_value::<WorkflowSnapshot>(run.workflow_snapshot)
     {
+        let snap: WorkflowSnapshot = serde_json::from_value(run.workflow_snapshot)
+            .map_err(|e| ApiError::Internal(format!("解析运行快照失败，拒绝跳过跳转校验: {e}")))?;
         validate_jump_target(&snap.workflow, &existing.node_id, target, false)
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     }
@@ -191,6 +192,16 @@ pub async fn decide_approval(
             serde_json::json!({ "decision": req.decision, "run_id": updated.run_id }),
         )
         .await;
+    if let Some(pid) = updated.project_id {
+        crate::routes::project_events::emit_project_event(
+            &state,
+            pid,
+            "approval.decided",
+            Some(updated.id.to_string()),
+            serde_json::json!({ "run_id": updated.run_id, "decision": req.decision }),
+        )
+        .await;
+    }
 
     Ok(Json(serde_json::json!(updated)))
 }

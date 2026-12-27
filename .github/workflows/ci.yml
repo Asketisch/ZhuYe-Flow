@@ -62,6 +62,8 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://zhuye_flow:zhuye_flow_dev@127.0.0.1:5432/zhuye_flow
+      # 仅 CI 离线单测/集成测试开启（生产环境默认 fail-closed）。
+      ZHUYE_FLOW_ALLOW_HOST_UNSANDBOXED_EXEC: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,13 +79,24 @@ jobs:
           -p flow-harness -p flow-nodes -p flow-engine
           -p flow-api -p flow-worker -p zhuye-flow -p flow-gate-mcp
           --all-targets -- -D warnings
-      - name: Unit tests (own crates)
+      - name: Compose config validation
+        run: >
+          POSTGRES_PASSWORD=ci_placeholder_secret
+          ZHUYE_FLOW_MASTER_KEY=ci_placeholder_master_key_32bytes
+          ZHUYE_FLOW_JWT_SECRET=ci_placeholder_jwt_secret_32bytes
+          docker compose -f compose.yaml config -q
+      - name: Unit & integration tests (own crates)
         run: >
           cargo test
           -p flow-protocol -p flow-domain -p flow-storage
           -p flow-harness -p flow-nodes -p flow-engine
           -p flow-api -p flow-worker -p zhuye-flow -p flow-gate-mcp
-          --lib
+          --tests
+      - name: Validate built-in SOP templates
+        run: |
+          for f in templates/sops/*.toml; do
+            cargo run -p zhuye-flow -- validate "$f"
+          done
       - name: Security & RBAC matrix tests
         run: |
           cargo test -p flow-domain -- rbac vault sanitize outbound security
@@ -91,3 +104,4 @@ jobs:
           cargo test -p flow-nodes --lib http
           cargo test -p zhuye-flow --test security_rbac_matrix_e2e
           cargo test -p zhuye-flow --test security_rbac_matrix_ext_e2e
+          cargo test -p zhuye-flow --test security_rbac_matrix_roadmap_e2e

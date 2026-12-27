@@ -211,7 +211,9 @@ pub async fn submit_node_input(
         None
     };
 
-    let lock_ver = req.lock_version.unwrap_or(pending.lock_version);
+    let lock_ver = req.lock_version.ok_or_else(|| {
+        ApiError::BadRequest("缺少乐观锁版本号 lock_version，请刷新后重试".to_string())
+    })?;
     let updated = state
         .storage
         .approvals()
@@ -270,6 +272,14 @@ pub async fn jump_to_node(
     Json(req): Json<JumpToNodeReq>,
 ) -> Result<Json<Value>, ApiError> {
     let run = load_authorized_run(&state, &auth, run_id, RbacAction::TriggerAndOperateRun).await?;
+    if run.status == "waiting_approval" {
+        if let Some(pid) = run.project_id {
+            crate::auth::require_project_permission(&state, &auth, pid, RbacAction::DecideApproval)
+                .await?;
+        } else {
+            crate::authz::require_platform_admin(&auth)?;
+        }
+    }
     let snap: WorkflowSnapshot = serde_json::from_value(run.workflow_snapshot.clone())
         .map_err(|e| ApiError::Internal(format!("快照解析失败: {e}")))?;
 

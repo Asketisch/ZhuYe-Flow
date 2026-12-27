@@ -69,17 +69,63 @@ export function buildSimpleLineDiff(oldText: string, newText: string, fileLabel 
     `+++ b/${fileLabel}`,
     `@@ -1,${oldLines.length} +1,${newLines.length} @@`,
   ];
-  const maxLen = Math.max(oldLines.length, newLines.length);
-  for (let i = 0; i < maxLen; i++) {
-    const a = oldLines[i];
-    const b = newLines[i];
-    if (a === b && a !== undefined) {
-      out.push(` ${a}`);
-    } else {
-      if (a !== undefined) out.push(`-${a}`);
-      if (b !== undefined) out.push(`+${b}`);
-    }
+  let prefix = 0;
+  while (
+    prefix < oldLines.length &&
+    prefix < newLines.length &&
+    oldLines[prefix] === newLines[prefix]
+  ) {
+    out.push(` ${oldLines[prefix]}`);
+    prefix++;
   }
+  let oldEnd = oldLines.length;
+  let newEnd = newLines.length;
+  const suffix: string[] = [];
+  while (
+    oldEnd > prefix &&
+    newEnd > prefix &&
+    oldLines[oldEnd - 1] === newLines[newEnd - 1]
+  ) {
+    suffix.push(` ${oldLines[oldEnd - 1]}`);
+    oldEnd--;
+    newEnd--;
+  }
+  const aMid = oldLines.slice(prefix, oldEnd);
+  const bMid = newLines.slice(prefix, newEnd);
+  const m = aMid.length;
+  const n = bMid.length;
+  if (m === 0 && n === 0) {
+    // 无中间差异
+  } else if (m * n <= 250_000) {
+    const dp: Int32Array[] = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        dp[i][j] =
+          aMid[i] === bMid[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (aMid[i] === bMid[j]) {
+        out.push(` ${aMid[i]}`);
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        out.push(`-${aMid[i]}`);
+        i++;
+      } else {
+        out.push(`+${bMid[j]}`);
+        j++;
+      }
+    }
+    while (i < m) out.push(`-${aMid[i++]}`);
+    while (j < n) out.push(`+${bMid[j++]}`);
+  } else {
+    for (const line of aMid) out.push(`-${line}`);
+    for (const line of bMid) out.push(`+${line}`);
+  }
+  for (let k = suffix.length - 1; k >= 0; k--) out.push(suffix[k]);
   return out.join("\n");
 }
 
@@ -211,13 +257,15 @@ export function DiffViewer({
                       )
                     : [];
                   const isDraftHere = draftTarget?.key === rowKey;
-                  const showPlus = Boolean(onAddComment && commentable && lineNumber > 0 && hoveredKey === rowKey);
+                  const canComment = Boolean(onAddComment && commentable && lineNumber > 0);
+                  const showPlus = canComment && hoveredKey === rowKey;
 
                   return (
                     <div key={li}>
                       <div
                         onMouseEnter={() => setHoveredKey(rowKey)}
                         onMouseLeave={() => setHoveredKey((k) => (k === rowKey ? null : k))}
+                        onFocus={() => setHoveredKey(rowKey)}
                         style={{
                           display: "grid",
                           gridTemplateColumns: onAddComment ? "22px 42px 42px 1fr" : "42px 42px 1fr",
@@ -237,10 +285,12 @@ export function DiffViewer({
                               userSelect: "none",
                             }}
                           >
-                            {showPlus && (
+                            {canComment && (
                               <button
                                 type="button"
                                 title="在此行添加审查批注"
+                                aria-label={`在 ${file.path} 第 ${lineNumber} 行添加批注`}
+                                onFocus={() => setHoveredKey(rowKey)}
                                 onClick={() => {
                                   setDraftTarget({
                                     key: rowKey,
@@ -263,6 +313,7 @@ export function DiffViewer({
                                   cursor: "pointer",
                                   fontSize: 12,
                                   fontWeight: 700,
+                                  opacity: showPlus ? 1 : 0,
                                 }}
                               >
                                 +

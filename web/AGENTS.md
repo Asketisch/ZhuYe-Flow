@@ -4,21 +4,21 @@
 
 ## 定位与命令
 
-React 19 + TypeScript + Vite + React Flow（`@xyflow/react`）。命令（在 `web/` 下执行）：
+React 19 + TypeScript + Vite + React Flow（`@xyflow/react`）。命令（在 `web/` 下执行，包管理器固定 `pnpm@12.21.0`）：
 
 ```bash
-npm run dev     # 本地开发（vite）
-npm run build   # tsc -b && vite build
-npm run lint    # tsc --noEmit 类型检查
-npm run test    # vitest run
+pnpm dev        # 本地开发（vite）
+pnpm build      # tsc -b && vite build
+pnpm lint       # tsc --noEmit 类型检查
+pnpm test       # vitest run
 ```
 
 根篇 `make pr` 的前端任务等价于上述 `lint + test`；改本目录后至少跑这两个。
 
 ## API 客户端分层
 
-- **`src/api/client.ts` 提供基座 `apiFetch` 与核心 API；`src/api/clientExt.ts` 承载平台扩展 API 并复用 `apiFetch`**。新增平台接口一律加在 Ext 层，勿把 `client.ts` 无限撑大。
-- 类型定义镜像同一分层：`src/types/flow.ts`（核心）与 `src/types/flowExt.ts`（扩展），且须与 `flow-protocol` 响应契约同轮同步。
+- **`src/api/client.ts` 提供基座 `apiFetch` / `fetchSseStream` 与核心 API；`src/api/clientExt.ts` 与 `src/api/clientRoadmap.ts` 承载平台扩展与路线图 API 并复用 `apiFetch`；`src/api/projectEvents.ts` 承载项目级 SSE 实时订阅**。新增平台接口一律加在 Ext / Roadmap 层，勿把 `client.ts` 无限撑大。
+- 类型定义镜像同一分层：`src/types/flow.ts`（核心）、`src/types/flowExt.ts`（扩展）与 `src/types/flowRoadmap.ts`（路线图），且须与 `flow-protocol` 响应契约同轮同步。
 
 ## i18n 契约
 

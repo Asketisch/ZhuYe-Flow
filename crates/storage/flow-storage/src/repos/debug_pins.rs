@@ -226,12 +226,13 @@ impl DebugPinsRepo {
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        let _ = client
+        client
             .execute(
                 "UPDATE runs SET checkpoint_seq = GREATEST(checkpoint_seq, $2) WHERE id = $1",
                 &[&run_id, &step],
             )
-            .await;
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(checkpoint_from_row(row))
     }
 

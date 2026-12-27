@@ -204,7 +204,7 @@ pub async fn takeover_run(
         RbacAction::TriggerAndOperateRun,
     )
     .await?;
-    let _ = state
+    state
         .storage
         .runs()
         .set_takeover(
@@ -212,7 +212,7 @@ pub async fn takeover_run(
             Some(auth.user_id),
             flow_protocol::PauseMode::AfterCurrent,
         )
-        .await;
+        .await?;
     Ok(Json(
         json!({ "run_id": run_id, "taken_over_by": auth.user_id, "paused": true }),
     ))
@@ -230,12 +230,14 @@ pub async fn release_run(
         RbacAction::TriggerAndOperateRun,
     )
     .await?;
-    let _ = state
+    state
         .storage
         .runs()
         .set_takeover(run_id, None, flow_protocol::PauseMode::AfterCurrent)
-        .await;
-    let _ = state.storage.event_bus().notify_run_queued().await;
+        .await?;
+    if let Err(err) = state.storage.event_bus().notify_run_queued().await {
+        tracing::warn!(run_id = %run_id, error = %err, "释放接管后广播 run_queued 失败");
+    }
     Ok(Json(json!({ "run_id": run_id, "released": true })))
 }
 
@@ -402,6 +404,15 @@ pub async fn create_mr(
         return Err(ApiError::BadRequest(
             "mr_url 必须以 http:// 或 https:// 开头".to_string(),
         ));
+    }
+    if let Some(issue_id) = req.issue_id {
+        crate::routes::ownership::ensure_issue_in_project(&state, project_id, issue_id).await?;
+    }
+    if let Some(run_id) = req.run_id {
+        crate::routes::ownership::ensure_run_in_project(&state, project_id, run_id).await?;
+    }
+    if let Some(repo_id) = req.repository_id {
+        crate::routes::ownership::ensure_repo_in_project(&state, project_id, repo_id).await?;
     }
     let row = state
         .storage

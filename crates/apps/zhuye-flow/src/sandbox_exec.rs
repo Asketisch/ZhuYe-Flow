@@ -144,7 +144,7 @@ async fn run_agent_mode() -> Result<(), Box<dyn std::error::Error + Send + Sync>
         toolhub_tools: req.toolhub_tools,
         toolhub_catalog: req.toolhub_catalog,
         allow_dynamic_tool_request: req.allow_dynamic_tool_request,
-        artifact_root_dir: None,
+        artifact_root_dir: req.artifact_root_dir.map(PathBuf::from),
         docker_container: None, // 已位于容器内部，直接本地执行！
         workflow_vars: req.workflow_vars,
         env: req.env,
@@ -196,8 +196,16 @@ async fn read_body_capped(mut resp: reqwest::Response) -> Result<String, String>
 }
 
 async fn run_http_mode() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut raw = String::new();
-    tokio::io::stdin().read_to_string(&mut raw).await?;
+    const MAX_STDIN_BYTES: u64 = 16 * 1024 * 1024;
+    let mut raw_buf = Vec::new();
+    tokio::io::stdin()
+        .take(MAX_STDIN_BYTES + 1)
+        .read_to_end(&mut raw_buf)
+        .await?;
+    if raw_buf.len() as u64 > MAX_STDIN_BYTES {
+        return Err("sandbox-exec http stdin 载荷超过 16 MiB 上限".into());
+    }
+    let raw = String::from_utf8(raw_buf)?;
     let req: SandboxHttpRequest = serde_json::from_str(raw.trim())?;
     let method = reqwest::Method::from_str(&req.method.to_ascii_uppercase())?;
     let allow_private = allow_private_http_from_env();

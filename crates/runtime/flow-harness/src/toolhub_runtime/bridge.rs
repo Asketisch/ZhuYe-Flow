@@ -67,11 +67,24 @@ impl Tool for ToolHubNativeTool {
     }
 
     fn required_permission(&self) -> PermissionMode {
-        PermissionMode::Auto
+        if self.spec.readonly {
+            PermissionMode::Auto
+        } else {
+            PermissionMode::Prompt
+        }
     }
 
-    async fn execute(&self, _ctx: ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-        let res = execute_toolhub_spec(&self.spec, args, &self.exec_ctx).await;
+    async fn execute(&self, ctx: ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let mut child_ctx = self.exec_ctx.clone();
+        let linked = self.exec_ctx.cancel.child_token();
+        child_ctx.cancel = linked.clone();
+        let res = tokio::select! {
+            _ = ctx.cancel.cancelled() => {
+                linked.cancel();
+                super::ToolHubExecResult::err("工具调用已取消", 0)
+            }
+            r = execute_toolhub_spec(&self.spec, args, &child_ctx) => r,
+        };
         Ok(ToolOutput {
             content: vec![ContentBlock::text(res.output_text)],
             is_error: !res.ok,

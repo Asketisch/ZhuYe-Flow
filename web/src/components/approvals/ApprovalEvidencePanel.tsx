@@ -16,21 +16,25 @@ export function ApprovalEvidencePanel({ approvalId, onOpenRun, onLoaded }: Props
   const [evidence, setEvidence] = useState<ApprovalEvidenceSummary | null>(null);
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
 
+  async function fetchEvidence() {
+    setLoading(true);
+    setErr(null);
+    try {
+      const res = await flowExtApi.getApprovalEvidence(approvalId);
+      setEvidence(res);
+      onLoaded?.(res);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function toggle() {
     const next = !open;
     setOpen(next);
     if (next && !evidence && !loading) {
-      setLoading(true);
-      setErr(null);
-      try {
-        const res = await flowExtApi.getApprovalEvidence(approvalId);
-        setEvidence(res);
-        onLoaded?.(res);
-      } catch (e) {
-        setErr(e instanceof Error ? e.message : String(e));
-      } finally {
-        setLoading(false);
-      }
+      await fetchEvidence();
     }
   }
 
@@ -40,6 +44,16 @@ export function ApprovalEvidencePanel({ approvalId, onOpenRun, onLoaded }: Props
         <button className="zf-btn" style={{ fontSize: "0.75rem", padding: "0.22rem 0.6rem" }} onClick={() => void toggle()}>
           {open ? "收起证据包" : "展开审批证据包"}
         </button>
+        {open && (
+          <button
+            className="zf-btn"
+            style={{ fontSize: "0.72rem", padding: "0.2rem 0.5rem" }}
+            disabled={loading}
+            onClick={() => void fetchEvidence()}
+          >
+            {loading ? "刷新中…" : "刷新证据"}
+          </button>
+        )}
         {evidence?.source_issue_seq != null && (
           <span className="zf-badge" style={{ fontSize: "0.7rem" }}>
             需求 #{evidence.source_issue_seq}
@@ -125,19 +139,19 @@ export function ApprovalEvidencePanel({ approvalId, onOpenRun, onLoaded }: Props
                         borderRadius: 6,
                         background: "var(--bg-surface)",
                         border: "1px solid var(--border-subtle)",
-                        display: "flex",
-                        gap: 6,
-                        alignItems: "baseline",
-                        flexWrap: "wrap",
+                        display: "grid",
+                        gap: 2,
                       }}
                     >
-                      {f.severity && <span className="zf-badge" style={{ fontSize: "0.65rem" }}>{f.severity}</span>}
-                      {f.file && (
-                        <code style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
-                          {f.file}{f.line ? `:${f.line}` : ""}
+                      <div style={{ display: "flex", gap: 6, alignItems: "baseline", flexWrap: "wrap" }}>
+                        {f.severity && <span className="zf-badge" style={{ fontSize: "0.65rem" }}>{f.severity}</span>}
+                        <span style={{ fontWeight: 600 }}>{f.title}</span>
+                      </div>
+                      {f.evidence && (
+                        <code style={{ fontSize: "0.72rem", color: "var(--text-muted)", whiteSpace: "pre-wrap" }}>
+                          {f.evidence}
                         </code>
                       )}
-                      <span>{f.message}</span>
                     </div>
                   ))}
                 </div>
@@ -174,7 +188,7 @@ export function ApprovalEvidencePanel({ approvalId, onOpenRun, onLoaded }: Props
                   <iframe
                     title="沙箱产物预览"
                     src={previewSrc}
-                    sandbox="allow-scripts allow-forms"
+                    sandbox=""
                     referrerPolicy="no-referrer"
                     style={{ width: "100%", height: 320, border: "none", display: "block" }}
                   />

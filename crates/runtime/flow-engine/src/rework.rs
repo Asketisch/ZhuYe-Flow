@@ -411,7 +411,7 @@ pub async fn apply_pending_git_rollback_if_needed(
     // 若 stash 失败则禁止 `reset --hard` 以保护未提交修改。
     flow_nodes::git::ensure_scratch_excluded(workspace_dir);
     let stash_msg = format!("zhuye-flow-pre-jump-{}", Utc::now().timestamp());
-    let (st_code, st_out, _) = run_git_in_sandbox(
+    let (st_code, st_out, st_err) = run_git_in_sandbox(
         &["status", "--porcelain"],
         workspace_dir,
         &scratch_dir,
@@ -422,7 +422,13 @@ pub async fn apply_pending_git_rollback_if_needed(
     )
     .await
     .map_err(|e| EngineError::Execution(format!("检查 Git 工作区状态失败: {e}")))?;
-    if st_code == 0 && !st_out.trim().is_empty() {
+    if st_code != 0 {
+        return Err(EngineError::Execution(format!(
+            "检查 Git 工作区状态失败（exit={st_code}），已中止 reset --hard 以保护工作区: {}",
+            st_err.trim()
+        )));
+    }
+    if !st_out.trim().is_empty() {
         let (stash_code, _, stash_err) = run_git_in_sandbox(
             &["stash", "push", "-u", "-m", &stash_msg],
             workspace_dir,

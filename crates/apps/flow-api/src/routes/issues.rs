@@ -95,6 +95,16 @@ pub async fn create_issue(
     {
         validate_branch_name(bb).map_err(ApiError::BadRequest)?;
     }
+    if let Some(wf_id) = req.workflow_id {
+        crate::routes::ownership::ensure_workflow_visible_in_project(&state, project_id, wf_id)
+            .await?;
+    }
+    if let Some(repo_id) = req.repository_id {
+        crate::routes::ownership::ensure_repo_in_project(&state, project_id, repo_id).await?;
+    }
+    if let Some(assignee_id) = req.assignee_id {
+        crate::routes::ownership::ensure_member_in_project(&state, project_id, assignee_id).await?;
+    }
     let row = state
         .storage
         .issues()
@@ -168,6 +178,17 @@ pub async fn update_issue(
         return Err(ApiError::BadRequest(
             "delivery_url 必须以 http:// 或 https:// 开头".to_string(),
         ));
+    }
+    if let Some(wf_id) = req.workflow_id {
+        crate::routes::ownership::ensure_workflow_visible_in_project(&state, cur.project_id, wf_id)
+            .await?;
+    }
+    if let Some(repo_id) = req.repository_id {
+        crate::routes::ownership::ensure_repo_in_project(&state, cur.project_id, repo_id).await?;
+    }
+    if let Some(assignee_id) = req.assignee_id {
+        crate::routes::ownership::ensure_member_in_project(&state, cur.project_id, assignee_id)
+            .await?;
     }
     let updated = state
         .storage
@@ -250,6 +271,51 @@ pub async fn add_comment(
         .issues()
         .add_comment_with_question(id, Some(auth.user_id), &body, question_json.as_ref())
         .await?;
+    // 同步提取普通评论中的 #seq / wf:key / run:id / sbx:id / @role 建立反向引用。
+    let parsed_refs: Vec<(String, String, String)> = flow_domain::extract_entity_references(&body)
+        .into_iter()
+        .map(|r| (r.dst_type, r.dst_id, r.excerpt))
+        .collect();
+    if !parsed_refs.is_empty()
+        && let Err(err) = state
+            .storage
+            .activity_refs()
+            .replace_references(
+                cur.project_id,
+                "issue",
+                &id.to_string(),
+                &row.id.to_string(),
+                &parsed_refs,
+            )
+            .await
+    {
+        tracing::warn!(issue_id = %id, comment_id = %row.id, error = %err, "更新普通评论反向引用失败");
+    }
+    if let Err(err) = state
+        .storage
+        .activity_refs()
+        .record_activity(
+            cur.project_id,
+            "issue",
+            &id.to_string(),
+            "user",
+            Some(&auth.user_id.to_string()),
+            "commented",
+            &serde_json::json!({ "refs_count": parsed_refs.len() }),
+            &body,
+        )
+        .await
+    {
+        tracing::warn!(issue_id = %id, comment_id = %row.id, error = %err, "记录评论活动失败");
+    }
+    crate::routes::project_events::emit_project_event(
+        &state,
+        cur.project_id,
+        "comment.created",
+        Some(id.to_string()),
+        serde_json::json!({ "comment_id": row.id, "refs_indexed": parsed_refs.len() }),
+    )
+    .await;
     Ok(Json(serde_json::json!(row)))
 }
 

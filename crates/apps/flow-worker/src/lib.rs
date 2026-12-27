@@ -150,6 +150,7 @@ async fn execute_claimed_run(
             let usage = fresh
                 .as_ref()
                 .map_or(&run.usage_totals, |r| &r.usage_totals);
+            let err_text = err.to_string();
             let _ = engine
                 .storage()
                 .runs()
@@ -160,9 +161,33 @@ async fn execute_claimed_run(
                     flow_protocol::RunStatus::Failed,
                     vars,
                     usage,
-                    Some(&err.to_string()),
+                    Some(&err_text),
                 )
                 .await;
+            let fail_outcome = flow_engine::EngineOutcome {
+                status: flow_protocol::RunStatus::Failed,
+                usage: serde_json::from_value(usage.clone()).unwrap_or_default(),
+                error: Some(err_text),
+            };
+            post_run::handle_post_run(&engine, &run, &fail_outcome).await;
+            if let Some(issue_id) = run.issue_id {
+                let _ = engine
+                    .storage()
+                    .issues()
+                    .update(
+                        issue_id,
+                        None,
+                        None,
+                        Some("blocked"),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+            }
         }
     }
 
@@ -180,7 +205,8 @@ pub async fn run_worker_with_shutdown(
         artifact_root_dir: cfg.artifact_root_dir.clone(),
     })
     .await?;
-    let vault = CredentialVault::from_passphrase_or_hex(&cfg.master_key, 1).ok();
+    // 主密钥非法必须启动即失败，严禁静默降级为无凭据库导致后续节点误报。
+    let vault = Some(CredentialVault::from_passphrase_or_hex(&cfg.master_key, 1)?);
 
     let engine = WorkflowEngine::new(
         storage.clone(),
@@ -328,6 +354,11 @@ pub async fn run_worker_with_shutdown(
                 _ = sched_cancel.cancelled() => break,
                 _ = tick.tick() => {
                     run_due_schedules(&sched_engine).await;
+                    if let Ok(woken) = sched_engine.storage().triage().wake_due_snoozed(None).await
+                        && woken > 0
+                    {
+                        tracing::info!(woken, "已自动唤醒到期暂缓的分诊条目");
+                    }
                 }
             }
         }
@@ -358,6 +389,20 @@ pub async fn run_worker_with_shutdown(
             .await
         {
             Ok(Some(run)) => {
+                if let Err(err) = storage
+                    .claim_evo()
+                    .record_claim_decision(
+                        run.project_id,
+                        Some(run.id),
+                        &cfg.worker_id,
+                        "claimed",
+                        "lease_acquired",
+                        &serde_json::json!({ "generation": run.execution_generation }),
+                    )
+                    .await
+                {
+                    tracing::warn!(run_id = %run.id, error = %err, "记录认领漏斗决策失败");
+                }
                 let eng = engine.clone();
                 let wid = cfg.worker_id.clone();
                 let sd = shutdown.clone();
@@ -392,9 +437,9 @@ pub async fn run_worker_with_shutdown(
     if !active_runs.is_empty() {
         tracing::info!(
             active = active_runs.len(),
-            "收到停机信号，等待在途 Run 协作收尾（最多 25 秒）"
+            "收到停机信号，等待在途 Run 及 finally_nodes 协作收尾（最多 45 秒）"
         );
-        let _ = tokio::time::timeout(Duration::from_secs(25), async {
+        let _ = tokio::time::timeout(Duration::from_secs(45), async {
             while active_runs.join_next().await.is_some() {}
         })
         .await;

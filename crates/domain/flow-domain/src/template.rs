@@ -23,7 +23,8 @@ pub fn render_str_strict(
     template_src: &str,
     vars: &BTreeMap<String, serde_json::Value>,
 ) -> Result<String, TemplateError> {
-    if !template_src.contains("{{") && !template_src.contains("{%") {
+    if !template_src.contains("{{") && !template_src.contains("{%") && !template_src.contains("{#")
+    {
         return Ok(template_src.to_string());
     }
     let mut env = Environment::new();
@@ -69,6 +70,12 @@ pub fn eval_skip_condition_strict(
     };
     let rendered = if raw.contains("{{") || raw.contains("{%") {
         render_str_strict(raw, vars)?
+    } else if raw.contains("%}") || raw.contains("{#") || raw.contains("#}") {
+        // 防止裸表达式注入模板闭合标签逃逸 {% if ... %}。
+        return Err(TemplateError::Render(minijinja::Error::new(
+            minijinja::ErrorKind::SyntaxError,
+            "skip_condition 裸表达式禁止包含模板标签定界符",
+        )));
     } else {
         // 裸表达式（如 `skip_tests == true`）须经严格 minijinja 条件求值，防止直接作为非空字面量恒为真。
         let wrapped = format!("{{% if {raw} %}}true{{% else %}}false{{% endif %}}");

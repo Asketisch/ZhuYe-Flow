@@ -207,9 +207,15 @@ impl PgStorage {
         }
         .await;
 
-        let _ = client
+        if let Err(err) = client
             .batch_execute("SELECT pg_advisory_unlock(78901234);")
-            .await;
+            .await
+        {
+            tracing::warn!(error = %err, "释放数据库迁移 advisory lock 失败");
+            if res.is_ok() {
+                return Err(StorageError::Backend(format!("释放迁移锁失败: {err}")));
+            }
+        }
         res
     }
 

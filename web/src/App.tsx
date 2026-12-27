@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { clearStoredSession, flowApi } from "./api/client";
 import { flowExtApi } from "./api/clientExt";
+import { subscribeProjectEvents } from "./api/projectEvents";
 import { CommandPalette } from "./components/CommandPalette";
 import { QuickAccessWizard } from "./components/QuickAccessWizard";
 import {
@@ -94,6 +95,11 @@ export function App() {
     initialRoute?.tab === "sandboxes" ? initialRoute.resourceId ?? null : null,
   );
   const [importedToml, setImportedToml] = useState<{ nonce: number; toml: string } | null>(null);
+  const [issuesInitialView, setIssuesInitialView] = useState<{
+    mode: "list" | "kanban" | "triage" | "cycles";
+    nonce: number;
+  } | null>(null);
+  const [projectEventSeq, setProjectEventSeq] = useState(0);
 
   const dict = getDict(locale);
 
@@ -172,7 +178,12 @@ export function App() {
         const dest = resolveGoSequence(k);
         if (dest) {
           e.preventDefault();
-          navigate(dest === "triage" ? "issues" : dest);
+          if (dest === "triage") {
+            setIssuesInitialView({ mode: "triage", nonce: Date.now() });
+            navigate("issues");
+          } else {
+            navigate(dest);
+          }
         }
         return;
       }
@@ -189,6 +200,13 @@ export function App() {
       if (pendingGoTimer !== null) window.clearTimeout(pendingGoTimer);
     };
   }, [navigate]);
+
+  useEffect(() => {
+    if (!user || !activeProjectId) return;
+    return subscribeProjectEvents(activeProjectId, () => {
+      setProjectEventSeq((n) => n + 1);
+    });
+  }, [user, activeProjectId]);
 
   const refreshAll = useCallback(
     async (pid = activeProjectId) => {
@@ -641,6 +659,8 @@ export function App() {
               activeProjectId={activeProjectId}
               workflows={workflows}
               repositories={repositories}
+              initialViewMode={issuesInitialView}
+              projectEventSeq={projectEventSeq}
               onOpenRun={(rid) => {
                 navigate("runs", rid);
                 void refreshAll();

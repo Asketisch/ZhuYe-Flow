@@ -299,13 +299,36 @@ node_prompt = "[[mock:output=verified]]"
         .unwrap();
     assert_eq!(bp_res.status(), 200);
 
+    let plan_lock = d1["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["node_id"] == "plan" && a["status"] == "pending")
+        .unwrap()["lock_version"]
+        .as_i64()
+        .unwrap();
+
+    let missing_lock = client
+        .post(format!("{base}/api/v1/runs/{run_id}/nodes/plan/input"))
+        .bearer_auth(&owner_token)
+        .json(&json!({
+            "action": "submit",
+            "values": { "target_mod": "billing" },
+            "feedback": "缺少锁版本"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_lock.status(), 400);
+
     let submit_res = client
         .post(format!("{base}/api/v1/runs/{run_id}/nodes/plan/input"))
         .bearer_auth(&owner_token)
         .json(&json!({
             "action": "submit",
             "values": { "target_mod": "billing" },
-            "feedback": "按计费模块构建"
+            "feedback": "按计费模块构建",
+            "lock_version": plan_lock
         }))
         .send()
         .await

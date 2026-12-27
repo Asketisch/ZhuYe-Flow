@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { flowExtApi } from "../api/clientExt";
 import { ToolForgeModal } from "./ToolForgeModal";
 import { IconX } from "./ui/Icons";
@@ -24,21 +24,33 @@ export function ToolHubPanel({ dict, activeProjectId, mode, onOpenRun, onRefresh
   const [tools, setTools] = useState<ToolHubToolItem[]>([]);
   const [requests, setRequests] = useState<CapabilityRequestItem[]>([]);
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [runtimeFilter, setRuntimeFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [forgeOpen, setForgeOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
+  const seqRef = useRef(0);
 
   const [detailTool, setDetailTool] = useState<ToolHubToolItem | null>(null);
   const [detailVersions, setDetailVersions] = useState<ToolHubVersionItem[]>([]);
   const [policy, setPolicy] = useState<ToolHubGovernancePolicy | null>(null);
   const [policyOpen, setPolicyOpen] = useState(false);
 
-  async function loadData() {
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(query.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  const loadData = useCallback(async () => {
+    const reqId = ++seqRef.current;
+    setLoading(true);
+    setLoadErr(null);
     try {
       const [tRes, rRes] = await Promise.all([
         flowExtApi.listToolHubTools({
           project_id: activeProjectId,
-          q: query.trim() || undefined,
+          q: debouncedQuery || undefined,
           runtime_kind: runtimeFilter || undefined,
           status: statusFilter || undefined,
         }),
@@ -46,24 +58,34 @@ export function ToolHubPanel({ dict, activeProjectId, mode, onOpenRun, onRefresh
           .listCapabilityRequests({ project_id: activeProjectId })
           .catch(() => ({ items: [] })),
       ]);
+      if (reqId !== seqRef.current) return;
       setTools(tRes.items);
       setRequests(rRes.items);
       if (activeProjectId) {
         void flowExtApi
           .getProjectToolHubPolicy(activeProjectId)
-          .then(setPolicy)
-          .catch(() => setPolicy(null));
+          .then((p) => {
+            if (reqId === seqRef.current) setPolicy(p);
+          })
+          .catch(() => {
+            if (reqId === seqRef.current) setPolicy(null);
+          });
       } else {
         setPolicy(null);
       }
     } catch (e) {
-      ui.error(e instanceof Error ? e.message : String(e));
+      if (reqId !== seqRef.current) return;
+      const msg = e instanceof Error ? e.message : String(e);
+      setLoadErr(msg);
+      ui.error(msg);
+    } finally {
+      if (reqId === seqRef.current) setLoading(false);
     }
-  }
+  }, [activeProjectId, debouncedQuery, runtimeFilter, statusFilter, ui]);
 
   useEffect(() => {
     void loadData();
-  }, [activeProjectId, query, runtimeFilter, statusFilter]);
+  }, [loadData]);
 
   async function openToolDetail(tool: ToolHubToolItem) {
     try {
@@ -72,6 +94,41 @@ export function ToolHubPanel({ dict, activeProjectId, mode, onOpenRun, onRefresh
       setDetailVersions(res.versions);
     } catch (e) {
       ui.error(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function handleDeprecate(tool: ToolHubToolItem) {
+    const ok = await ui.confirm({
+      title: dict.toolHubDeprecate,
+      message: `确定废弃工具「${tool.key}」？已引用该工具的流程运行前将受影响。`,
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await flowExtApi.deprecateToolHubTool(tool.id);
+      ui.info(`已废弃 ${tool.key}`);
+      await loadData();
+    } catch (e) {
+      ui.error(String(e));
+    }
+  }
+
+  async function handleRollback(tool: ToolHubToolItem, version: string) {
+    const ok = await ui.confirm({
+      title: dict.toolHubRollback,
+      message: `确定将工具「${tool.key}」回滚至 v${version}？`,
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await flowExtApi.rollbackToolHubTool(tool.id, version);
+      const refreshed = await flowExtApi.getToolHubTool(tool.id);
+      setDetailTool(refreshed.tool);
+      setDetailVersions(refreshed.versions);
+      ui.success(`已回滚至 v${version}`);
+      await loadData();
+    } catch (e) {
+      ui.error(String(e));
     }
   }
 
@@ -89,6 +146,12 @@ export function ToolHubPanel({ dict, activeProjectId, mode, onOpenRun, onRefresh
 
   return (
     <div style={{ display: "grid", gap: "0.85rem" }}>
+      {loadErr && (
+        <div className="zf-card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", color: "var(--status-danger)", fontSize: "0.82rem" }}>
+          <span>加载失败：{loadErr}</span>
+          <button type="button" className="zf-btn" onClick={() => void loadData()}>重试</button>
+        </div>
+      )}
       <div
         className="zf-card"
         style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}
@@ -103,6 +166,7 @@ export function ToolHubPanel({ dict, activeProjectId, mode, onOpenRun, onRefresh
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="搜索工具 Key / 名称 / 描述..."
               />
+              {loading && <span style={{ fontSize: "0.74rem", color: "var(--text-muted)" }}>{dict.loading}</span>}
               <select
                 className="zf-select"
                 style={{ width: "auto" }}
@@ -256,15 +320,7 @@ export function ToolHubPanel({ dict, activeProjectId, mode, onOpenRun, onRefresh
                 {tool.status === "published" && !tool.is_builtin && (
                   <button
                     className="zf-btn"
-                    onClick={() =>
-                      void flowExtApi
-                        .deprecateToolHubTool(tool.id)
-                        .then(() => {
-                          ui.info(`已废弃 ${tool.key}`);
-                          return loadData();
-                        })
-                        .catch((e) => ui.error(String(e)))
-                    }
+                    onClick={() => void handleDeprecate(tool)}
                   >
                     {dict.toolHubDeprecate}
                   </button>
@@ -374,16 +430,7 @@ export function ToolHubPanel({ dict, activeProjectId, mode, onOpenRun, onRefresh
                   {detailTool.published_version !== ver.version && (
                     <button
                       className="zf-btn"
-                      onClick={() =>
-                        void flowExtApi
-                          .rollbackToolHubTool(detailTool.id, ver.version)
-                          .then((updated) => {
-                            setDetailTool(updated);
-                            ui.success(`已回滚至 v${ver.version}`);
-                            return loadData();
-                          })
-                          .catch((e) => ui.error(String(e)))
-                      }
+                      onClick={() => void handleRollback(detailTool, ver.version)}
                     >
                       {dict.toolHubRollback}
                     </button>

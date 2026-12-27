@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flow_protocol::{
-    AgentRoleSpec, CapabilityExtensionPolicy, CapabilityRequestPayload, NodeKind, PreflightIssue,
-    ToolHubGovernancePolicy, ToolHubSpec, ToolRuntimeKind, ToolRuntimeSpec, WorkflowIr,
+    AgentRoleSpec, CapabilityExtensionPolicy, CapabilityRequestPayload, ToolHubGovernancePolicy,
+    ToolHubSpec, ToolRuntimeKind, ToolRuntimeSpec,
 };
 use minijinja::{Environment, UndefinedBehavior};
 
@@ -187,8 +187,23 @@ pub fn validate_toolhub_spec(
             }
             if url_template.trim().is_empty() {
                 errors.push("HttpTemplate 的 url_template 不能为空".to_string());
-            } else if let Err(e) = validate_strict_jinja_template("url_template", url_template) {
-                errors.push(e);
+            } else {
+                if let Err(e) = validate_strict_jinja_template("url_template", url_template) {
+                    errors.push(e);
+                }
+                let url_trim = url_template.trim();
+                if !url_trim.starts_with("http://") && !url_trim.starts_with("https://") {
+                    errors.push(
+                        "HttpTemplate 的 url_template 必须以 http:// 或 https:// 开头".to_string(),
+                    );
+                } else if !url_trim.contains("{{")
+                    && !url_trim.contains("{%")
+                    && let Err(e) = crate::outbound::validate_outbound_url_static(url_trim, false)
+                {
+                    errors.push(format!(
+                        "HttpTemplate url_template 未通过静态 SSRF 检查: {e}"
+                    ));
+                }
             }
             scan_static_security_patterns("url_template", url_template, &mut errors);
             for (hk, hv) in headers_template {
@@ -198,6 +213,11 @@ pub fn validate_toolhub_spec(
                 scan_static_security_patterns(&format!("header:{hk}"), hv, &mut errors);
             }
             if let Some(body) = body_template {
+                crate::toolhub_validation_extra::validate_json_jinja_templates(
+                    "body_template",
+                    body,
+                    &mut errors,
+                );
                 let raw = serde_json::to_string(body).unwrap_or_default();
                 scan_static_security_patterns("body_template", &raw, &mut errors);
             }
@@ -233,6 +253,11 @@ pub fn validate_toolhub_spec(
                         spec.key
                     ));
                 }
+                crate::toolhub_validation_extra::validate_json_jinja_templates(
+                    &format!("steps.{}.input_template", st.id),
+                    &st.input_template,
+                    &mut errors,
+                );
             }
             checks.push("composite_template_validated".to_string());
         }
@@ -255,8 +280,10 @@ pub fn validate_toolhub_spec(
             if policy.is_some_and(|p| !p.allow_wasm) {
                 errors.push("当前项目 ToolHub 治理策略已禁用 WASM 组件工具".to_string());
             }
-            if artifact_uri.trim().is_empty() {
-                errors.push("WASM 工具必须指定 artifact_uri".to_string());
+            if let Err(e) =
+                crate::toolhub_validation_extra::validate_wasm_artifact_uri(artifact_uri)
+            {
+                errors.push(e);
             }
             let hash = sha256.trim();
             if hash.len() != 64 || !hash.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
@@ -356,6 +383,13 @@ pub fn evaluate_capability_request_guard(
             "项目治理策略已禁用 WASM 工具，请改选 script / composite / http_template".to_string(),
         );
     }
+    if input.request.suggested_runtime == Some(ToolRuntimeKind::HttpTemplate)
+        && !input.governance.allow_network_tools
+    {
+        return CapabilityGuardOutcome::Reject(
+            "项目治理策略已禁用 HTTP 网络工具，请改选 script / composite / wasm".to_string(),
+        );
+    }
     if input.existing_requests_in_run >= input.policy.max_requests_per_run.max(1) {
         return CapabilityGuardOutcome::Reject(format!(
             "单次 Run 触发动态能力扩展次数已达上限（{}/{}）",
@@ -411,76 +445,4 @@ pub fn resolve_bound_toolhub_specs(
         .collect()
 }
 
-/// 预检工作流显式引用的 ToolHub 工具与凭据是否就绪（不阻断动态按需扩展，仅核查静态显式绑定）。
-pub fn check_toolhub_preflight(
-    ir: &WorkflowIr,
-    available_tools: &BTreeMap<String, ToolHubSpec>,
-    available_credentials: &BTreeSet<String>,
-) -> Vec<PreflightIssue> {
-    let mut issues = Vec::new();
-    for node in ir
-        .nodes
-        .iter()
-        .chain(ir.finally_nodes.iter())
-        .filter(|n| n.enabled)
-    {
-        match &node.kind {
-            NodeKind::Task { executor } if executor == "toolhub" => {
-                if let Some(key) = node
-                    .config
-                    .get("tool_key")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && !s.contains("{{"))
-                {
-                    if let Some(spec) = available_tools.get(key) {
-                        for sec in &spec.required_secrets {
-                            if !available_credentials.contains(sec) {
-                                issues.push(PreflightIssue::simple(
-                                    "warning",
-                                    sec.clone(),
-                                    Some(node.id.clone()),
-                                    format!(
-                                        "ToolHub 工具 '{key}' 声明的凭据 '{sec}' 未在当前可用凭据中命中"
-                                    ),
-                                ));
-                            }
-                        }
-                    } else {
-                        issues.push(PreflightIssue::simple(
-                            "error",
-                            key.to_string(),
-                            Some(node.id.clone()),
-                            format!(
-                                "节点 '{}' 引用的 ToolHub 工具 '{key}' 未在项目/平台目录中发布",
-                                node.id
-                            ),
-                        ));
-                    }
-                }
-            }
-            NodeKind::Agent { toolhub_tools, .. } => {
-                for sel in toolhub_tools {
-                    let s = sel.trim();
-                    if s.is_empty() || s == "*" || s.starts_with("tag:") {
-                        continue;
-                    }
-                    let key = s.split('@').next().unwrap_or(s).trim();
-                    if !available_tools.contains_key(key) {
-                        issues.push(PreflightIssue::simple(
-                            "warning",
-                            key.to_string(),
-                            Some(node.id.clone()),
-                            format!(
-                                "Agent 节点 '{}' 显式引用的 ToolHub 工具 '{key}' 尚未发布",
-                                node.id
-                            ),
-                        ));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    issues
-}
+pub use crate::toolhub_validation_extra::check_toolhub_preflight;

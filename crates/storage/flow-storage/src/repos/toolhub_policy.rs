@@ -86,4 +86,26 @@ impl ToolHubRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         self.get_policy(project_id).await
     }
+
+    /// 累加工具调用计数与成功计数。
+    pub async fn record_invocation(
+        &self,
+        tool_id: Uuid,
+        succeeded: bool,
+    ) -> Result<(), StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let inc_ok: i64 = if succeeded { 1 } else { 0 };
+        client
+            .execute(
+                "UPDATE toolhub_tools SET usage_count = usage_count + 1, success_count = success_count + $2 WHERE id = $1",
+                &[&tool_id, &inc_ok],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(())
+    }
 }

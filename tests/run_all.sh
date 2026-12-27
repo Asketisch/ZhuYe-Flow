@@ -16,13 +16,13 @@ run_static() {
 
 run_backend() {
   echo "==> [backend] workspace clippy 与 Rust 单元测试"
-  cargo clippy --workspace --all-targets
+  cargo clippy --workspace --all-targets -- -D warnings
   ZHUYE_MODEL=mock cargo test --workspace --lib
 }
 
 run_integration() {
   echo "==> [integration] PostgreSQL + Engine + API/Worker + External CLI E2E"
-  ZHUYE_MODEL=mock cargo test --workspace
+  ZHUYE_MODEL=mock ZHUYE_FLOW_ALLOW_HOST_UNSANDBOXED_EXEC=1 cargo test --workspace
 }
 
 run_security() {
@@ -30,9 +30,10 @@ run_security() {
   cargo test -p flow-domain -- rbac vault sanitize outbound security
   cargo test -p flow-storage --lib blob_store
   cargo test -p flow-nodes --lib http
-  cargo test -p flow-harness --test external_harness_e2e
+  ZHUYE_FLOW_ALLOW_HOST_UNSANDBOXED_EXEC=1 cargo test -p flow-harness --test external_harness_e2e
   cargo test -p zhuye-flow --test security_rbac_matrix_e2e
   cargo test -p zhuye-flow --test security_rbac_matrix_ext_e2e
+  cargo test -p zhuye-flow --test security_rbac_matrix_roadmap_e2e
 }
 
 run_frontend() {

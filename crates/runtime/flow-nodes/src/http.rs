@@ -143,7 +143,7 @@ impl NodeExecutor for HttpExecutor {
 
             let (_, host, _) =
                 flow_domain::parse_http_url_authority(url).map_err(NodeError::Execution)?;
-            // 将 DNS 校验结果固定至本次请求客户端，阻断 TOCTOU DNS 重绑定攻击。
+            // 将 DNS 校验结果固定至本次请求客户端，阻断 TOCTOU DNS 重绑定攻击；构建失败时禁止降级到未固定客户端。
             let req_client = if pinned_addrs.is_empty() {
                 self.client.clone()
             } else {
@@ -151,7 +151,9 @@ impl NodeExecutor for HttpExecutor {
                     .redirect(reqwest::redirect::Policy::none())
                     .resolve_to_addrs(&host, &pinned_addrs)
                     .build()
-                    .unwrap_or_else(|_| self.client.clone())
+                    .map_err(|e| {
+                        NodeError::Execution(format!("构建 DNS 固定 HTTP 客户端失败: {e}"))
+                    })?
             };
 
             let mut req = req_client.request(method, url).timeout(timeout);

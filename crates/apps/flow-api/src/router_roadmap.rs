@@ -5,11 +5,18 @@ use axum::Router;
 use axum::routing::{delete, get, patch, post, put};
 
 use crate::AppState;
-use crate::routes::{activity_backlinks, pm_roadmap, run_fork_ops, studio_debug_ops};
+use crate::routes::{
+    activity_backlinks, pm_roadmap, pm_roadmap_views, project_events, run_fork_ops,
+    studio_debug_ops,
+};
 
 /// 挂载多态指派、看板交接、Cycles/Modules、线程化评论/反向引用、Pin/Fork/交接与 RSI 漏斗路由。
 pub fn mount_roadmap_routes(router: Router<AppState>) -> Router<AppState> {
     router
+        .route(
+            "/projects/{id}/events",
+            get(project_events::stream_project_events),
+        )
         // P1-1 多态指派、看板交接规则与自唤醒
         .route("/issues/{id}/assign-actor", put(pm_roadmap::assign_actor))
         .route(
@@ -27,31 +34,55 @@ pub fn mount_roadmap_routes(router: Router<AppState>) -> Router<AppState> {
         // P2-3 Cycles、Modules、Relations、Views 与排期
         .route(
             "/projects/{id}/cycles",
-            get(pm_roadmap::list_cycles).post(pm_roadmap::create_cycle),
+            get(pm_roadmap_views::list_cycles).post(pm_roadmap_views::create_cycle),
+        )
+        .route(
+            "/projects/{id}/cycles/{cycle_id}",
+            delete(pm_roadmap_views::delete_cycle),
         )
         .route(
             "/projects/{id}/cycles/{cycle_id}/issues",
-            post(pm_roadmap::add_issue_to_cycle),
+            post(pm_roadmap_views::add_issue_to_cycle),
+        )
+        .route(
+            "/projects/{id}/cycles/{cycle_id}/issues/{issue_id}",
+            delete(pm_roadmap_views::remove_issue_from_cycle),
         )
         .route(
             "/projects/{id}/modules",
-            get(pm_roadmap::list_modules).post(pm_roadmap::create_module),
+            get(pm_roadmap_views::list_modules).post(pm_roadmap_views::create_module),
+        )
+        .route(
+            "/projects/{id}/modules/{module_id}",
+            delete(pm_roadmap_views::delete_module),
         )
         .route(
             "/projects/{id}/modules/{module_id}/issues",
-            post(pm_roadmap::add_issue_to_module),
+            post(pm_roadmap_views::add_issue_to_module),
+        )
+        .route(
+            "/projects/{id}/modules/{module_id}/issues/{issue_id}",
+            delete(pm_roadmap_views::remove_issue_from_module),
         )
         .route(
             "/projects/{id}/issue-relations",
-            get(pm_roadmap::list_relations).post(pm_roadmap::create_relation),
+            get(pm_roadmap_views::list_relations).post(pm_roadmap_views::create_relation),
+        )
+        .route(
+            "/projects/{id}/issue-relations/{relation_id}",
+            delete(pm_roadmap_views::delete_relation),
         )
         .route(
             "/projects/{id}/issue-views",
-            get(pm_roadmap::list_views).post(pm_roadmap::create_view),
+            get(pm_roadmap_views::list_views).post(pm_roadmap_views::create_view),
+        )
+        .route(
+            "/projects/{id}/issue-views/{view_id}",
+            delete(pm_roadmap_views::delete_view),
         )
         .route(
             "/issues/{id}/schedule",
-            patch(pm_roadmap::update_issue_schedule),
+            patch(pm_roadmap_views::update_issue_schedule),
         )
         // P1-5 线程化评论分层、活动流与反向引用
         .route(

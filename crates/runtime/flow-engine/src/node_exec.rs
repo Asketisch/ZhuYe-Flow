@@ -7,8 +7,8 @@ use std::path::Path;
 use flow_domain::{redact_json_value, render_str_strict, resolve_node_scope};
 use flow_nodes::{ActiveSandbox, NodeError, NodeOutput, NodeRunContext};
 use flow_protocol::{
-    FlowEvent, FlowEventCategory, GateDecision, GateResult, InputFieldSpec, InteractionKind,
-    InteractionPhase, NodeKind, NodeRunStatus, NodeSpec, TokenUsage, WorkflowSnapshot,
+    FlowEvent, FlowEventCategory, GateDecision, GateResult, InteractionKind, NodeKind,
+    NodeRunStatus, NodeSpec, TokenUsage, WorkflowSnapshot,
 };
 use flow_storage::RunRow;
 use serde_json::{Value, json};
@@ -32,85 +32,7 @@ pub struct SingleNodeOutcome {
     pub git_head_sha: Option<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn create_pending_interaction_outcome(
-    engine: &WorkflowEngine,
-    run: &RunRow,
-    node_id: &str,
-    kind: InteractionKind,
-    prompt: &str,
-    assignees: Value,
-    input_schema: &[InputFieldSpec],
-    reject_to: Option<&str>,
-    outputs: BTreeMap<String, Value>,
-    promoted: BTreeMap<String, Value>,
-    gate_result: Option<GateResult>,
-    usage: TokenUsage,
-    artifacts_json: BTreeMap<String, Value>,
-    git_head_sha: Option<String>,
-    attempt: i32,
-) -> Result<SingleNodeOutcome, EngineError> {
-    let schema_json = json!(input_schema);
-    let approval = engine
-        .storage()
-        .approvals()
-        .create_interaction(
-            run.id,
-            run.project_id,
-            node_id,
-            kind,
-            InteractionPhase::During,
-            prompt,
-            assignees,
-            schema_json.clone(),
-            reject_to,
-            attempt,
-        )
-        .await?;
-
-    let event_type = if kind == InteractionKind::Input {
-        "node.waiting_input"
-    } else {
-        "approval.requested"
-    };
-    emit_flow_event(
-        engine.storage(),
-        run.id,
-        Some(node_id),
-        FlowEventCategory::Control,
-        event_type,
-        json!({
-            "approval_id": approval.id,
-            "interaction_id": approval.id,
-            "kind": kind.as_str(),
-            "phase": "during",
-            "prompt": prompt,
-            "reject_to": reject_to,
-            "input_schema": schema_json,
-        }),
-    )
-    .await;
-
-    let mut out_map = outputs;
-    out_map.insert("approval_id".to_string(), json!(approval.id));
-
-    let status = if kind == InteractionKind::Input {
-        NodeRunStatus::WaitingInput
-    } else {
-        NodeRunStatus::WaitingApproval
-    };
-
-    Ok(SingleNodeOutcome {
-        status,
-        outputs: out_map,
-        promoted,
-        gate_result,
-        usage,
-        error: None,
-        artifacts_json,
-        git_head_sha,
-    })
-}
+use crate::node_exec_interact::create_pending_interaction_outcome;
 
 /// 执行单个工作流节点（含严格模板校验、自动重试、审批/等待输入创建、子工作流嵌套与产物持久化）。
 #[allow(clippy::too_many_arguments)]
@@ -313,7 +235,20 @@ pub async fn run_node_attempt(
             cancel: cancel.clone(),
         };
 
-        let res = executor.execute(node, ctx).await;
+        let exec_fut = executor.execute(node, ctx);
+        let res = if let Some(secs) = node.policy.timeout_secs.filter(|s| *s > 0) {
+            let cap = std::time::Duration::from_secs(secs.min(3600));
+            match tokio::time::timeout(cap, exec_fut).await {
+                Ok(r) => r,
+                Err(_) => Err(NodeError::Execution(format!(
+                    "节点 `{}` 执行超时（>{}s）",
+                    node.id,
+                    cap.as_secs()
+                ))),
+            }
+        } else {
+            exec_fut.await
+        };
         let _ = fwd_handle.await;
 
         match res {
@@ -337,15 +272,31 @@ pub async fn run_node_attempt(
             Err(err) => {
                 last_err = Some(err.to_string());
                 if retry_idx + 1 < max_attempts {
+                    let backoff_ms = (200u64.saturating_mul(1u64 << retry_idx.min(4))).min(2_000);
                     emit_flow_event(
                         engine.storage(),
                         run.id,
                         Some(&node.id),
                         FlowEventCategory::Lifecycle,
                         "node.retrying",
-                        json!({ "retry": retry_idx + 1, "max_retries": node.policy.max_retries, "error": last_err }),
+                        json!({ "retry": retry_idx + 1, "max_retries": node.policy.max_retries, "backoff_ms": backoff_ms, "error": last_err }),
                     )
                     .await;
+                    tokio::select! {
+                        _ = cancel.cancelled() => {
+                            return Ok(SingleNodeOutcome {
+                                status: NodeRunStatus::Cancelled,
+                                outputs: BTreeMap::new(),
+                                promoted: BTreeMap::new(),
+                                gate_result: None,
+                                usage: total_usage,
+                                error: Some("节点重试等待被取消".to_string()),
+                                artifacts_json: BTreeMap::new(),
+                                git_head_sha,
+                            });
+                        }
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)) => {}
+                    }
                 }
             }
         }

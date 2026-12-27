@@ -95,13 +95,7 @@ impl CapabilityRequestsRepo {
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let sql = format!(
-            r#"
-            INSERT INTO capability_requests (
-                id, project_id, origin_run_id, origin_node_id, origin_attempt,
-                mode, status, title, desired_tool_key, request_payload, created_by
-            ) VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8,$9,$10)
-            RETURNING {CAP_COLS}
-            "#
+            "INSERT INTO capability_requests (id, project_id, origin_run_id, origin_node_id, origin_attempt, mode, status, title, desired_tool_key, request_payload, created_by) VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8,$9,$10) RETURNING {CAP_COLS}"
         );
         let row = client
             .query_one(
@@ -336,10 +330,15 @@ impl CapabilityRequestsRepo {
             serde_json::to_value(&snap).map_err(|e| StorageError::Backend(e.to_string()))?;
 
         let raw_vars: Value = cur.get("variables");
-        let mut vars_map: BTreeMap<String, Value> = raw_vars
-            .as_object()
-            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-            .unwrap_or_default();
+        let mut vars_map: BTreeMap<String, Value> = match raw_vars {
+            Value::Object(m) => m.into_iter().collect(),
+            Value::Null => BTreeMap::new(),
+            _ => {
+                return Err(StorageError::Backend(
+                    "原 Run variables 字段不是 JSON 对象，拒绝静默清空".to_string(),
+                ));
+            }
+        };
 
         let dyn_slot = vars_map
             .entry("_dynamic_tools".to_string())
@@ -364,16 +363,20 @@ impl CapabilityRequestsRepo {
         }
         let vars_val = Value::Object(vars_map.into_iter().collect());
 
-        tx.execute(
-            r#"
-            UPDATE node_runs
-            SET status = 'reworked', updated_at = NOW()
-            WHERE run_id = $1 AND node_id = $2 AND status = 'waiting_capability'
-            "#,
-            &[&origin_run_id, &origin_node_id],
-        )
-        .await
-        .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let node_updated = tx
+            .execute(
+                r#"
+                UPDATE node_runs
+                SET status = 'reworked', updated_at = NOW()
+                WHERE run_id = $1 AND node_id = $2 AND status = 'waiting_capability'
+                "#,
+                &[&origin_run_id, &origin_node_id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        if node_updated == 0 {
+            return Ok(false);
+        }
 
         tx.execute(
             r#"
@@ -419,7 +422,7 @@ impl CapabilityRequestsRepo {
 
         let Some(cur) = tx
             .query_opt(
-                "SELECT status FROM runs WHERE id = $1 FOR UPDATE",
+                "SELECT status, project_id FROM runs WHERE id = $1 FOR UPDATE",
                 &[&origin_run_id],
             )
             .await
@@ -428,7 +431,28 @@ impl CapabilityRequestsRepo {
             return Ok(false);
         };
         let status: String = cur.get("status");
+        let run_project_id: Option<Uuid> = cur.get("project_id");
         if status != "waiting_capability" {
+            return Ok(false);
+        }
+        if project_id != run_project_id {
+            return Err(StorageError::InvalidInput(
+                "能力需求回退审批的项目归属与原 Run 不一致".to_string(),
+            ));
+        }
+
+        let node_updated = tx
+            .execute(
+                r#"
+                UPDATE node_runs
+                SET status = 'waiting_approval', interaction_phase = 'during', updated_at = NOW()
+                WHERE run_id = $1 AND node_id = $2 AND status = 'waiting_capability'
+                "#,
+                &[&origin_run_id, &origin_node_id],
+            )
+            .await
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        if node_updated == 0 {
             return Ok(false);
         }
 
@@ -445,24 +469,13 @@ impl CapabilityRequestsRepo {
             &[
                 &approval_id,
                 &origin_run_id,
-                &project_id,
+                &run_project_id,
                 &origin_node_id,
                 &prompt,
                 &assignees,
                 &empty_schema,
                 &attempt.max(1),
             ],
-        )
-        .await
-        .map_err(|e| StorageError::Backend(e.to_string()))?;
-
-        tx.execute(
-            r#"
-            UPDATE node_runs
-            SET status = 'waiting_approval', interaction_phase = 'during', updated_at = NOW()
-            WHERE run_id = $1 AND node_id = $2 AND status = 'waiting_capability'
-            "#,
-            &[&origin_run_id, &origin_node_id],
         )
         .await
         .map_err(|e| StorageError::Backend(e.to_string()))?;

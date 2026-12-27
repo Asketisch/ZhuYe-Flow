@@ -7,11 +7,15 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// 从目标节点向上回溯计算需要重跑的脏节点起始集，遇到已被 Pin 钉住的节点立即截断。
+/// 若目标节点不存在则返回空集合。
 pub fn compute_partial_execution_set(
     ir: &WorkflowIr,
     target_node_id: &str,
     pinned_nodes: &BTreeSet<String>,
 ) -> Vec<String> {
+    if !ir.nodes.iter().any(|n| n.id == target_node_id) {
+        return Vec::new();
+    }
     let edges = crate::graph::resolve_effective_edges(ir);
     let mut visited = BTreeSet::new();
     let mut queue = VecDeque::new();
@@ -19,10 +23,6 @@ pub fn compute_partial_execution_set(
 
     while let Some(cur) = queue.pop_front() {
         if !visited.insert(cur.clone()) {
-            continue;
-        }
-        if pinned_nodes.contains(&cur) && cur != target_node_id {
-            // 已被 Pin 钉住的上游节点视为 clean，终止向上回溯。
             continue;
         }
         for e in &edges {
@@ -34,15 +34,17 @@ pub fn compute_partial_execution_set(
     visited.into_iter().collect()
 }
 
-/// 对运行状态变量计算确定性 SHA-256 哈希（键已按 `BTreeMap` 字典序固定）。
+/// 对运行状态变量计算确定性 SHA-256 哈希（键已按 `BTreeMap` 字典序固定，并采用长度前缀防止拼接碰撞）。
 pub fn hash_checkpoint_state(vars: &BTreeMap<String, Value>) -> String {
     let mut hasher = Sha256::new();
+    hasher.update((vars.len() as u64).to_be_bytes());
     for (k, v) in vars {
-        hasher.update(k.as_bytes());
-        hasher.update(b"=");
+        let kb = k.as_bytes();
+        hasher.update((kb.len() as u64).to_be_bytes());
+        hasher.update(kb);
         let encoded = serde_json::to_vec(v).unwrap_or_default();
+        hasher.update((encoded.len() as u64).to_be_bytes());
         hasher.update(&encoded);
-        hasher.update(b";");
     }
     let digest = hasher.finalize();
     let mut out = String::with_capacity(digest.len() * 2);

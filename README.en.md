@@ -37,26 +37,27 @@ pnpm --dir web install && pnpm --dir web build
 cargo run -p zhuye-flow -- all --static-dir web/dist
 ```
 
-Open `http://localhost:8090` in your browser; the first registered user automatically becomes `platform_admin`.
+Open `http://localhost:8090` in your browser. By default `ZHUYE_FLOW_ALLOW_SIGNUP` is `false` (fail-closed); run `zhuye-flow bootstrap-admin` to create the initial `platform_admin` account.
 
 ### Docker Compose Deployment
 
-Use the one-click deployment script (initializes `.env`, builds images, runs explicit migrations & seeds blueprints):
+Use the one-click deployment script (creates `0600` `.env`, builds split non-root API and Worker images, runs explicit migrations & seeds blueprints):
 
 ```bash
-./deploy.sh build        # Build Docker image
+./deploy.sh build        # Build Docker images (api / worker / sandbox)
 ./deploy.sh start        # Build if missing, migrate, seed blueprints, and start all services
-./deploy.sh status       # Show service status and probe /healthz
-./deploy.sh stop         # Stop service containers (add --clean to remove volumes & local image)
+./deploy.sh status       # Show service status and probe /readyz
+./deploy.sh stop         # Stop service containers (add --clean to remove volumes & local images)
 ```
 
 Or run manually step by step:
 
 ```bash
 cp .env.example .env
-docker compose build
+# Edit .env and set strong random POSTGRES_PASSWORD / ZHUYE_FLOW_MASTER_KEY / ZHUYE_FLOW_JWT_SECRET
+docker compose build api worker
 docker compose up -d postgres
-docker compose run --rm api zhuye-flow migrate
+docker compose run --rm migrate
 docker compose run --rm api zhuye-flow seed-blueprints --templates-dir /app/templates
 docker compose up -d api worker
 ```
@@ -65,6 +66,7 @@ docker compose up -d api worker
 
 ```bash
 make check
+make clippy
 make test
 python3 tests/runner.py run --suite pr
 python3 tests/runner.py run --suite main
@@ -74,6 +76,7 @@ python3 tests/runner.py run --suite release
 ## Documentation
 
 - [Architecture Overview](docs/architecture.en.md) · [系统架构详解](docs/architecture.md)
+- [ToolHub & Tool-Forge](docs/toolhub.en.md) · [ToolHub 与动态能力扩展](docs/toolhub.md)
 - [Contributor & Agent Guide](AGENTS.md)
 
 ## License

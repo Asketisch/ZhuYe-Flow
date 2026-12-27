@@ -379,12 +379,19 @@ pub fn build_router(state: AppState) -> Router {
 
     let mut router = Router::new()
         .route("/healthz", get(healthz))
+        .route("/livez", get(routes::observability::livez))
+        .route("/readyz", get(routes::observability::readyz))
+        .route("/metrics", get(routes::observability::metrics))
         .route(
             "/mcp",
             post(routes::mcp_gateway::handle_mcp_rpc).with_state(state.clone()),
         )
         .nest("/api/v1", api)
         .with_state(state.clone())
+        .layer(axum::middleware::from_fn(auth_policy::peer_ip_middleware))
+        .layer(axum::middleware::from_fn(
+            routes::observability::metrics_middleware,
+        ))
         .layer(cors);
 
     if let Some(dir) = &state.config.static_dir {
@@ -418,9 +425,12 @@ where
         vault,
         config: cfg,
     });
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await?;
     Ok(())
 }
 

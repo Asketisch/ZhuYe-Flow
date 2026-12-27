@@ -77,6 +77,35 @@ def check_workspace_layering() -> list[str]:
     if "flow-api" in worker_deps:
         errors.append("flow-worker 禁止依赖 flow-api")
 
+    gate_cargo = tomllib.loads(
+        (ROOT / "crates/apps/flow-gate-mcp/Cargo.toml").read_text(encoding="utf-8")
+    )
+    gate_deps = set(gate_cargo.get("dependencies", {}).keys()) | set(
+        gate_cargo.get("dev-dependencies", {}).keys()
+    )
+    if {"flow-api", "flow-engine", "flow-storage"} & gate_deps:
+        errors.append("flow-gate-mcp 禁止反向依赖控制面/存储/执行面 crate")
+
+    layer_rules = {
+        "crates/protocol/flow-protocol/Cargo.toml": {
+            "flow-domain", "flow-storage", "flow-harness", "flow-nodes", "flow-engine", "flow-api", "flow-worker",
+        },
+        "crates/domain/flow-domain/Cargo.toml": {
+            "flow-storage", "flow-harness", "flow-nodes", "flow-engine", "flow-api", "flow-worker",
+        },
+        "crates/storage/flow-storage/Cargo.toml": {
+            "flow-harness", "flow-nodes", "flow-engine", "flow-api", "flow-worker",
+        },
+    }
+    for rel_manifest, forbidden in layer_rules.items():
+        data = tomllib.loads((ROOT / rel_manifest).read_text(encoding="utf-8"))
+        deps = set(data.get("dependencies", {}).keys()) | set(
+            data.get("dev-dependencies", {}).keys()
+        )
+        hit = forbidden & deps
+        if hit:
+            errors.append(f"{rel_manifest} 违反分层红线依赖上层 crate: {sorted(hit)}")
+
     return errors
 
 
@@ -103,16 +132,37 @@ def check_clean_naming() -> list[str]:
 
 def check_agents_links() -> list[str]:
     errors: list[str] = []
-    agents = ROOT / "AGENTS.md"
-    if not agents.exists():
+    agents_files = [
+        p for p in ROOT.rglob("AGENTS.md") if not any(part in SCAN_EXCLUDES for part in p.parts)
+    ]
+    if (ROOT / "AGENTS.md") not in agents_files:
         return ["缺少根目录 AGENTS.md"]
-    text = agents.read_text(encoding="utf-8")
-    for match in re.finditer(r"\[[^\]]+\]\(([^)]+)\)", text):
-        target = match.group(1)
-        if target.startswith(("http://", "https://", "#")):
-            continue
-        if not (ROOT / target).exists():
-            errors.append(f"AGENTS.md 链接目标不存在: {target}")
+    for agents in agents_files:
+        text = agents.read_text(encoding="utf-8")
+        for match in re.finditer(r"\[[^\]]+\]\(([^)]+)\)", text):
+            target = match.group(1).split("#", 1)[0]
+            if not target or target.startswith(("http://", "https://", "mailto:", "file://")):
+                continue
+            if not (agents.parent / target).exists():
+                rel = agents.relative_to(ROOT)
+                errors.append(f"{rel} 链接目标不存在: {target}")
+    return errors
+
+
+def check_docs_bilingual_parity() -> list[str]:
+    errors: list[str] = []
+    docs_dir = ROOT / "docs"
+    if not docs_dir.is_dir():
+        return errors
+    for path in docs_dir.glob("*.md"):
+        if path.name.endswith(".en.md"):
+            zh = docs_dir / path.name.replace(".en.md", ".md")
+            if not zh.exists():
+                errors.append(f"docs/{path.name} 缺少对应中文版 {zh.name}")
+        else:
+            en = docs_dir / f"{path.stem}.en.md"
+            if not en.exists():
+                errors.append(f"docs/{path.name} 缺少对应英文版 {en.name}")
     return errors
 
 
@@ -122,13 +172,14 @@ def main() -> int:
     errors.extend(check_workspace_layering())
     errors.extend(check_clean_naming())
     errors.extend(check_agents_links())
+    errors.extend(check_docs_bilingual_parity())
 
     if errors:
         for err in errors:
             print(f"[STATIC FAIL] {err}", file=sys.stderr)
         return 1
 
-    print("[STATIC OK] 行数预算、分层红线、语义独立性与 AGENTS.md 校验全部通过")
+    print("[STATIC OK] 行数预算、分层红线、语义独立性、AGENTS.md 链接与双语文档成对校验全部通过")
     return 0
 
 

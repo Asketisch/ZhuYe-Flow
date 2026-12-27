@@ -101,4 +101,8 @@ pub(crate) const MIGRATIONS: &[(&str, &str)] = &[
         "025_claim_funnel_and_evolution_pins",
         include_str!("../../../../migrations/025_claim_funnel_and_evolution_pins.sql"),
     ),
+    (
+        "026_security_constraints_and_indexes",
+        include_str!("../../../../migrations/026_security_constraints_and_indexes.sql"),
+    ),
 ];

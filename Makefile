@@ -9,7 +9,7 @@ check:
 
 ## clippy: 全 workspace 严格 lint 检查
 clippy:
-	cargo clippy --workspace --all-targets
+	cargo clippy --workspace --all-targets -- -D warnings
 
 ## fmt: 检查 Rust 代码格式
 fmt:
@@ -17,7 +17,7 @@ fmt:
 
 ## test: 运行全部 Rust 测试（离线 mock 模式）
 test:
-	ZHUYE_MODEL=mock cargo test --workspace
+	ZHUYE_MODEL=mock ZHUYE_FLOW_ALLOW_HOST_UNSANDBOXED_EXEC=1 cargo test --workspace
 
 ## build: 以 release 模式编译 zhuye-flow 与 flow-gate-mcp
 build:

@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { flowExtApi } from "../api/clientExt";
 import { IconX } from "./ui/Icons";
 import { useUiFeedback } from "./ui/ToastProvider";
 import type { I18nDict } from "../i18n/translations";
 import type { CapabilityExtensionMode, ToolRuntimeKind } from "../types/flowExt";
+
+const KEBAB_KEY_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 interface Props {
   dict: I18nDict;
@@ -33,9 +35,25 @@ export function ToolForgeModal({
   const [expectedOutput, setExpectedOutput] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !submitting) {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose, submitting]);
+
   async function handleSubmit() {
     if (!title.trim() || !problem.trim()) {
       ui.error("请填写能力需求标题与痛点描述");
+      return;
+    }
+    const cleanKey = desiredKey.trim();
+    if (cleanKey && !KEBAB_KEY_RE.test(cleanKey)) {
+      ui.error("工具 Key 必须为小写 kebab-case（仅限字母、数字与连字符）");
       return;
     }
     setSubmitting(true);
@@ -47,7 +65,7 @@ export function ToolForgeModal({
         mode,
         title: title.trim(),
         problem_statement: problem.trim(),
-        desired_tool_key: desiredKey.trim() || null,
+        desired_tool_key: cleanKey || null,
         suggested_runtime: runtime,
         expected_output: expectedOutput.trim() || undefined,
       });
@@ -64,6 +82,9 @@ export function ToolForgeModal({
   return (
     <div className="zf-modal-backdrop" onClick={onClose}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={dict.toolForgeModalTitle}
         className="zf-card"
         style={{ width: "min(580px, 94vw)", display: "grid", gap: "0.7rem" }}
         onClick={(e) => e.stopPropagation()}

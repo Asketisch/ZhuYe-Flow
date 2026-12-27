@@ -6,6 +6,7 @@
 
 pub mod external;
 mod hook_runner;
+pub mod host_exec;
 pub mod mcp_bridge;
 mod mcp_http;
 pub mod mock;

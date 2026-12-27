@@ -10,6 +10,7 @@ import type {
   IssueModuleItem,
   IssueRelationItem,
   RunCheckpointItem,
+  ThreadedCommentItem,
   WorkflowPinItem,
 } from "../types/flowRoadmap";
 
@@ -35,14 +36,31 @@ export const flowRoadmapApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  deleteHandoffRule: (projectId: string, ruleId: string) =>
+    apiFetch<{ deleted: boolean }>(`/projects/${projectId}/handoff-rules/${ruleId}`, {
+      method: "DELETE",
+    }),
 
-  // Cycles / Modules / Relations
+  // Cycles / Modules / Relations / Views
   listCycles: (projectId: string) =>
     apiFetch<{ items: IssueCycleItem[] }>(`/projects/${projectId}/cycles`),
   createCycle: (projectId: string, payload: { name: string; description?: string; start_date: string; end_date: string }) =>
     apiFetch<IssueCycleItem>(`/projects/${projectId}/cycles`, {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+  deleteCycle: (projectId: string, cycleId: string) =>
+    apiFetch<{ deleted: boolean }>(`/projects/${projectId}/cycles/${cycleId}`, {
+      method: "DELETE",
+    }),
+  addIssueToCycle: (projectId: string, cycleId: string, issueId: string) =>
+    apiFetch<{ ok: boolean }>(`/projects/${projectId}/cycles/${cycleId}/issues`, {
+      method: "POST",
+      body: JSON.stringify({ issue_id: issueId }),
+    }),
+  removeIssueFromCycle: (projectId: string, cycleId: string, issueId: string) =>
+    apiFetch<{ deleted: boolean }>(`/projects/${projectId}/cycles/${cycleId}/issues/${issueId}`, {
+      method: "DELETE",
     }),
   listModules: (projectId: string) =>
     apiFetch<{ items: IssueModuleItem[] }>(`/projects/${projectId}/modules`),
@@ -51,13 +69,43 @@ export const flowRoadmapApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  deleteModule: (projectId: string, moduleId: string) =>
+    apiFetch<{ deleted: boolean }>(`/projects/${projectId}/modules/${moduleId}`, {
+      method: "DELETE",
+    }),
+  addIssueToModule: (projectId: string, moduleId: string, issueId: string) =>
+    apiFetch<{ ok: boolean }>(`/projects/${projectId}/modules/${moduleId}/issues`, {
+      method: "POST",
+      body: JSON.stringify({ issue_id: issueId }),
+    }),
+  removeIssueFromModule: (projectId: string, moduleId: string, issueId: string) =>
+    apiFetch<{ deleted: boolean }>(`/projects/${projectId}/modules/${moduleId}/issues/${issueId}`, {
+      method: "DELETE",
+    }),
   listRelations: (projectId: string) =>
     apiFetch<{ items: IssueRelationItem[] }>(`/projects/${projectId}/issue-relations`),
+  createRelation: (projectId: string, payload: { src_issue_id: string; dst_issue_id: string; relation_type: string }) =>
+    apiFetch<IssueRelationItem>(`/projects/${projectId}/issue-relations`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteRelation: (projectId: string, relationId: string) =>
+    apiFetch<{ deleted: boolean }>(`/projects/${projectId}/issue-relations/${relationId}`, {
+      method: "DELETE",
+    }),
+  deleteView: (projectId: string, viewId: string) =>
+    apiFetch<{ deleted: boolean }>(`/projects/${projectId}/issue-views/${viewId}`, {
+      method: "DELETE",
+    }),
 
   // 线程化评论分层、活动流与反向引用
-  listThreadedComments: (issueId: string, mode: "discussion" | "summary" | "all" = "summary") =>
-    apiFetch<{ items: Array<Record<string, unknown>>; mode: string }>(
-      `/issues/${issueId}/threaded-comments?mode=${encodeURIComponent(mode)}`,
+  listThreadedComments: (
+    issueId: string,
+    mode: "discussion" | "summary" | "all" = "summary",
+    visibility?: "internal" | "external",
+  ) =>
+    apiFetch<{ items: ThreadedCommentItem[]; mode: string }>(
+      `/issues/${issueId}/threaded-comments?mode=${encodeURIComponent(mode)}${visibility ? `&visibility=${encodeURIComponent(visibility)}` : ""}`,
     ),
   addThreadedComment: (
     issueId: string,

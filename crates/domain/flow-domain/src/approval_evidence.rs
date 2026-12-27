@@ -144,28 +144,43 @@ pub fn approval_allows_actor(
     if is_platform_admin || project_role == Some(ProjectRole::Owner) {
         return true;
     }
-    let users: Vec<Uuid> = assignees
-        .get("users")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().and_then(|s| Uuid::parse_str(s).ok()))
-                .collect()
-        })
-        .unwrap_or_default();
-    let roles: Vec<String> = assignees
-        .get("roles")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(|s| s.trim().to_ascii_lowercase()))
+    let mut invalid_users = false;
+    let mut users: Vec<Uuid> = Vec::new();
+    if let Some(raw_users) = assignees.get("users") {
+        let Some(arr) = raw_users.as_array() else {
+            return false;
+        };
+        for item in arr {
+            if let Some(uid) = item.as_str().and_then(|s| Uuid::parse_str(s.trim()).ok()) {
+                users.push(uid);
+            } else {
+                invalid_users = true;
+            }
+        }
+    }
+    let mut invalid_roles = false;
+    let mut roles: Vec<String> = Vec::new();
+    if let Some(raw_roles) = assignees.get("roles") {
+        let Some(arr) = raw_roles.as_array() else {
+            return false;
+        };
+        for item in arr {
+            if let Some(r) = item
+                .as_str()
+                .map(|s| s.trim().to_ascii_lowercase())
                 .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+            {
+                roles.push(r);
+            } else {
+                invalid_roles = true;
+            }
+        }
+    }
 
+    // 修复原因：当 assignees 显式配置了用户或角色但存在非法条目时必须 fail-closed，
+    // 防止 filter_map 吞掉脏数据后落入空列表分支把审批权放开给所有成员。
     if users.is_empty() && roles.is_empty() {
-        return true;
+        return !(invalid_users || invalid_roles);
     }
     if users.contains(&user_id) {
         return true;

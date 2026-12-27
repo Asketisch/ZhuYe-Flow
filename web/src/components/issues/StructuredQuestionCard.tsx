@@ -108,14 +108,14 @@ export function StructuredQuestionCard({ issueId, comment, onAnswered, onError }
           )}
 
           {current && (
-            <div style={{ display: "grid", gap: 6, padding: "0.5rem", background: "var(--bg-subtle)", borderRadius: 6 }}>
-              <div style={{ fontSize: "0.8rem", fontWeight: 600 }}>
+            <fieldset style={{ display: "grid", gap: 6, padding: "0.5rem", background: "var(--bg-subtle)", borderRadius: 6, border: "none", margin: 0 }}>
+              <legend style={{ fontSize: "0.8rem", fontWeight: 600, padding: 0 }}>
                 {current.label} {current.required && <span style={{ color: "var(--status-danger)" }}>*</span>}
-              </div>
+              </legend>
               {current.description && <div style={{ fontSize: "0.73rem", color: "var(--text-muted)" }}>{current.description}</div>}
 
               {current.kind === "single_select" && (
-                <div style={{ display: "grid", gap: 4 }}>
+                <div role="radiogroup" aria-label={current.label} style={{ display: "grid", gap: 4 }}>
                   {(current.options ?? []).map((opt) => (
                     <label key={opt} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.78rem", cursor: "pointer" }}>
                       <input
@@ -162,14 +162,26 @@ export function StructuredQuestionCard({ issueId, comment, onAnswered, onError }
               )}
 
               {current.kind === "boolean" && (
-                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.78rem" }}>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(draft[current.id])}
-                    onChange={(e) => setDraft((p) => ({ ...p, [current.id]: e.target.checked }))}
-                  />
-                  <span>是 / 确认同意</span>
-                </label>
+                <div role="radiogroup" aria-label={current.label} style={{ display: "flex", gap: 14, fontSize: "0.78rem" }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                    <input
+                      type="radio"
+                      name={`q-bool-${comment.id}-${current.id}`}
+                      checked={draft[current.id] === true}
+                      onChange={() => setDraft((p) => ({ ...p, [current.id]: true }))}
+                    />
+                    <span>是 / 确认同意</span>
+                  </label>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                    <input
+                      type="radio"
+                      name={`q-bool-${comment.id}-${current.id}`}
+                      checked={draft[current.id] === false}
+                      onChange={() => setDraft((p) => ({ ...p, [current.id]: false }))}
+                    />
+                    <span>否 / 不采用</span>
+                  </label>
+                </div>
               )}
 
               {current.kind === "text" && (
@@ -181,7 +193,7 @@ export function StructuredQuestionCard({ issueId, comment, onAnswered, onError }
                   onChange={(e) => setDraft((p) => ({ ...p, [current.id]: e.target.value }))}
                 />
               )}
-            </div>
+            </fieldset>
           )}
 
           <input

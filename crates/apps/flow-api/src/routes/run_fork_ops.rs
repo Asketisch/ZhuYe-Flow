@@ -5,6 +5,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use flow_domain::{PosteriorSample, RbacAction, compute_beta_binomial_score};
 use flow_protocol::RunKind;
+use flow_storage::EventBus;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -13,7 +14,6 @@ use crate::AppState;
 use crate::auth::{AuthUser, require_project_permission};
 use crate::authz::require_platform_admin;
 use crate::error::ApiError;
-use crate::routes::runs::{TriggerRunReq, start_workflow_run_internal};
 
 #[derive(Deserialize)]
 pub struct ForkRunReq {
@@ -98,27 +98,109 @@ pub async fn fork_run(
     } else {
         require_platform_admin(&auth)?;
     }
+    crate::auth_policy::enforce_user_write_rate_limit("run_fork", auth.user_id)?;
+    let snap: flow_protocol::WorkflowSnapshot =
+        serde_json::from_value(src.workflow_snapshot.clone())
+            .map_err(|e| ApiError::Internal(format!("源 Run 快照解析失败: {e}")))?;
+    if !snap.workflow.nodes.iter().any(|n| n.id == req.at_node_id) {
+        return Err(ApiError::BadRequest(format!(
+            "分叉节点 `{}` 不存在于源 Run 快照中",
+            req.at_node_id
+        )));
+    }
     let mut inputs = src.inputs.clone();
     if let (Some(dst), Some(patch)) = (inputs.as_object_mut(), req.inputs_override.as_object()) {
         for (k, v) in patch {
             dst.insert(k.clone(), v.clone());
         }
     }
-    let forked = start_workflow_run_internal(
-        &state,
-        &auth,
-        src.workflow_id,
-        TriggerRunReq {
+    let mut vars = src.variables.clone();
+    if let Some(obj) = vars.as_object_mut() {
+        obj.insert("__fork_source_run_id__".to_string(), json!(source_run_id));
+        obj.insert("__fork_at_node_id__".to_string(), json!(req.at_node_id));
+        if let Some(patch) = req.inputs_override.as_object() {
+            for (k, v) in patch {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    // 冻结源 Run 当时的快照与变量（避免读取工作流最新修订导致分叉漂移）。
+    let forked = state
+        .storage
+        .runs()
+        .create_run(
+            src.project_id,
+            src.workflow_id,
+            src.workflow_revision,
+            Some(source_run_id),
+            Some(auth.user_id),
+            src.workflow_snapshot.clone(),
             inputs,
-            skip_preflight: true,
-            repository_id: src.repository_id,
-            base_branch: src.base_branch.clone(),
-            work_branch: None,
-            issue_id: src.issue_id,
-            sandbox_overrides: None,
-        },
-    )
-    .await?;
+            vars.clone(),
+        )
+        .await?;
+    if src.repository_id.is_some() || src.base_branch.is_some() || src.work_branch.is_some() {
+        state
+            .storage
+            .runs()
+            .set_git_context(
+                forked.id,
+                src.repository_id,
+                src.base_branch.as_deref(),
+                None,
+                None,
+            )
+            .await?;
+    }
+    if let Some(iid) = src.issue_id {
+        state.storage.runs().set_issue_id(forked.id, iid).await?;
+    }
+    // 克隆分叉点上游已完成的 node_runs（排除目标节点及其下游重置集），让执行面直接从 at_node_id 续跑。
+    let reset_set = flow_domain::compute_jump_impact(&snap.workflow, &req.at_node_id);
+    let src_nodes = state.storage.runs().list_node_runs(source_run_id).await?;
+    let mut latest_by_node: std::collections::BTreeMap<String, _> =
+        std::collections::BTreeMap::new();
+    for nr in src_nodes {
+        latest_by_node.insert(nr.node_id.clone(), nr);
+    }
+    let mut completed_hashes = serde_json::Map::new();
+    for (nid, nr) in &latest_by_node {
+        if reset_set.contains(nid) || nr.is_finally || nr.status != "succeeded" {
+            continue;
+        }
+        state
+            .storage
+            .runs()
+            .upsert_node_run(
+                forked.id,
+                nid,
+                1,
+                0,
+                flow_protocol::NodeRunStatus::Succeeded,
+                false,
+                nr.phase.as_deref(),
+                nr.interaction_phase.as_deref(),
+                nr.git_head_sha.as_deref(),
+                &nr.outputs,
+                nr.gate_result.as_ref(),
+                nr.route_decision.as_ref(),
+                &nr.usage,
+                None,
+                nr.started_at,
+                nr.finished_at,
+            )
+            .await?;
+        let out_hash = {
+            use sha2::{Digest, Sha256};
+            let mut h = Sha256::new();
+            h.update(serde_json::to_vec(&nr.outputs).unwrap_or_default());
+            h.finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        completed_hashes.insert(nid.clone(), json!(out_hash));
+    }
     state
         .storage
         .debug_pins()
@@ -130,7 +212,26 @@ pub async fn fork_run(
             None,
         )
         .await?;
-    let _ = state
+    let vars_map: std::collections::BTreeMap<String, Value> = vars
+        .as_object()
+        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
+    let vars_hash = flow_domain::hash_checkpoint_state(&vars_map);
+    let vars_bytes = serde_json::to_vec(&vars)
+        .map_err(|e| ApiError::Internal(format!("分叉变量序列化失败: {e}")))?;
+    let blob_rel = format!("checkpoints/{vars_hash}.json");
+    let (blob_uri, _) = state
+        .storage
+        .blob_store()
+        .put_bytes(forked.id, &blob_rel, &vars_bytes)
+        .await
+        .map_err(|e| ApiError::Internal(format!("分叉状态快照落盘失败: {e}")))?;
+    state
+        .storage
+        .debug_pins()
+        .upsert_state_blob(&vars_hash, &blob_uri, vars_bytes.len() as i64)
+        .await?;
+    state
         .storage
         .debug_pins()
         .append_checkpoint(
@@ -139,11 +240,39 @@ pub async fn fork_run(
             0,
             "fork",
             Some(&req.at_node_id),
-            "fork_seed",
-            &json!({}),
+            &vars_hash,
+            &Value::Object(completed_hashes),
             &json!({ "source_run_id": source_run_id, "reason": req.reason }),
         )
+        .await?;
+    let _ = state
+        .storage
+        .event_bus()
+        .publish(&flow_protocol::FlowEvent::new(
+            source_run_id,
+            Some(req.at_node_id.clone()),
+            flow_protocol::FlowEventCategory::Control,
+            "run.forked",
+            json!({
+                "forked_run_id": forked.id,
+                "at_node_id": req.at_node_id,
+                "by": auth.user_id,
+            }),
+        ))
         .await;
+    if let Err(err) = state.storage.event_bus().notify_run_queued().await {
+        tracing::warn!(run_id = %forked.id, error = %err, "分叉 Run 广播 run_queued 失败");
+    }
+    if let Some(pid) = src.project_id {
+        crate::routes::project_events::emit_project_event(
+            &state,
+            pid,
+            "run.forked",
+            Some(forked.id.to_string()),
+            json!({ "source_run_id": source_run_id, "at_node_id": req.at_node_id }),
+        )
+        .await;
+    }
     Ok(Json(
         json!({ "run": forked, "fork_from_run_id": source_run_id, "at_node_id": req.at_node_id }),
     ))
@@ -259,6 +388,19 @@ pub async fn record_evo_replay(
     ) {
         return Err(ApiError::BadRequest("outcome 不合法".to_string()));
     }
+    if !req.baseline_score.is_finite() || !req.replay_score.is_finite() {
+        return Err(ApiError::BadRequest("评估分数必须为有限浮点数".to_string()));
+    }
+    if let Some(srid) = req.source_run_id
+        && state.storage.runs().get_by_id(srid).await?.is_none()
+    {
+        return Err(ApiError::NotFound("source_run_id 不存在".to_string()));
+    }
+    if let Some(rrid) = req.replay_run_id
+        && state.storage.runs().get_by_id(rrid).await?.is_none()
+    {
+        return Err(ApiError::NotFound("replay_run_id 不存在".to_string()));
+    }
     let row = state
         .storage
         .claim_evo()
@@ -279,6 +421,28 @@ pub async fn compute_posterior(
     _auth: AuthUser,
     Json(req): Json<PosteriorReq>,
 ) -> Result<Json<Value>, ApiError> {
+    if req.samples.len() > 5_000 {
+        return Err(ApiError::BadRequest(
+            "samples 数量不得超过 5000 条".to_string(),
+        ));
+    }
+    if req
+        .half_life_days
+        .is_some_and(|d| !d.is_finite() || d <= 0.0)
+    {
+        return Err(ApiError::BadRequest(
+            "half_life_days 必须为正有限数值".to_string(),
+        ));
+    }
+    if req
+        .samples
+        .iter()
+        .any(|s| !s.age_days.is_finite() || s.age_days < 0.0)
+    {
+        return Err(ApiError::BadRequest(
+            "sample age_days 必须为非负有限数值".to_string(),
+        ));
+    }
     let samples: Vec<PosteriorSample> = req
         .samples
         .into_iter()

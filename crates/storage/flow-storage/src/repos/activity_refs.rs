@@ -276,12 +276,13 @@ impl ActivityRefsRepo {
         Ok(id)
     }
 
-    /// 按分层过滤模式读取 Issue 评论（`discussion` / `summary` / `all`）。
+    /// 按分层过滤模式与可选可见性读取 Issue 评论（`discussion` / `summary` / `all`）。
     pub async fn list_comments_filtered(
         &self,
         issue_id: Uuid,
         mode: &str,
-    ) -> Result<Vec<Value>, StorageError> {
+        visibility: Option<&str>,
+    ) -> Result<Vec<ThreadedCommentRow>, StorageError> {
         let client = self
             .pool
             .get()
@@ -304,32 +305,48 @@ impl ActivityRefsRepo {
                        entry_kind, visibility, linked_run_id, question_json,
                        question_answer_json, created_at
                 FROM issue_comments
-                WHERE issue_id = $1 AND entry_kind = ANY($2)
+                WHERE issue_id = $1
+                  AND entry_kind = ANY($2)
+                  AND ($3::text IS NULL OR visibility = $3)
                 ORDER BY created_at ASC
                 "#,
-                &[&issue_id, &allowed],
+                &[&issue_id, &allowed, &visibility],
             )
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(rows
             .into_iter()
-            .map(|r| {
-                serde_json::json!({
-                    "id": r.get::<_, Uuid>(0),
-                    "issue_id": r.get::<_, Uuid>(1),
-                    "author_user_id": r.get::<_, Option<Uuid>>(2),
-                    "body": r.get::<_, String>(3),
-                    "parent_comment_id": r.get::<_, Option<Uuid>>(4),
-                    "entry_kind": r.get::<_, String>(5),
-                    "visibility": r.get::<_, String>(6),
-                    "linked_run_id": r.get::<_, Option<Uuid>>(7),
-                    "question_json": r.get::<_, Option<Value>>(8),
-                    "question_answer_json": r.get::<_, Option<Value>>(9),
-                    "created_at": r.get::<_, DateTime<Utc>>(10),
-                })
+            .map(|r| ThreadedCommentRow {
+                id: r.get(0),
+                issue_id: r.get(1),
+                author_user_id: r.get(2),
+                body: r.get(3),
+                parent_comment_id: r.get(4),
+                entry_kind: r.get(5),
+                visibility: r.get(6),
+                linked_run_id: r.get(7),
+                question_json: r.get(8),
+                question_answer_json: r.get(9),
+                created_at: r.get(10),
             })
             .collect())
     }
+}
+
+/// 线程化评论强类型查询行。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThreadedCommentRow {
+    pub id: Uuid,
+    pub issue_id: Uuid,
+    pub author_user_id: Option<Uuid>,
+    pub body: String,
+    pub parent_comment_id: Option<Uuid>,
+    pub entry_kind: String,
+    pub visibility: String,
+    pub linked_run_id: Option<Uuid>,
+    pub question_json: Option<Value>,
+    pub question_answer_json: Option<Value>,
+    pub created_at: DateTime<Utc>,
 }
 
 fn activity_from_row(r: tokio_postgres::Row) -> EntityActivityRow {

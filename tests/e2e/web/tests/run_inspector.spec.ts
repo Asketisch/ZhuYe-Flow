@@ -98,7 +98,7 @@ config = { command = "echo VERIFY_STEP_OK" }
 
   // 在真实交互表单中选择环境并提交继续
   await page.getByLabel(/目标环境/).selectOption("staging");
-  await page.getByRole("button", { name: /提交输入并继续/ }).click();
+  await page.getByRole("button", { name: /提交(?:输入|编辑)并继续/ }).click();
 
   // 等待 Run 完成后切换管理 Agent Tab 校验汇总、介入时间线、双态汇报缓存与下载链接
   await expect(page.locator("span.zf-badge", { hasText: /^succeeded$/ }).first()).toBeVisible({

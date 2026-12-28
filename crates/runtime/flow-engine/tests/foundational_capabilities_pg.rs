@@ -177,7 +177,10 @@ async fn git_prep_rules_revisions_human_artifacts_workspace_rpc_and_pass_node_pg
         },
         requirements: vec![],
         defaults: BTreeMap::new(),
-        sandbox: SandboxSpec::default(),
+        sandbox: SandboxSpec {
+            driver: "passthrough".to_string(),
+            ..Default::default()
+        },
         nodes: vec![
             NodeSpec {
                 id: "human_esc".to_string(),

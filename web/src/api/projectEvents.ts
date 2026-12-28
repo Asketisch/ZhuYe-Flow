@@ -23,7 +23,7 @@ export function subscribeProjectEvents(
   async function loop() {
     while (!stopped && !controller.signal.aborted) {
       try {
-        await fetchSseStream(`/api/v1/projects/${encodeURIComponent(projectId)}/events`, {
+        await fetchSseStream(`/projects/${encodeURIComponent(projectId)}/events`, {
           signal: controller.signal,
           onEvent: (eventName, data) => {
             retryMs = 1000;

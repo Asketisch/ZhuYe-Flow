@@ -273,7 +273,10 @@ export const flowApi = {
   deleteCredential: (id: string) =>
     apiFetch<{ deleted: boolean }>(`/credentials/${id}`, { method: "DELETE" }),
 
-  listHarnesses: () => apiFetch<{ items: HarnessDescriptor[] }>("/harnesses"),
+  listHarnesses: (projectId?: string) =>
+    apiFetch<{ items: HarnessDescriptor[] }>(
+      `/harnesses${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
+    ),
   probeHarness: (harness_id: string, sandbox_id?: string | null, project_id?: string | null) =>
     apiFetch<{
       harness_id: string;

@@ -13,7 +13,7 @@ import type {
 } from "../types/flow";
 import { InteractionSpecEditor } from "./InteractionSpecEditor";
 import { VariablePicker } from "./studio/VariablePicker";
-import { IconMaximize, IconTrash, IconX } from "./ui/Icons";
+import { IconMaximize, IconSettings, IconTrash, IconX } from "./ui/Icons";
 import { useUiFeedback } from "./ui/ToastProvider";
 
 interface Props {
@@ -28,6 +28,7 @@ interface Props {
   edges?: EdgeSpec[];
   onPatchNode: (patch: Partial<NodeSpec>) => void;
   onRenameNodeId?: (newId: string) => void;
+  onOpenModelSettings?: (executorId: string) => void;
   onToggleFinally: () => void;
   onDeleteNode: () => void;
   onPatchEdge: (cond: EdgeCondition) => void;
@@ -52,6 +53,7 @@ export function WorkflowInspectorDrawer({
   edges,
   onPatchNode,
   onRenameNodeId,
+  onOpenModelSettings,
   onToggleFinally,
   onDeleteNode,
   onPatchEdge,
@@ -439,7 +441,19 @@ export function WorkflowInspectorDrawer({
                   </select>
                 </label>
                 <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
-                  <span>覆盖模型 Model</span>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span>覆盖模型 Model</span>
+                    {onOpenModelSettings && (
+                      <button
+                        type="button"
+                        className="zf-btn"
+                        style={{ padding: "0.06rem 0.4rem", fontSize: "0.69rem" }}
+                        onClick={() => onOpenModelSettings(effHarnessId)}
+                      >
+                        <IconSettings size={11} /> 配置端点
+                      </button>
+                    )}
+                  </div>
                   <input
                     className="zf-input"
                     list="inspector-harness-models"

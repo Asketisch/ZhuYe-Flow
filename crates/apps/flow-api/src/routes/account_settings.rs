@@ -2,15 +2,15 @@
 //! 个人偏好设置、个人 Git SSH/HTTP 凭据、GitHub 连接、平台账号管理、受信任主机与执行器模型目录。
 
 use axum::Json;
-use axum::extract::{Path, State};
-use flow_domain::{builtin_executor_catalog, mask_secret_preview};
+use axum::extract::{Path, Query, State};
+use flow_domain::{RbacAction, builtin_executor_catalog, mask_secret_preview};
 use flow_protocol::CredentialScope;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::auth::{AuthUser, hash_password};
+use crate::auth::{AuthUser, hash_password, require_project_permission};
 use crate::error::ApiError;
 
 #[derive(Deserialize)]
@@ -352,15 +352,33 @@ pub async fn delete_host_trust(
     Ok(Json(json!({ "deleted": true })))
 }
 
+#[derive(Deserialize, Default)]
+pub struct ListExecutorModelsQuery {
+    pub project_id: Option<Uuid>,
+}
+
 pub async fn list_executor_models(
     State(state): State<AppState>,
     auth: AuthUser,
+    Query(q): Query<ListExecutorModelsQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let effective_pid = match (auth.token_project_id, q.project_id) {
+        (Some(bound), Some(req_pid)) if bound != req_pid => {
+            return Err(ApiError::Forbidden(
+                "当前 Token 仅绑定至指定项目".to_string(),
+            ));
+        }
+        (Some(bound), _) => Some(bound),
+        (None, req_pid) => req_pid,
+    };
+    if let Some(pid) = effective_pid {
+        require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
+    }
     let mut catalog = builtin_executor_catalog();
     let creds = state
         .storage
         .credentials()
-        .list_visible_for_user(auth.user_id, None)
+        .list_visible_for_user(auth.user_id, effective_pid)
         .await
         .unwrap_or_default();
     let prefs = state
@@ -369,6 +387,12 @@ pub async fn list_executor_models(
         .get_user_preferences(auth.user_id)
         .await
         .unwrap_or(Value::Null);
+    let exec_cfgs = state
+        .storage
+        .executor_configs()
+        .list_visible_for_user(auth.user_id, effective_pid)
+        .await
+        .unwrap_or_default();
     for item in &mut catalog {
         if item.builtin && matches!(item.kind.as_str(), "native" | "mock") {
             item.configured = true;
@@ -405,5 +429,6 @@ pub async fn list_executor_models(
             item.credential_source = "runtime_env".to_string();
         }
     }
+    crate::routes::executor_configs::merge_configs_into_catalog(&mut catalog, &exec_cfgs);
     Ok(Json(json!({ "items": catalog })))
 }

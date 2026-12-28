@@ -3,9 +3,10 @@ import { fetchSseStream } from "../api/client";
 import { flowExtApi } from "../api/clientExt";
 import { ModelPicker } from "../components/ui/ModelPicker";
 import { RichMarkdown } from "../components/ui/RichMarkdown";
-import { IconCheck, IconClock, IconPlus, IconSparkles, IconStop, IconTrash } from "../components/ui/Icons";
+import { IconCheck, IconClock, IconPlus, IconSettings, IconSparkles, IconStop, IconTrash } from "../components/ui/Icons";
 import { useUiFeedback } from "../components/ui/ToastProvider";
 import { WorkspacePane } from "../components/WorkspacePane";
+import type { I18nDict } from "../i18n/translations";
 import type { AgentRoleRow, RepositoryRecord, WorkflowRecord } from "../types/flow";
 import type {
   AssistantGenerationItem,
@@ -16,20 +17,24 @@ import type {
 } from "../types/flowExt";
 
 interface Props {
+  dict: I18nDict;
   activeProjectId: string | null;
   workflows: WorkflowRecord[];
   roles: AgentRoleRow[];
   repositories: RepositoryRecord[];
   onOpenRun: (runId: string) => void;
+  onOpenModelSettings?: (executorId: string) => void;
   onImportWorkflowToml?: (toml: string) => void;
 }
 
 export function WorkbenchPage({
+  dict,
   activeProjectId,
   workflows,
   roles,
   repositories,
   onOpenRun,
+  onOpenModelSettings,
   onImportWorkflowToml,
 }: Props) {
   const ui = useUiFeedback();
@@ -94,7 +99,7 @@ export function WorkbenchPage({
   async function loadAll() {
     try {
       const [exRes, sessRes] = await Promise.all([
-        flowExtApi.listExecutorModels(),
+        flowExtApi.listExecutorModels(activeProjectId || undefined),
         flowExtApi.listAssistantSessions(activeProjectId || undefined),
       ]);
       setExecutors(exRes.items);
@@ -319,9 +324,14 @@ export function WorkbenchPage({
               style={{ width: 135 }}
               value={executorId}
               onChange={(e) => {
-                setExecutorId(e.target.value);
-                const ex = executors.find((x) => x.id === e.target.value);
-                if (ex?.models[0]) setModel(ex.models[0].id);
+                const nextId = e.target.value;
+                setExecutorId(nextId);
+                const ex = executors.find((x) => x.id === nextId);
+                if (ex?.default_model) {
+                  setModel(ex.default_model);
+                } else if (ex?.models[0]) {
+                  setModel(ex.models[0].id);
+                }
               }}
             >
               {executors.map((ex) => (
@@ -333,17 +343,40 @@ export function WorkbenchPage({
             <ModelPicker
               value={model}
               width={165}
-              options={[
-                { id: "default", label: "default", group: selectedExecutor?.display_name || "Default" },
-                ...executors.flatMap((ex) =>
-                  ex.models.map((m) => ({
-                    id: m.id,
-                    label: m.label,
-                    group: ex.display_name,
-                    description: m.id !== m.label ? m.id : undefined,
-                  })),
-                ),
-              ]}
+              searchPlaceholder={dict.modelPickerSearch}
+              showAllLabel={dict.modelPickerShowAll}
+              collapseLabel={dict.modelPickerCollapse}
+              noMatchLabel={dict.modelPickerNoMatch}
+              customUseLabel={dict.modelPickerUseCustom}
+              settingsLabel={dict.modelPickerConfigure}
+              onOpenSettings={
+                onOpenModelSettings ? () => onOpenModelSettings(executorId) : undefined
+              }
+              options={(() => {
+                const seen = new Set<string>();
+                const out: Array<{ id: string; label: string; group: string; description?: string }> = [];
+                for (const ex of executors) {
+                  for (const m of ex.models) {
+                    const key = `${ex.id}:${m.id}`;
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    out.push({
+                      id: m.id,
+                      label: m.label,
+                      group: ex.display_name,
+                      description: m.id !== m.label ? m.id : undefined,
+                    });
+                  }
+                }
+                if (out.length === 0) {
+                  out.push({
+                    id: "default",
+                    label: "default",
+                    group: selectedExecutor?.display_name || "Default",
+                  });
+                }
+                return out;
+              })()}
               onChange={(mid) => {
                 setModel(mid);
                 const owner = executors.find((ex) => ex.models.some((m) => m.id === mid));
@@ -364,6 +397,18 @@ export function WorkbenchPage({
               <option value="confirm">confirm</option>
               <option value="plan">plan</option>
             </select>
+            {onOpenModelSettings && (
+              <button
+                type="button"
+                className="zf-btn"
+                style={{ fontSize: "0.75rem", padding: "0.3rem 0.5rem" }}
+                title={dict.modelPickerConfigure}
+                onClick={() => onOpenModelSettings(executorId)}
+              >
+                <IconSettings size={13} />
+                <span>{dict.modelCfgQuickBtn}</span>
+              </button>
+            )}
           </div>
           <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
             <button

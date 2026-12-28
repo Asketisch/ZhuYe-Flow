@@ -194,12 +194,68 @@ pub async fn run_node_attempt(
         None => (sandbox.clone(), decrypted_env.clone()),
     };
     let secret_policies = engine.resolve_secret_policies(run).await;
-    let (effective_env, extra_sensitive_fields) = crate::secret_policy::filter_env_for_node(
+    let (mut effective_env, extra_sensitive_fields) = crate::secret_policy::filter_env_for_node(
         &raw_env,
         &secret_policies,
         &node.kind,
         exec_kind,
     );
+    if let NodeKind::Agent {
+        role_ref,
+        harness,
+        model,
+        ..
+    } = &node.kind
+    {
+        let role_spec = role_ref.as_deref().and_then(|rk| snapshot.roles.get(rk));
+        let harness_id = harness
+            .clone()
+            .or_else(|| role_spec.and_then(|r| r.default_harness.clone()))
+            .or_else(|| {
+                effective_config
+                    .get("harness")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+            })
+            .unwrap_or_else(|| "zhuye".to_string());
+        let exec_cfgs = engine.resolve_executor_configs(run).await;
+        if let Some(cfg) = exec_cfgs.get(&harness_id.to_ascii_lowercase()) {
+            let proto = flow_protocol::ModelApiProtocol::parse_str(&cfg.api_protocol)
+                .unwrap_or_else(|| flow_domain::default_api_protocol_for_executor(&harness_id));
+            flow_domain::inject_executor_config_env(
+                &harness_id,
+                proto,
+                &cfg.base_url,
+                cfg.api_key.as_deref(),
+                &cfg.default_model,
+                &mut effective_env,
+            );
+            let explicit_model = model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "default")
+                .or_else(|| {
+                    role_spec
+                        .and_then(|r| r.default_model.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && *s != "default")
+                });
+            let def_m = cfg.default_model.trim();
+            if explicit_model.is_none()
+                && !def_m.is_empty()
+                && def_m != "default"
+                && let Value::Object(map) = &mut effective_config
+                && map
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "default")
+                    .is_none()
+            {
+                map.insert("model".to_string(), json!(def_m));
+            }
+        }
+    }
 
     let (mut out, total_usage) = match crate::retry_policy::execute_with_retry_and_timeout(
         engine,

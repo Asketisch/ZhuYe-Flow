@@ -7,6 +7,7 @@
 
 pub mod approval_evidence;
 pub mod cron;
+pub mod executor_models_codec;
 pub mod executors;
 pub mod git_repo;
 pub mod graph;
@@ -39,6 +40,10 @@ pub mod vault;
 
 pub use approval_evidence::{
     ApprovalWaitExplanation, approval_allows_actor, build_approval_wait_reason,
+};
+pub use executor_models_codec::{
+    build_models_list_url, default_api_protocol_for_executor, inject_executor_config_env,
+    normalize_model_ids, parse_models_list_response,
 };
 pub use executors::{builtin_executor_catalog, is_supported_executor};
 pub use git_repo::{

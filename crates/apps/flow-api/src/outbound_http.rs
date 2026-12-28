@@ -10,8 +10,15 @@ use flow_domain::{
 
 /// 异步执行出站 URL SSRF 校验并返回已验证的解析地址列表（供 DNS Pinning 防重绑定）。
 pub(crate) async fn validate_outbound_url_pinned(raw_url: &str) -> Result<Vec<SocketAddr>, String> {
+    validate_outbound_url_pinned_with_policy(raw_url, allow_private_http_from_env()).await
+}
+
+/// 按显式 `allow_private` 策略异步执行出站 URL SSRF 校验与 DNS Pinning。
+pub(crate) async fn validate_outbound_url_pinned_with_policy(
+    raw_url: &str,
+    allow_private: bool,
+) -> Result<Vec<SocketAddr>, String> {
     let owned = raw_url.to_string();
-    let allow_private = allow_private_http_from_env();
     tokio::task::spawn_blocking(move || validate_outbound_url(&owned, allow_private))
         .await
         .map_err(|e| format!("出站校验任务失败: {e}"))?

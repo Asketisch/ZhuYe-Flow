@@ -72,7 +72,46 @@ export const flowExtApi = {
     }>(`/analytics/cost-report${suffix}`);
   },
   // 个人配置、API Token 揭示、Git SSH/HTTP、GitHub、平台账号及执行器目录
-  listExecutorModels: () => apiFetch<{ items: ExecutorCatalogItem[] }>("/executor-models"),
+  listExecutorModels: (projectId?: string) =>
+    apiFetch<{ items: ExecutorCatalogItem[] }>(
+      `/executor-models${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
+    ),
+  listExecutorConfigs: (projectId?: string) =>
+    apiFetch<{ items: import("../types/flowExt").ExecutorModelConfigItem[] }>(
+      `/executor-configs${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
+    ),
+  upsertExecutorConfig: (payload: {
+    scope: "user_personal" | "project_shared" | "platform_shared";
+    project_id?: string | null;
+    executor_id: string;
+    api_protocol: string;
+    base_url: string;
+    api_key?: string;
+    clear_api_key?: boolean;
+    default_model: string;
+    models: string[];
+    enabled: boolean;
+  }) =>
+    apiFetch<import("../types/flowExt").ExecutorModelConfigItem>("/executor-configs", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteExecutorConfig: (id: string) =>
+    apiFetch<{ deleted: boolean }>(`/executor-configs/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  fetchExecutorModels: (payload: {
+    config_id?: string | null;
+    executor_id?: string;
+    api_protocol?: string;
+    base_url?: string;
+    api_key?: string;
+    persist?: boolean;
+  }) =>
+    apiFetch<import("../types/flowExt").FetchExecutorModelsResp>("/executor-configs/fetch-models", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   getMyPreferences: () => apiFetch<{ preferences: Record<string, unknown> }>("/users/me/preferences"),
   updateMyPreferences: (prefs: Record<string, unknown>) =>
     apiFetch<{ preferences: Record<string, unknown> }>("/users/me/preferences", {

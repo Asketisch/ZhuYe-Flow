@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { IconChevronDown, IconSearch } from "./Icons";
+import { IconChevronDown, IconSearch, IconSettings } from "./Icons";
 
 export interface ModelPickerOption {
   id: string;
@@ -16,11 +16,15 @@ interface Props {
   showAllLabel?: string;
   collapseLabel?: string;
   noMatchLabel?: string;
+  customUseLabel?: string;
+  allowCustomValue?: boolean;
+  onOpenSettings?: () => void;
+  settingsLabel?: string;
   width?: number | string;
 }
 
 /**
- * 精简分组模型选择器：每组默认展示 Top 3 + 当前选中项，可展开全部并支持顶部模糊搜索。
+ * 精简分组模型选择器：每组默认展示 Top 3 + 当前选中项，可展开全部、支持模糊搜索与自定义模型直选。
  */
 export function ModelPicker({
   value,
@@ -30,6 +34,10 @@ export function ModelPicker({
   showAllLabel = "Show all",
   collapseLabel = "Collapse",
   noMatchLabel = "No matching model",
+  customUseLabel = "Use",
+  allowCustomValue = true,
+  onOpenSettings,
+  settingsLabel = "Configure models & API",
   width = 185,
 }: Props) {
   const [open, setOpen] = useState(false);
@@ -43,8 +51,10 @@ export function ModelPicker({
     [options, value],
   );
 
+  const trimmedQuery = query.trim();
+
   const grouped = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = trimmedQuery.toLowerCase();
     const map = new Map<string, ModelPickerOption[]>();
     for (const opt of options) {
       if (
@@ -79,12 +89,17 @@ export function ModelPicker({
         showAll: false,
       };
     });
-  }, [options, query, expandedGroups, value]);
+  }, [options, trimmedQuery, expandedGroups, value]);
 
   const flatVisible = useMemo(
     () => grouped.flatMap((g) => g.visible),
     [grouped],
   );
+
+  const canUseCustom =
+    allowCustomValue &&
+    trimmedQuery.length > 0 &&
+    !options.some((o) => o.id.toLowerCase() === trimmedQuery.toLowerCase());
 
   useEffect(() => {
     if (!open) {
@@ -149,15 +164,17 @@ export function ModelPicker({
             display: "grid",
             gap: "0.35rem",
             background: "var(--surface-popup, var(--bg-surface))",
+            color: "var(--text-primary)",
             borderColor: "var(--border-strong)",
+            boxShadow: "var(--shadow-card)",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "0 0.2rem" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "0 0.2rem", color: "var(--text-muted)" }}>
             <IconSearch size={13} />
             <input
               autoFocus
               className="zf-input"
-              style={{ padding: "0.3rem 0.45rem", fontSize: "0.78rem" }}
+              style={{ padding: "0.3rem 0.45rem", fontSize: "0.78rem", color: "var(--text-primary)" }}
               placeholder={searchPlaceholder}
               value={query}
               onChange={(e) => {
@@ -171,17 +188,47 @@ export function ModelPicker({
                 } else if (e.key === "ArrowUp") {
                   e.preventDefault();
                   setActiveIdx((i) => Math.max(0, i - 1));
-                } else if (e.key === "Enter" && flatVisible[activeIdx]) {
-                  e.preventDefault();
-                  onChange(flatVisible[activeIdx].id);
-                  setOpen(false);
+                } else if (e.key === "Enter") {
+                  if (flatVisible[activeIdx]) {
+                    e.preventDefault();
+                    onChange(flatVisible[activeIdx].id);
+                    setOpen(false);
+                  } else if (canUseCustom) {
+                    e.preventDefault();
+                    onChange(trimmedQuery);
+                    setOpen(false);
+                  }
                 }
               }}
             />
           </div>
 
           <div style={{ maxHeight: 280, overflowY: "auto", display: "grid", gap: "0.35rem" }}>
-            {grouped.length === 0 && (
+            {canUseCustom && (
+              <button
+                type="button"
+                role="option"
+                aria-selected={false}
+                onClick={() => {
+                  onChange(trimmedQuery);
+                  setOpen(false);
+                }}
+                style={{
+                  width: "100%",
+                  textAlign: "left",
+                  border: "1px dashed var(--border-strong)",
+                  borderRadius: "var(--radius-sm)",
+                  background: "var(--bg-subtle)",
+                  color: "var(--text-primary)",
+                  padding: "0.35rem 0.5rem",
+                  cursor: "pointer",
+                  fontSize: "0.78rem",
+                }}
+              >
+                {customUseLabel}: <strong>{trimmedQuery}</strong>
+              </button>
+            )}
+            {grouped.length === 0 && !canUseCustom && (
               <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", padding: "0.5rem", textAlign: "center" }}>
                 {noMatchLabel}
               </div>
@@ -210,7 +257,7 @@ export function ModelPicker({
                       style={{
                         width: "100%",
                         textAlign: "left",
-                        border: "1px solid transparent",
+                        border: isSel ? "1px solid var(--border-strong)" : "1px solid transparent",
                         borderRadius: "var(--radius-sm)",
                         background: isHi ? "var(--bg-hover)" : isSel ? "var(--bg-elevated)" : "transparent",
                         color: "var(--text-primary)",
@@ -230,7 +277,7 @@ export function ModelPicker({
                     </button>
                   );
                 })}
-                {(g.collapsedCount > 0 || (g.showAll && g.total > 3 && !query.trim())) && (
+                {(g.collapsedCount > 0 || (g.showAll && g.total > 3 && !trimmedQuery)) && (
                   <button
                     type="button"
                     className="zf-btn"
@@ -245,6 +292,28 @@ export function ModelPicker({
               </div>
             ))}
           </div>
+
+          {onOpenSettings && (
+            <button
+              type="button"
+              className="zf-btn"
+              style={{
+                width: "100%",
+                justifyContent: "flex-start",
+                fontSize: "0.73rem",
+                padding: "0.3rem 0.5rem",
+                borderTop: "1px solid var(--border-subtle)",
+                marginTop: 2,
+              }}
+              onClick={() => {
+                setOpen(false);
+                onOpenSettings();
+              }}
+            >
+              <IconSettings size={13} />
+              <span>{settingsLabel}</span>
+            </button>
+          )}
         </div>
       )}
     </div>

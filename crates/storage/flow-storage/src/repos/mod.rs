@@ -12,6 +12,7 @@ pub mod concurrency_timers;
 pub mod credentials;
 pub mod debug_pins;
 pub mod eval_evolution;
+pub mod executor_configs;
 pub mod governance;
 pub mod handoff_jobs;
 pub mod issues;
@@ -73,6 +74,9 @@ pub use credentials::{CredentialSecretRow, CredentialSummaryRow, CredentialsRepo
 pub use debug_pins::{DebugPinsRepo, RunCheckpointRow, WorkflowPinRow};
 pub use eval_evolution::{
     EvalEvolutionRepo, EvolutionFindingRow, EvolutionProposalRow, RunEvaluationRow,
+};
+pub use executor_configs::{
+    ExecutorConfigsRepo, ExecutorModelConfigSecretRow, UpsertExecutorConfigParams,
 };
 pub use governance::{
     BusinessDomainRow, DomainAssignmentRow, GovernanceRepo, ProjectJoinRequestRow,

@@ -9,6 +9,7 @@ pub mod assistant;
 pub mod catalog;
 pub mod eval_runner;
 pub mod event;
+pub mod executor_config;
 pub mod gate;
 pub mod governance;
 pub mod inheritance;
@@ -44,6 +45,10 @@ pub use eval_runner::{
     RunnerTaskBrief,
 };
 pub use event::{FlowEvent, FlowEventCategory, from_zhuye_event};
+pub use executor_config::{
+    ExecutorModelConfigSummary, FetchExecutorModelsReq, FetchExecutorModelsResp,
+    FetchedModelOption, ModelApiProtocol, UpsertExecutorModelConfigReq,
+};
 pub use gate::{GateDecision, GateFinding, GateResult};
 pub use governance::{
     BusinessDeliveryMetrics, BusinessDomainReportItem, KnowledgeConnectorSummary,

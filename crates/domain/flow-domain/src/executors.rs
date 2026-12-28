@@ -84,6 +84,17 @@ pub fn builtin_executor_catalog() -> Vec<ExecutorDescriptor> {
                 "GOOGLE_API_KEY".to_string(),
                 "OLLAMA_HOST".to_string(),
             ],
+            api_protocol: Some(
+                crate::default_api_protocol_for_executor("zhuye")
+                    .as_str()
+                    .to_string(),
+            ),
+            base_url: None,
+            has_api_key: false,
+            api_key_preview: None,
+            default_model: None,
+            config_scope: None,
+            models_fetched_at: None,
         },
         ExecutorDescriptor {
             id: "mock".to_string(),
@@ -109,6 +120,13 @@ pub fn builtin_executor_catalog() -> Vec<ExecutorDescriptor> {
             supports_readonly: true,
             supports_tool_policy: false,
             required_env_keys: vec![],
+            api_protocol: None,
+            base_url: None,
+            has_api_key: false,
+            api_key_preview: None,
+            default_model: None,
+            config_scope: None,
+            models_fetched_at: None,
         },
         cli_desc(
             "claude-code",
@@ -361,6 +379,17 @@ fn cli_desc(
             .iter()
             .map(|s| (*s).to_string())
             .collect(),
+        api_protocol: Some(
+            crate::default_api_protocol_for_executor(id)
+                .as_str()
+                .to_string(),
+        ),
+        base_url: None,
+        has_api_key: false,
+        api_key_preview: None,
+        default_model: None,
+        config_scope: None,
+        models_fetched_at: None,
     }
 }
 

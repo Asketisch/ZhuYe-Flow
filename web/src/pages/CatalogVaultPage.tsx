@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { flowApi } from "../api/client";
 import { flowExtApi } from "../api/clientExt";
-import { IconCheck, IconCopy, IconTrash } from "../components/ui/Icons";
+import { IconCheck, IconCopy, IconSettings, IconTrash } from "../components/ui/Icons";
 import { useUiFeedback } from "../components/ui/ToastProvider";
 import type {
   AgentHookSpec,
@@ -25,10 +25,11 @@ interface Props {
   roles: AgentRoleRow[];
   workflows: WorkflowRecord[];
   repositories: RepositoryRecord[];
+  onOpenModelSettings?: (executorId?: string) => void;
   onRefresh: () => void;
 }
 
-export function CatalogVaultPage({ activeProjectId, roles, workflows, repositories, onRefresh }: Props) {
+export function CatalogVaultPage({ activeProjectId, roles, workflows, repositories, onOpenModelSettings, onRefresh }: Props) {
   const ui = useUiFeedback();
   const [subTab, setSubTab] = useState<"catalog" | "repos" | "ops">("catalog");
   const [executors, setExecutors] = useState<ExecutorCatalogItem[]>([]);
@@ -113,7 +114,7 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
         flowApi.listRules(activeProjectId || undefined),
         flowApi.listSkills(activeProjectId || undefined),
         flowApi.listMcps(activeProjectId || undefined),
-        flowExtApi.listExecutorModels().catch(() => ({ items: [] })),
+        flowExtApi.listExecutorModels(activeProjectId || undefined).catch(() => ({ items: [] })),
       ]);
       setCredentials(c.items);
       setRules(ru.items);
@@ -699,7 +700,19 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
       {subTab === "ops" && (
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.9rem" }}>
           <section className="zf-card" style={{ display: "grid", gap: "0.65rem", alignContent: "start" }}>
-            <h3 style={{ margin: 0 }}>三级加密凭据 Vault ({credentials.length})</h3>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <h3 style={{ margin: 0 }}>三级加密凭据 Vault ({credentials.length})</h3>
+              {onOpenModelSettings && (
+                <button
+                  type="button"
+                  className="zf-btn"
+                  style={{ padding: "0.2rem 0.5rem", fontSize: "0.74rem" }}
+                  onClick={() => onOpenModelSettings()}
+                >
+                  <IconSettings size={13} /> 模型与端点设置
+                </button>
+              )}
+            </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
               <select className="zf-select" value={credScope} onChange={(e) => setCredScope(e.target.value as typeof credScope)}>
                 <option value="project_shared">project_shared</option>

@@ -5,6 +5,8 @@ export interface ExecutorModelOption {
   is_default: boolean;
 }
 
+export type ModelApiProtocol = "openai_compat" | "anthropic" | "google" | "ollama";
+
 export interface ExecutorCatalogItem {
   id: string;
   kind: string;
@@ -24,6 +26,44 @@ export interface ExecutorCatalogItem {
   supports_readonly?: boolean;
   supports_tool_policy?: boolean;
   required_env_keys?: string[];
+  api_protocol?: ModelApiProtocol | string | null;
+  base_url?: string | null;
+  has_api_key?: boolean;
+  api_key_preview?: string | null;
+  default_model?: string | null;
+  config_scope?: "user_personal" | "project_shared" | "platform_shared" | string | null;
+  models_fetched_at?: string | null;
+}
+
+export interface ExecutorModelConfigItem {
+  id: string;
+  scope: "user_personal" | "project_shared" | "platform_shared";
+  owner_user_id?: string | null;
+  project_id?: string | null;
+  executor_id: string;
+  api_protocol: ModelApiProtocol;
+  base_url: string;
+  has_api_key: boolean;
+  api_key_preview: string;
+  default_model: string;
+  models: string[];
+  models_fetched_at?: string | null;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FetchedModelOption {
+  id: string;
+  label?: string | null;
+}
+
+export interface FetchExecutorModelsResp {
+  protocol: string;
+  endpoint_url: string;
+  models: FetchedModelOption[];
+  count: number;
+  persisted: boolean;
 }
 
 export interface AssistantRefItem {

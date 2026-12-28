@@ -16,6 +16,7 @@ pub mod catalog;
 pub mod credentials;
 pub mod eval_evolution;
 pub mod eval_replay;
+pub mod executor_configs;
 pub mod governance;
 pub mod issues;
 pub mod knowledge_markets;

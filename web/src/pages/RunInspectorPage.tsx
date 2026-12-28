@@ -512,7 +512,7 @@ export function RunInspectorPage({
                   style={{
                     padding: "0.6rem 0.75rem",
                     borderRadius: 8,
-                    border: "1px solid var(--accent-color, #4f46e5)",
+                    border: "1px solid var(--accent-primary)",
                     background: "var(--bg-subtle)",
                     display: "grid",
                     gap: "0.45rem",

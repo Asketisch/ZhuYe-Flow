@@ -174,6 +174,7 @@ interface Props {
   importedToml?: { nonce: number; toml: string } | null;
   onRefresh: () => void;
   onRunStarted: (runId: string) => void;
+  onOpenModelSettings?: (executorId: string) => void;
 }
 
 export function StudioPage({
@@ -188,6 +189,7 @@ export function StudioPage({
   importedToml,
   onRefresh,
   onRunStarted,
+  onOpenModelSettings,
 }: Props) {
   const ui = useUiFeedback();
   const [viewMode, setViewMode] = useState<"split" | "canvas" | "toml" | "preflight">("split");
@@ -1017,6 +1019,7 @@ export function StudioPage({
         edges={ir.edges}
         onPatchNode={patchSelectedNode}
         onRenameNodeId={renameSelectedNodeId}
+        onOpenModelSettings={onOpenModelSettings}
         onToggleFinally={() => {
           if (!rawSelectedNodeId) return;
           commitIr((prev) => {

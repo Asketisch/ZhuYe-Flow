@@ -268,4 +268,57 @@ impl WorkflowEngine {
         }
         policies
     }
+
+    /// 按优先级（平台共享 -> 项目共享 -> 个人覆盖）解析并解密当前 Run 可见的执行器模型端点配置。
+    pub(crate) async fn resolve_executor_configs(
+        &self,
+        run: &RunRow,
+    ) -> BTreeMap<String, ResolvedExecutorConfig> {
+        let mut map = BTreeMap::new();
+        let Ok(rows) = self
+            .storage
+            .executor_configs()
+            .resolve_effective_for_run(run.triggered_by, run.project_id)
+            .await
+        else {
+            return map;
+        };
+        for row in rows {
+            let api_key = match (&self.config.vault, &row.encrypted_api_key) {
+                (Some(vault), Some(enc)) => {
+                    let scope = match row.scope.as_str() {
+                        "user_personal" => CredentialScope::UserPersonal,
+                        "project_shared" => CredentialScope::ProjectShared,
+                        "platform_shared" => CredentialScope::PlatformShared,
+                        _ => continue,
+                    };
+                    vault
+                        .decrypt(row.id, scope, row.key_version, enc)
+                        .ok()
+                        .and_then(|b| String::from_utf8(b).ok())
+                        .filter(|s| !s.trim().is_empty())
+                }
+                _ => None,
+            };
+            map.insert(
+                row.executor_id.to_ascii_lowercase(),
+                ResolvedExecutorConfig {
+                    api_protocol: row.api_protocol,
+                    base_url: row.base_url,
+                    api_key,
+                    default_model: row.default_model,
+                },
+            );
+        }
+        map
+    }
+}
+
+/// 已按三级优先级合并并解密的执行器模型端点配置。
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedExecutorConfig {
+    pub api_protocol: String,
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub default_model: String,
 }

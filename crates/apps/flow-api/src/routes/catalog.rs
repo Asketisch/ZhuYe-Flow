@@ -88,8 +88,33 @@ fn redact_mcp_spec_json(spec: &mut serde_json::Value) {
     }
 }
 
-pub async fn list_harnesses(_auth: AuthUser) -> Json<serde_json::Value> {
-    let items: Vec<_> = flow_domain::builtin_executor_catalog()
+pub async fn list_harnesses(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<ProjectScopeQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let effective_pid = match (auth.token_project_id, q.project_id) {
+        (Some(bound), Some(req_pid)) if bound != req_pid => {
+            return Err(ApiError::Forbidden(
+                "当前 Token 仅绑定至指定项目".to_string(),
+            ));
+        }
+        (Some(bound), _) => Some(bound),
+        (None, req_pid) => req_pid,
+    };
+    if let Some(pid) = effective_pid {
+        require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
+    }
+    let mut catalog = flow_domain::builtin_executor_catalog();
+    if let Ok(cfgs) = state
+        .storage
+        .executor_configs()
+        .list_visible_for_user(auth.user_id, effective_pid)
+        .await
+    {
+        crate::routes::executor_configs::merge_configs_into_catalog(&mut catalog, &cfgs);
+    }
+    let items: Vec<_> = catalog
         .into_iter()
         .map(|d| {
             let in_process = matches!(d.kind.as_str(), "native" | "mock");
@@ -110,10 +135,15 @@ pub async fn list_harnesses(_auth: AuthUser) -> Json<serde_json::Value> {
                 "supports_readonly": d.supports_readonly,
                 "supports_tool_policy": d.supports_tool_policy,
                 "required_env_keys": d.required_env_keys,
+                "api_protocol": d.api_protocol,
+                "base_url": d.base_url,
+                "has_api_key": d.has_api_key,
+                "default_model": d.default_model,
+                "config_scope": d.config_scope,
             })
         })
         .collect();
-    Json(serde_json::json!({ "items": items }))
+    Ok(Json(serde_json::json!({ "items": items })))
 }
 
 #[derive(Deserialize)]

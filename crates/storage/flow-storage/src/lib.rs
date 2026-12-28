@@ -38,25 +38,25 @@ pub use repos::{
     ConcurrencyLimitRow, ConcurrencyTimersRepo, CredentialSecretRow, CredentialSummaryRow,
     CredentialsRepo, DebugPinsRepo, DecideTriageParams, DomainAssignmentRow, EntityActivityRow,
     EntityReferenceRow, EvalEvolutionRepo, EvoReplayRow, EvolutionFindingRow, EvolutionProposalRow,
-    ExecutionTimerRow, GovernanceRepo, HandoffJobsRepo, HostTrustRow, IssueAttachmentRow,
-    IssueCommentRow, IssueCycleRow, IssueHandoffRuleRow, IssueModuleRow, IssueRelationRow,
-    IssueRow, IssueViewRow, IssueWakeupRow, IssuesRepo, KnowledgeConnectorRow, KnowledgeRepo,
-    KnowledgeUsageRow, LocalKnowledgeHit, ManagerInterventionRow, ManagerInterventionsRepo,
-    McpServerRow, MrDeliveryRow, NewCapabilityRequestParams, NewInterventionParams,
-    NewSandboxParams, NewThreadedCommentParams, NewTriageIssueParams, NodeRunRow, NodeSteersRepo,
-    NotificationBotRow, NotificationDeliveryRow, NotificationsRepo, OpsRepo, PmHandoffRepo,
-    PmViewsRepo, PreviewsMrsRepo, PricingRepo, ProjectJoinRequestRow, ProjectMemberRow, ProjectRow,
-    ProjectsRepo, RepositoriesRepo, RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow,
-    RunCheckpointRow, RunControlFlags, RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow,
-    RunnerBindCodeRow, RunnerRow, RunnerTaskRow, RunnersRepo, RunsRepo, SandboxConsoleFrameRow,
-    SandboxConsoleRepo, SandboxConsoleSessionRow, SandboxEventRow, SandboxEventsRepo,
-    SandboxProfileRow, SandboxProfilesRepo, SandboxRow, SandboxRuntimeMeta, SandboxesRepo,
-    ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo, SharedScheduleTaskRow,
-    SharedScheduleVersionRow, SharedSchedulesRepo, SkillRow, TeamRoomRow, TokensCredsRepo,
-    ToolHubListFilter, ToolHubRepo, ToolHubToolRow, ToolHubVersionRow, TriageRepo,
-    UpsertToolHubParams, UserGitCredRow, UserRow, UsersRepo, WebhookRow, WorkflowPinRow,
-    WorkflowRevisionRow, WorkflowRow, WorkflowsRepo, WorkspaceHandoffJobRow, WorkspaceOpRow,
-    WorkspaceOpsRepo,
+    ExecutionTimerRow, ExecutorConfigsRepo, ExecutorModelConfigSecretRow, GovernanceRepo,
+    HandoffJobsRepo, HostTrustRow, IssueAttachmentRow, IssueCommentRow, IssueCycleRow,
+    IssueHandoffRuleRow, IssueModuleRow, IssueRelationRow, IssueRow, IssueViewRow, IssueWakeupRow,
+    IssuesRepo, KnowledgeConnectorRow, KnowledgeRepo, KnowledgeUsageRow, LocalKnowledgeHit,
+    ManagerInterventionRow, ManagerInterventionsRepo, McpServerRow, MrDeliveryRow,
+    NewCapabilityRequestParams, NewInterventionParams, NewSandboxParams, NewThreadedCommentParams,
+    NewTriageIssueParams, NodeRunRow, NodeSteersRepo, NotificationBotRow, NotificationDeliveryRow,
+    NotificationsRepo, OpsRepo, PmHandoffRepo, PmViewsRepo, PreviewsMrsRepo, PricingRepo,
+    ProjectJoinRequestRow, ProjectMemberRow, ProjectRow, ProjectsRepo, RepositoriesRepo,
+    RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow, RunCheckpointRow, RunControlFlags,
+    RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow, RunnerRow,
+    RunnerTaskRow, RunnersRepo, RunsRepo, SandboxConsoleFrameRow, SandboxConsoleRepo,
+    SandboxConsoleSessionRow, SandboxEventRow, SandboxEventsRepo, SandboxProfileRow,
+    SandboxProfilesRepo, SandboxRow, SandboxRuntimeMeta, SandboxesRepo, ScheduleExecRow,
+    ScheduleExtRow, SchedulesExtRepo, SharedScheduleTaskRow, SharedScheduleVersionRow,
+    SharedSchedulesRepo, SkillRow, TeamRoomRow, TokensCredsRepo, ToolHubListFilter, ToolHubRepo,
+    ToolHubToolRow, ToolHubVersionRow, TriageRepo, UpsertExecutorConfigParams, UpsertToolHubParams,
+    UserGitCredRow, UserRow, UsersRepo, WebhookRow, WorkflowPinRow, WorkflowRevisionRow,
+    WorkflowRow, WorkflowsRepo, WorkspaceHandoffJobRow, WorkspaceOpRow, WorkspaceOpsRepo,
 };
 
 /// 存储层统一错误类型。
@@ -398,6 +398,10 @@ impl PgStorage {
 
     pub fn concurrency_timers(&self) -> ConcurrencyTimersRepo {
         ConcurrencyTimersRepo::new(self.pool.clone())
+    }
+
+    pub fn executor_configs(&self) -> ExecutorConfigsRepo {
+        ExecutorConfigsRepo::new(self.pool.clone())
     }
 
     /// 替换底层 `ArtifactBlobStore` 实现（供未来按需注入 S3 兼容对象存储后端）。

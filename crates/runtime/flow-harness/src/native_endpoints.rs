@@ -51,6 +51,28 @@ fn is_mock_model(model_spec: &str, inv_env: &BTreeMap<String, String>) -> bool {
     false
 }
 
+/// 若模型名不含 `provider/` 前缀且非 `mock`，则按 `ZHUYE_FLOW_ACTIVE_PROTOCOL` 自动补齐前缀，
+/// 避免 `ModelRegistry::resolve` 因缺失 `/` 前缀无法命中已配置的自定义端点客户端。
+pub(crate) fn normalize_native_model_spec(
+    raw_model: &str,
+    inv_env: &BTreeMap<String, String>,
+) -> String {
+    let trimmed = raw_model.trim();
+    if trimmed.is_empty()
+        || trimmed == "mock"
+        || trimmed.starts_with("mock/")
+        || trimmed.contains('/')
+    {
+        return trimmed.to_string();
+    }
+    if let Some(proto_raw) = lookup_inv_only(inv_env, "ZHUYE_FLOW_ACTIVE_PROTOCOL")
+        && let Some(proto) = flow_protocol::ModelApiProtocol::parse_str(&proto_raw)
+    {
+        return format!("{}/{}", proto.zhuye_provider_prefix(), trimmed);
+    }
+    trimmed.to_string()
+}
+
 /// 基于 `$ZHUYE_HOME/config.toml`、Run 级 `inv.env`（Vault 注入）与进程级环境变量
 /// 构造 `SharedModelRegistry`，供 `Zhuye::builder(...).with_model_registry(...)` 使用。
 pub(crate) fn build_native_registry(
@@ -267,5 +289,40 @@ mod tests {
         let reg = build_native_registry("openai/fake-gpt-4o", &inv_env).unwrap();
         assert!(reg.resolve("openai/fake-gpt-4o").is_some());
         assert!(reg.resolve("anthropic/fake-claude").is_some());
+    }
+
+    #[test]
+    fn normalize_native_model_spec_prepends_protocol_prefix() {
+        let oa = BTreeMap::from([(
+            "ZHUYE_FLOW_ACTIVE_PROTOCOL".to_string(),
+            "openai_compat".to_string(),
+        )]);
+        assert_eq!(
+            normalize_native_model_spec("deepseek-chat", &oa),
+            "openai/deepseek-chat"
+        );
+        assert_eq!(
+            normalize_native_model_spec("anthropic/claude-sonnet-4-6", &oa),
+            "anthropic/claude-sonnet-4-6"
+        );
+        assert_eq!(normalize_native_model_spec("mock", &oa), "mock");
+
+        let gg = BTreeMap::from([(
+            "ZHUYE_FLOW_ACTIVE_PROTOCOL".to_string(),
+            "google".to_string(),
+        )]);
+        assert_eq!(
+            normalize_native_model_spec("gemini-2.5-pro", &gg),
+            "google/gemini-2.5-pro"
+        );
+
+        let ol = BTreeMap::from([(
+            "ZHUYE_FLOW_ACTIVE_PROTOCOL".to_string(),
+            "ollama".to_string(),
+        )]);
+        assert_eq!(
+            normalize_native_model_spec("qwen3:8b", &ol),
+            "ollama/qwen3:8b"
+        );
     }
 }

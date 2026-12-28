@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { flowApi } from "../api/client";
 import { flowExtApi } from "../api/clientExt";
+import { ExecutorModelConfigPanel } from "../components/settings/ExecutorModelConfigPanel";
 import { IconCheck, IconCopy, IconTrash } from "../components/ui/Icons";
 import { useUiFeedback } from "../components/ui/ToastProvider";
+import type { I18nDict } from "../i18n/translations";
 import type { ProjectRecord } from "../types/flow";
 import type {
   ApiTokenItem,
@@ -16,14 +18,18 @@ import type {
 } from "../types/flowExt";
 
 interface Props {
+  dict: I18nDict;
+  isAdmin: boolean;
   activeProjectId: string | null;
   projects: ProjectRecord[];
+  initialTab?: { tab: "models" | "tokens" | "domains" | "security" | "users"; executorId?: string | null; nonce: number } | null;
   onRefresh: () => void;
 }
 
-export function AccountGovernancePage({ activeProjectId, projects, onRefresh }: Props) {
+export function AccountGovernancePage({ dict, isAdmin, activeProjectId, projects, initialTab, onRefresh }: Props) {
   const ui = useUiFeedback();
-  const [tab, setTab] = useState<"tokens" | "domains" | "security" | "users">("tokens");
+  const [tab, setTab] = useState<"models" | "tokens" | "domains" | "security" | "users">(initialTab?.tab ?? "models");
+  const [focusExecutorId, setFocusExecutorId] = useState<string | null>(initialTab?.executorId ?? null);
   const [tokens, setTokens] = useState<ApiTokenItem[]>([]);
   const [revealedTok, setRevealedTok] = useState<string | null>(null);
   const [gitCreds, setGitCreds] = useState<UserGitCredItem[]>([]);
@@ -79,7 +85,7 @@ export function AccountGovernancePage({ activeProjectId, projects, onRefresh }: 
         flowExtApi.listHostTrust().catch(() => ({ items: [] })),
         flowApi.listProjects({ include_archived: true }).catch(() => ({ items: projects })),
         flowExtApi.getDomainReport(30).catch(() => ({ items: [] })),
-        flowExtApi.listExecutorModels().catch(() => ({ items: [] })),
+        flowExtApi.listExecutorModels(activeProjectId || undefined).catch(() => ({ items: [] })),
       ]);
       setTokens(tRes.items);
       setGitCreds(gRes.items);
@@ -114,6 +120,15 @@ export function AccountGovernancePage({ activeProjectId, projects, onRefresh }: 
     void loadAll();
   }, [activeProjectId]);
 
+  useEffect(() => {
+    if (initialTab?.tab) {
+      setTab(initialTab.tab);
+      if (initialTab.executorId !== undefined) {
+        setFocusExecutorId(initialTab.executorId ?? null);
+      }
+    }
+  }, [initialTab?.nonce]);
+
   const mcpPromptSnippet = JSON.stringify(
     {
       mcpServers: {
@@ -134,6 +149,9 @@ export function AccountGovernancePage({ activeProjectId, projects, onRefresh }: 
   return (
     <div style={{ display: "grid", gap: "0.9rem" }}>
       <div className="zf-card" style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+        <button className={`zf-btn ${tab === "models" ? "zf-btn-primary" : ""}`} onClick={() => setTab("models")}>
+          {dict.modelCfgTabTitle}
+        </button>
         <button className={`zf-btn ${tab === "tokens" ? "zf-btn-primary" : ""}`} onClick={() => setTab("tokens")}>
           API 密钥 · MCP 接入 · 个人 Git
         </button>
@@ -149,6 +167,21 @@ export function AccountGovernancePage({ activeProjectId, projects, onRefresh }: 
           </button>
         )}
       </div>
+
+      {/* 0. AGENT MODELS & ENDPOINTS */}
+      {tab === "models" && (
+        <ExecutorModelConfigPanel
+          dict={dict}
+          activeProjectId={activeProjectId}
+          isAdmin={isAdmin}
+          executors={executors}
+          focusExecutorId={focusExecutorId}
+          onChanged={() => {
+            void loadAll();
+            onRefresh();
+          }}
+        />
+      )}
 
       {/* 1. TOKENS + MCP SETUP + GIT */}
       {tab === "tokens" && (

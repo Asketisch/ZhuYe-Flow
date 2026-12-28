@@ -109,4 +109,8 @@ pub(crate) const MIGRATIONS: &[(&str, &str)] = &[
         "027_wave2_credentials_concurrency_timers",
         include_str!("../../../../migrations/027_wave2_credentials_concurrency_timers.sql"),
     ),
+    (
+        "028_executor_model_configs",
+        include_str!("../../../../migrations/028_executor_model_configs.sql"),
+    ),
 ];

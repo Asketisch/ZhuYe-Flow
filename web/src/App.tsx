@@ -100,6 +100,11 @@ export function App() {
     mode: "list" | "kanban" | "triage" | "cycles";
     nonce: number;
   } | null>(null);
+  const [accountInitialTab, setAccountInitialTab] = useState<{
+    tab: "models" | "tokens" | "domains" | "security" | "users";
+    executorId?: string | null;
+    nonce: number;
+  } | null>(null);
   const [projectEventSeq, setProjectEventSeq] = useState(0);
 
   const dict = getDict(locale);
@@ -213,26 +218,26 @@ export function App() {
     async (pid = activeProjectId) => {
       setRefreshing(true);
       try {
-        const [pRes, appRes, hRes] = await Promise.all([
+        const [pRes, appRes] = await Promise.all([
           flowApi.listProjects(),
           flowApi.listApprovals(true),
-          flowApi.listHarnesses(),
         ]);
         setProjects(pRes.items);
         setApprovals(appRes.items);
-        setHarnesses(hRes.items);
 
         const hasPid = pid && pRes.items.some((p) => p.id === pid);
         const effectivePid = hasPid ? pid : pRes.items[0]?.id || null;
         if (effectivePid !== pid) setActiveProjectId(effectivePid);
 
-        const [wfRes, rRes, roleRes, sbxRes, repoRes] = await Promise.all([
+        const [hRes, wfRes, rRes, roleRes, sbxRes, repoRes] = await Promise.all([
+          flowApi.listHarnesses(effectivePid || undefined),
           flowApi.listWorkflows(effectivePid || undefined),
           flowApi.listRuns(effectivePid || undefined),
           flowApi.listRoles(effectivePid || undefined),
           flowApi.listSandboxes(effectivePid || undefined),
           effectivePid ? flowApi.listRepositories(effectivePid) : Promise.resolve({ items: [] }),
         ]);
+        setHarnesses(hRes.items);
         setWorkflows(wfRes.items);
         setRuns(rRes.items);
         setRoles(roleRes.items);
@@ -626,6 +631,7 @@ export function App() {
         <main style={{ padding: "1.05rem", maxWidth: 1520, width: "100%", margin: "0 auto", minWidth: 0 }}>
           {tab === "workbench" && (
             <WorkbenchPage
+              dict={dict}
               activeProjectId={activeProjectId}
               workflows={workflows}
               roles={roles}
@@ -633,6 +639,10 @@ export function App() {
               onOpenRun={(rid) => {
                 navigate("runs", rid);
                 void refreshAll();
+              }}
+              onOpenModelSettings={(executorId) => {
+                setAccountInitialTab({ tab: "models", executorId, nonce: Date.now() });
+                navigate("account");
               }}
               onImportWorkflowToml={(toml) => {
                 setImportedToml({ nonce: Date.now(), toml });
@@ -700,6 +710,10 @@ export function App() {
                 navigate("runs", rid);
                 void refreshAll();
               }}
+              onOpenModelSettings={(executorId) => {
+                setAccountInitialTab({ tab: "models", executorId, nonce: Date.now() });
+                navigate("account");
+              }}
             />
           )}
           {tab === "sandboxes" && (
@@ -745,13 +759,20 @@ export function App() {
               roles={roles}
               workflows={workflows}
               repositories={repositories}
+              onOpenModelSettings={(executorId) => {
+                setAccountInitialTab({ tab: "models", executorId: executorId ?? null, nonce: Date.now() });
+                navigate("account");
+              }}
               onRefresh={() => void refreshAll()}
             />
           )}
           {tab === "account" && (
             <AccountGovernancePage
+              dict={dict}
+              isAdmin={user.platform_role === "admin" || user.platform_role === "platform_admin"}
               activeProjectId={activeProjectId}
               projects={projects}
+              initialTab={accountInitialTab}
               onRefresh={() => void refreshAll()}
             />
           )}

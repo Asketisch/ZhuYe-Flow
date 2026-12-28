@@ -447,5 +447,6 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
         )
         // 平台能力清单（MCP / OpenAPI 发现）
         .route("/capabilities", get(mcp_tools_ext::capabilities_manifest));
+    let router = crate::routes::executor_configs::mount_routes(router);
     crate::router_roadmap::mount_roadmap_routes(router)
 }

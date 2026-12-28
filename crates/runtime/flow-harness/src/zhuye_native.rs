@@ -236,12 +236,21 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
     // 执行角色级 session_start 生命周期钩子
     crate::hook_runner::run_role_hooks(&inv, "session_start", &[]).await?;
 
-    let model = inv
+    let raw_model = inv
         .model
         .clone()
         .or_else(|| inv.role.as_ref().and_then(|r| r.default_model.clone()))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != "default")
+        .or_else(|| {
+            inv.env
+                .get("ZHUYE_FLOW_DEFAULT_MODEL")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && s != "default")
+        })
         .or_else(|| std::env::var("ZHUYE_MODEL").ok().filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "mock".to_string());
+    let model = crate::native_endpoints::normalize_native_model_spec(&raw_model, &inv.env);
 
     let rollout_dir = inv.scratch_dir.join("rollout");
     let traces_dir = inv.scratch_dir.join("traces");

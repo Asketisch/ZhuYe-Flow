@@ -100,6 +100,20 @@ pub struct ExecutorDescriptor {
     pub supports_tool_policy: bool,
     #[serde(default)]
     pub required_env_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub has_api_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models_fetched_at: Option<DateTime<Utc>>,
 }
 
 /// 对话流式发起请求。

@@ -152,15 +152,15 @@ impl NodeExecutor for AgentNodeExecutor {
             .get(&harness_id)
             .map_err(|e| NodeError::Execution(e.to_string()))?;
 
-        let resolved_model = model
-            .clone()
-            .or_else(|| role.as_ref().and_then(|r| r.default_model.clone()))
-            .or_else(|| {
-                ctx.rendered_config
-                    .get("model")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string)
-            });
+        let pick = |s: Option<&str>| {
+            s.map(str::trim)
+                .filter(|v| !v.is_empty() && *v != "default")
+                .map(ToString::to_string)
+        };
+        let resolved_model = pick(model.as_deref())
+            .or_else(|| pick(role.as_ref().and_then(|r| r.default_model.as_deref())))
+            .or_else(|| pick(ctx.rendered_config.get("model").and_then(|v| v.as_str())))
+            .or_else(|| pick(ctx.env.get("ZHUYE_FLOW_DEFAULT_MODEL").map(String::as_str)));
 
         let resolved_effort = effort
             .clone()

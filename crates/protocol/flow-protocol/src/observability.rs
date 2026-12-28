@@ -74,16 +74,54 @@ impl FailureReason {
             Self::EgressBlocked
         } else if lower.contains("drift") || lower.contains("漂移") {
             Self::SandboxDriftRejected
+        } else if lower.contains("sandbox prepare") || lower.contains("准备沙箱失败") {
+            Self::SandboxPrepareFailed
+        } else if lower.contains("runtime offline") || lower.contains("运行时离线") {
+            Self::RuntimeOffline
+        } else if lower.contains("queued expired") || lower.contains("排队超时") {
+            Self::QueuedExpired
         } else if lower.contains("idle timeout") || lower.contains("静默超时") {
             Self::IdleTimeout
+        } else if lower.contains("context length")
+            || lower.contains("context overflow")
+            || lower.contains("context_too_long")
+            || lower.contains("prompt is too long")
+        {
+            Self::AgentContextOverflow
+        } else if lower.contains("auth failed")
+            || lower.contains("[auth_failed]")
+            || lower.contains("rate limited")
+            || lower.contains("[rate_limited]")
+            || lower.contains("overloaded")
+            || lower.contains("provider error:")
+            || lower.contains("[provider_error]")
+            || lower.contains("sse parse:")
+            || lower.contains("[sse_parse_error]")
+            || lower.contains("[network_error]")
+            || lower.contains("all credentials exhausted")
+            || lower.contains("insufficient_quota")
+            || lower.contains("quota_exhausted")
+            || lower.contains("insufficient balance")
+            || lower.contains("resource_exhausted")
+            || lower.contains("usage_limit_reached")
+            || lower.contains("http 401")
+            || lower.contains("http 403")
+            || lower.contains("http 429")
+        {
+            Self::AgentProviderError
         } else if lower.contains("timeout") || lower.contains("超时") {
             Self::WallTimeout
-        } else if lower.contains("context length") || lower.contains("context overflow") {
-            Self::AgentContextOverflow
+        } else if lower.contains("approval rejected") || lower.contains("审批驳回") {
+            Self::ApprovalRejected
         } else if lower.contains("gate") || lower.contains("门禁") {
             Self::GateFailed
         } else if lower.contains("cancel") || lower.contains("取消") {
             Self::CancelRequested
+        } else if lower.contains("invalid request:")
+            || lower.contains("[invalid_request]")
+            || lower.contains("turn 中止")
+        {
+            Self::AgentExecutionFailed
         } else {
             Self::Unknown
         }
@@ -332,4 +370,93 @@ pub struct NodeSteerRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_message_covers_all_failure_reasons() {
+        assert_eq!(
+            FailureReason::classify_message("docker unavailable"),
+            FailureReason::DockerUnavailable
+        );
+        assert_eq!(
+            FailureReason::classify_message("image foo not found"),
+            FailureReason::ImagePullFailed
+        );
+        assert_eq!(
+            FailureReason::classify_message("egress domain not allowed"),
+            FailureReason::EgressBlocked
+        );
+        assert_eq!(
+            FailureReason::classify_message("沙箱漂移被拒绝"),
+            FailureReason::SandboxDriftRejected
+        );
+        assert_eq!(
+            FailureReason::classify_message("准备沙箱失败"),
+            FailureReason::SandboxPrepareFailed
+        );
+        assert_eq!(
+            FailureReason::classify_message("runtime offline"),
+            FailureReason::RuntimeOffline
+        );
+        assert_eq!(
+            FailureReason::classify_message("排队超时"),
+            FailureReason::QueuedExpired
+        );
+        assert_eq!(
+            FailureReason::classify_message("节点静默超时"),
+            FailureReason::IdleTimeout
+        );
+        assert_eq!(
+            FailureReason::classify_message("节点执行超时"),
+            FailureReason::WallTimeout
+        );
+        assert_eq!(
+            FailureReason::classify_message(
+                "Turn 中止 [CONTEXT_TOO_LONG]: context length exceeded"
+            ),
+            FailureReason::AgentContextOverflow
+        );
+        assert_eq!(
+            FailureReason::classify_message("Turn 中止 [AUTH_FAILED]: auth failed"),
+            FailureReason::AgentProviderError
+        );
+        assert_eq!(
+            FailureReason::classify_message(
+                "Turn 中止 [RATE_LIMITED]: rate limited, retry after 1000ms"
+            ),
+            FailureReason::AgentProviderError
+        );
+        assert_eq!(
+            FailureReason::classify_message(
+                "Turn 中止 [PROVIDER_ERROR]: provider error: 403 forbidden"
+            ),
+            FailureReason::AgentProviderError
+        );
+        assert_eq!(
+            FailureReason::classify_message(
+                "Turn 中止 [INVALID_REQUEST]: invalid request: bad param"
+            ),
+            FailureReason::AgentExecutionFailed
+        );
+        assert_eq!(
+            FailureReason::classify_message("审批驳回"),
+            FailureReason::ApprovalRejected
+        );
+        assert_eq!(
+            FailureReason::classify_message("门禁未通过"),
+            FailureReason::GateFailed
+        );
+        assert_eq!(
+            FailureReason::classify_message("cancel requested"),
+            FailureReason::CancelRequested
+        );
+        assert_eq!(
+            FailureReason::classify_message("completely unrelated error"),
+            FailureReason::Unknown
+        );
+    }
 }

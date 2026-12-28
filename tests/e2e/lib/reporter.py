@@ -118,8 +118,8 @@ def dump_failure_diagnostics(
     scenario_name: str,
     exc: BaseException,
 ) -> Path:
-    """失败时抓取 Fake LLM 完整请求轨迹与失败上下文写入 ``diagnostics/``。"""
-    diag_dir = report_dir / "diagnostics"
+    """失败时抓取 Fake LLM 完整请求轨迹与失败上下文写入 ``diagnostics/<scenario>/``。"""
+    diag_dir = report_dir / "diagnostics" / scenario_name
     diag_dir.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -148,6 +148,8 @@ def dump_failure_diagnostics(
         "fake_llm_url": ctx.args.fake_llm_url,
         "state": safe_state,
     }
+    if hasattr(exc, "results"):
+        failure_ctx["subcases"] = [r.to_dict() for r in getattr(exc, "results")]
     (diag_dir / "failure_context.json").write_text(
         json.dumps(failure_ctx, ensure_ascii=False, indent=2),
         encoding="utf-8",

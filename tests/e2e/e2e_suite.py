@@ -46,6 +46,7 @@ def _list_scenarios() -> int:
 def run_suite(args: argparse.Namespace) -> int:
     selected_names = _split_csv(args.scenario)
     selected_tags = _split_csv(args.tag)
+    collect_all = bool(getattr(args, "collect_all", False))
     try:
         plan = resolve_scenarios(ALL_SCENARIOS, selected_names or None, selected_tags or None)
     except ValueError as err:
@@ -57,53 +58,75 @@ def run_suite(args: argparse.Namespace) -> int:
         return 2
 
     ctx = E2EContext(args)
+    ctx.collect_all = collect_all
     report_dir = Path(args.report_dir) if args.report_dir else Path(args.workdir)
     results: list[dict[str, Any]] = []
-    failed_exc: BaseException | None = None
+    failed_names: set[str] = set()
+    first_exc: BaseException | None = None
     total_t0 = time.monotonic()
 
     print(
         f"=== ZhuYe-Flow 端到端测试开始 (sfx={ctx.sfx}, scenarios={len(plan)}, "
-        f"base={args.base_url}, fake_llm={args.fake_llm_url}) ===",
+        f"collect_all={collect_all}, base={args.base_url}, fake_llm={args.fake_llm_url}) ===",
         flush=True,
     )
 
     for idx, spec in enumerate(plan):
+        broken_deps = [d for d in spec.depends_on if d in failed_names]
+        if broken_deps:
+            failed_names.add(spec.name)
+            results.append(
+                {
+                    "name": spec.name,
+                    "tags": list(spec.tags),
+                    "description": spec.description,
+                    "status": "skipped",
+                    "elapsed_secs": 0.0,
+                    "error": f"前置场景失败: {', '.join(broken_deps)}",
+                }
+            )
+            continue
+
         t0 = time.monotonic()
         print(f"-> 运行场景 {spec.name} ...", flush=True)
         try:
             spec.fn(ctx)
         except BaseException as exc:  # noqa: BLE001
             elapsed = round(time.monotonic() - t0, 3)
-            failed_exc = exc
+            if first_exc is None:
+                first_exc = exc
+            failed_names.add(spec.name)
             tb_text = traceback.format_exc()
-            results.append(
-                {
-                    "name": spec.name,
-                    "tags": list(spec.tags),
-                    "description": spec.description,
-                    "status": "failed",
-                    "elapsed_secs": elapsed,
-                    "error_type": type(exc).__name__,
-                    "error": str(exc),
-                    "traceback": tb_text,
-                }
-            )
+            entry: dict[str, Any] = {
+                "name": spec.name,
+                "tags": list(spec.tags),
+                "description": spec.description,
+                "status": "failed",
+                "elapsed_secs": elapsed,
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+                "traceback": tb_text,
+            }
+            if hasattr(exc, "results"):
+                entry["subcases"] = [r.to_dict() for r in getattr(exc, "results")]
+            results.append(entry)
             diag_dir = dump_failure_diagnostics(report_dir, ctx, spec.name, exc)
             print(f"[FAIL] {spec.name} ({elapsed}s): {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             print(f"       诊断信息已写入: {diag_dir}", file=sys.stderr, flush=True)
-            for rest in plan[idx + 1 :]:
-                results.append(
-                    {
-                        "name": rest.name,
-                        "tags": list(rest.tags),
-                        "description": rest.description,
-                        "status": "skipped",
-                        "elapsed_secs": 0.0,
-                        "error": f"前置场景 {spec.name} 失败",
-                    }
-                )
-            break
+            if not collect_all:
+                for rest in plan[idx + 1 :]:
+                    results.append(
+                        {
+                            "name": rest.name,
+                            "tags": list(rest.tags),
+                            "description": rest.description,
+                            "status": "skipped",
+                            "elapsed_secs": 0.0,
+                            "error": f"前置场景 {spec.name} 失败",
+                        }
+                    )
+                break
+            continue
 
         elapsed = round(time.monotonic() - t0, 3)
         results.append(
@@ -118,12 +141,12 @@ def run_suite(args: argparse.Namespace) -> int:
         print(f"[PASS] {spec.name} ({elapsed}s)", flush=True)
 
     total_elapsed = round(time.monotonic() - total_t0, 3)
-    overall_status = "failed" if failed_exc is not None else "passed"
+    overall_status = "failed" if first_exc is not None else "passed"
     paths = write_reports(report_dir, ctx.sfx, overall_status, total_elapsed, results)
 
-    if failed_exc is not None:
+    if first_exc is not None:
         print(
-            f"=== 端到端测试失败（总耗时 {total_elapsed}s），摘要：{paths['summary']} ===",
+            f"=== 端到端测试失败（失败场景 {len(failed_names)} 个，总耗时 {total_elapsed}s），摘要：{paths['summary']} ===",
             file=sys.stderr,
             flush=True,
         )
@@ -147,6 +170,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--workdir")
     parser.add_argument("--report-dir", default=None, help="报告输出目录（默认与 --workdir 相同）")
     parser.add_argument("--static-enabled", action="store_true")
+    parser.add_argument("--chaos-enabled", action="store_true", help="启用 Worker SIGKILL / 租约接管混沌测试")
+    parser.add_argument("--collect-all", action="store_true", help="失败后继续跑完所有独立场景与子用例")
     parser.add_argument("--scenario", default=None, help="按名称选择场景（支持逗号分隔多选，自动补齐依赖）")
     parser.add_argument("--tag", default=None, help="按标签筛选场景（支持逗号分隔多选，自动补齐依赖）")
     return parser

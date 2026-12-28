@@ -24,6 +24,18 @@ from .s09_control_flow import scenario_s9_self_loop_route_label_join_and_cancel
 from .s10_interactive_dag import scenario_s10_interactive_dag_controls
 from .s11_manager_agent import scenario_s11_manager_agent_buffered_reports
 from .s12_parity_endpoints import scenario_s12_pricing_endpoint_ws_subflow
+from .s13_llm_http_faults import scenario_s13_llm_http_faults
+from .s14_llm_stream_protocol_faults import scenario_s14_llm_stream_protocol_faults
+from .s15_llm_tool_semantic_faults import scenario_s15_llm_tool_semantic_faults
+from .s16_llm_failover_and_retry import scenario_s16_llm_failover_and_retry
+from .s17_manager_agent_faults import scenario_s17_manager_agent_faults
+from .s18_executors_and_routing_matrix import scenario_s18_executors_and_routing_matrix
+from .s19_timeouts_backoff_and_cancel import scenario_s19_timeouts_backoff_and_cancel
+from .s20_chaos_worker_lease_concurrency import scenario_s20_chaos_worker_lease_concurrency
+from .s21_external_cli_and_mcp_faults import scenario_s21_external_cli_and_mcp_faults
+from .s22_platform_domain_exhaustion import scenario_s22_platform_domain_exhaustion
+from .s23_security_boundaries_and_negative import scenario_s23_security_boundaries_and_negative
+from .s24_docker_sandbox_and_egress import scenario_s24_docker_sandbox_and_egress
 
 ALL_SCENARIOS: list[ScenarioSpec] = [
     ScenarioSpec(
@@ -109,5 +121,89 @@ ALL_SCENARIOS: list[ScenarioSpec] = [
         depends_on=("S2_auth_rbac_and_git_repo", "S3_zhuye_native_openai_multi_turn"),
         tags=("platform",),
         description="模型费率卡与成本报告、Deploy as API 命名端点、WebSocket 事件流、SubFlow + ArtifactPointer",
+    ),
+    ScenarioSpec(
+        name="S13_llm_http_faults",
+        fn=scenario_s13_llm_http_faults,
+        depends_on=("S2_auth_rbac_and_git_repo",),
+        tags=("llm", "llm-faults", "resilience"),
+        description="4 协议 Pairwise 瞬态 HTTP 恢复与不可重试故障/配额耗尽/脱敏全矩阵",
+    ),
+    ScenarioSpec(
+        name="S14_llm_stream_protocol_faults",
+        fn=scenario_s14_llm_stream_protocol_faults,
+        depends_on=("S2_auth_rbac_and_git_repo",),
+        tags=("llm", "llm-faults", "resilience"),
+        description="多协议传输断流、流内错误帧重置、畸变载荷、静默看门狗与取消断连",
+    ),
+    ScenarioSpec(
+        name="S15_llm_tool_semantic_faults",
+        fn=scenario_s15_llm_tool_semantic_faults,
+        depends_on=("S2_auth_rbac_and_git_repo",),
+        tags=("llm", "llm-faults", "resilience"),
+        description="畸形工具 JSON/缺失必填/未知工具/重复 ID 自愈、SSTI 防护与并行混合工具",
+    ),
+    ScenarioSpec(
+        name="S16_llm_failover_and_retry",
+        fn=scenario_s16_llm_failover_and_retry,
+        depends_on=("S2_auth_rbac_and_git_repo",),
+        tags=("llm", "llm-faults", "resilience"),
+        description="多凭据池冷却 Failover（验证不被环境变量单条目覆写）与 Responses API 流内故障恢复",
+    ),
+    ScenarioSpec(
+        name="S17_manager_agent_faults",
+        fn=scenario_s17_manager_agent_faults,
+        depends_on=("S2_auth_rbac_and_git_repo",),
+        tags=("manager", "llm-faults", "resilience"),
+        description="管理 Agent 全动作矩阵、非法 jump_to 拦截、自身 LLM 故障兜底与取消保护",
+    ),
+    ScenarioSpec(
+        name="S18_executors_and_routing_matrix",
+        fn=scenario_s18_executors_and_routing_matrix,
+        depends_on=("S2_auth_rbac_and_git_repo",),
+        tags=("core", "resilience"),
+        description="全量 Task 执行器（http/git/artifact/transform/toolhub_*）、Default 边与 Join/错误策略",
+    ),
+    ScenarioSpec(
+        name="S19_timeouts_backoff_and_cancel",
+        fn=scenario_s19_timeouts_backoff_and_cancel,
+        depends_on=("S2_auth_rbac_and_git_repo",),
+        tags=("resilience",),
+        description="指数退避重试、自定义不可重试错误、退避期取消、硬超时与自纠错转人工",
+    ),
+    ScenarioSpec(
+        name="S20_chaos_worker_lease_concurrency",
+        fn=scenario_s20_chaos_worker_lease_concurrency,
+        depends_on=("S2_auth_rbac_and_git_repo",),
+        tags=("chaos", "resilience"),
+        description="多 Worker 并发认领、审批乐观锁冲突与 SIGKILL 租约过期接管混沌测试",
+    ),
+    ScenarioSpec(
+        name="S21_external_cli_and_mcp_faults",
+        fn=scenario_s21_external_cli_and_mcp_faults,
+        depends_on=("S2_auth_rbac_and_git_repo",),
+        tags=("extcli", "resilience", "security"),
+        description="外部 CLI 上游 500 传播、宿主机密钥环境清洗与超时中止",
+    ),
+    ScenarioSpec(
+        name="S22_platform_domain_exhaustion",
+        fn=scenario_s22_platform_domain_exhaustion,
+        depends_on=("S2_auth_rbac_and_git_repo",),
+        tags=("platform",),
+        description="Executor Configs/模型清单故障、Fork/Steer、PM Roadmap/Triage、ToolHub、Evidence 与全部内置 SOP 校验",
+    ),
+    ScenarioSpec(
+        name="S23_security_boundaries_and_negative",
+        fn=scenario_s23_security_boundaries_and_negative,
+        depends_on=("S2_auth_rbac_and_git_repo",),
+        tags=("security", "resilience"),
+        description="非法 TOML/环/悬空边、严格模板未定义变量、路径穿越、伪造 JWT/PAT 与全出口脱敏扫描",
+    ),
+    ScenarioSpec(
+        name="S24_docker_sandbox_and_egress",
+        fn=scenario_s24_docker_sandbox_and_egress,
+        depends_on=("S2_auth_rbac_and_git_repo",),
+        tags=("docker",),
+        description="可选真实 Docker 沙箱与镜像缺失负向校验（仅 --tag docker）",
     ),
 ]

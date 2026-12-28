@@ -7,8 +7,16 @@ export interface ErrorGuard {
   assertZeroErrors: () => void;
 }
 
-/** 监控页面全程 JS 运行时异常与 console.error，零容错断言。 */
-export function attachZeroErrorGuard(page: Page): ErrorGuard {
+export interface AllowedHttpError {
+  status: number;
+  url: RegExp;
+}
+
+/** 监控页面全程 JS 运行时异常与 console.error，零容错断言（支持按需声明显式预期的负向状态）。 */
+export function attachZeroErrorGuard(
+  page: Page,
+  ignoreHttp: AllowedHttpError[] = [],
+): ErrorGuard {
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
 
@@ -22,6 +30,9 @@ export function attachZeroErrorGuard(page: Page): ErrorGuard {
     // 仅忽略浏览器对 favicon.ico 的默认探测 404，以及首屏未登录探测 HttpOnly 会话的 /api/v1/auth/me 401
     if (text.includes("favicon.ico") || locUrl.endsWith("/favicon.ico")) return;
     if (text.includes("401") && locUrl.endsWith("/api/v1/auth/me")) return;
+    if (ignoreHttp.some((rule) => text.includes(String(rule.status)) && rule.url.test(locUrl))) {
+      return;
+    }
     consoleErrors.push(locUrl ? `${text} (${locUrl})` : text);
   });
 

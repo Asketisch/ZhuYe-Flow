@@ -22,29 +22,72 @@ pub fn is_retryable_node_error(err: &str, policy: &NodeExecutionPolicy) -> bool 
         "access denied",
         "http 400",
         "http 401",
+        "http 402",
         "http 403",
         "http 404",
+        "http 413",
+        "http 422",
         "status 400",
         "status 401",
+        "status 402",
         "status 403",
         "status 404",
+        "status 413",
+        "status 422",
+        // 修复 GAP-1：匹配 zhuye-agent LlmError::Display 与 TurnAborted 错误码，避免不可重试 LLM 故障空转重试。
+        "auth failed",
+        "[auth_failed]",
+        "invalid request:",
+        "[invalid_request]",
+        "context length exceeded",
+        "[context_too_long]",
+        "prompt is too long",
+        "provider error: 400",
+        "provider error: 401",
+        "provider error: 402",
+        "provider error: 403",
+        "provider error: 404",
+        "provider error: 413",
+        "provider error: 422",
+        "insufficient_quota",
+        "insufficient balance",
+        "resource_exhausted",
+        "usage_limit_reached",
+        "=auth",
+        "quota_exhausted",
+        "=context_too_long",
+        "=invalid_request",
     ];
     !BUILTIN_NON_RETRYABLE.iter().any(|p| lower.contains(p))
 }
 
-/// 若错误信息包含 `retry-after: <secs>` 提示，提取单次覆盖退避毫秒数（封顶 300s）。
+/// 若错误信息包含 `retry-after: <secs>` 或 `retry after <ms>ms` 提示，提取单次覆盖退避毫秒数（封顶 300s）。
 pub fn parse_retry_after_ms(err: &str) -> Option<u64> {
     let lower = err.to_ascii_lowercase();
-    let idx = lower.find("retry-after")?;
-    let rest = lower[idx + "retry-after".len()..].trim_start_matches([':', ' ', '=']);
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        return None;
+    if let Some(idx) = lower.find("retry-after") {
+        let rest = lower[idx + "retry-after".len()..].trim_start_matches([':', ' ', '=']);
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty() {
+            return digits
+                .parse::<u64>()
+                .ok()
+                .map(|s| s.min(300).saturating_mul(1000));
+        }
     }
-    digits
-        .parse::<u64>()
-        .ok()
-        .map(|s| s.min(300).saturating_mul(1000))
+    if let Some(idx) = lower.find("retry after") {
+        let rest = lower[idx + "retry after".len()..].trim_start_matches([':', ' ', '=']);
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty() {
+            let suffix = rest[digits.len()..].trim_start();
+            let val = digits.parse::<u64>().ok()?;
+            return Some(if suffix.starts_with("ms") {
+                val.min(300_000)
+            } else {
+                val.min(300).saturating_mul(1000)
+            });
+        }
+    }
+    None
 }
 
 /// 计算指数退避 + `0.8x + 0.2x*rand` 抖动毫秒数（全整数饱和防浮点转整溢出睡 292 年）。
@@ -237,7 +280,28 @@ mod tests {
         assert!(!is_retryable_node_error("HTTP 400 Bad Request", &policy));
         assert!(!is_retryable_node_error("模板渲染失败: 缺少变量", &policy));
         assert!(!is_retryable_node_error("Invalid Schema error", &policy));
+        assert!(!is_retryable_node_error(
+            "Turn 中止 [AUTH_FAILED]: auth failed",
+            &policy
+        ));
+        assert!(!is_retryable_node_error(
+            "Turn 中止 [PROVIDER_ERROR]: provider error: 403 forbidden",
+            &policy
+        ));
+        assert!(!is_retryable_node_error(
+            "Turn 中止 [CONTEXT_TOO_LONG]: context length exceeded",
+            &policy
+        ));
+        assert!(!is_retryable_node_error("insufficient_quota", &policy));
         assert!(is_retryable_node_error("HTTP 502 Bad Gateway", &policy));
+        assert!(is_retryable_node_error(
+            "Turn 中止 [RATE_LIMITED]: rate limited, retry after 1500ms",
+            &policy
+        ));
+        assert!(is_retryable_node_error(
+            "Turn 中止 [PROVIDER_ERROR]: provider error: 408 timeout",
+            &policy
+        ));
 
         let b0 = compute_retry_backoff_ms(0, &policy, "502", 100);
         assert!((800..=1000).contains(&b0), "b0={b0}");
@@ -247,5 +311,10 @@ mod tests {
         policy.backoff_coeff = Some(f64::INFINITY);
         let b_inf = compute_retry_backoff_ms(5, &policy, "Retry-After: 3", 0);
         assert_eq!(b_inf, 3000, "Retry-After 应单次覆写退避");
+        assert_eq!(
+            parse_retry_after_ms("rate limited, retry after 1500ms"),
+            Some(1500),
+            "应解析 ZhuYe LlmError 毫秒格式 Retry-After"
+        );
     }
 }

@@ -1,5 +1,5 @@
 # ── ZhuYe-Flow Makefile ────────────────────────────────────────────────────
-.PHONY: check clippy test build fmt pr main release e2e e2e-split e2e-web migrate seed dev-db dev-down run-all web-install web-build gc gc-deep help
+.PHONY: check clippy test build fmt pr main release e2e e2e-split e2e-web e2e-faults e2e-exhaustive migrate seed dev-db dev-down run-all web-install web-build gc gc-deep help
 
 GC_DAYS ?= 7
 
@@ -35,13 +35,21 @@ main:
 release:
 	python3 tests/runner.py run --suite release
 
-## e2e: 启动伪装 LLM HTTP 服务并运行全场景端到端测试（S1-S12）
+## e2e: 启动伪装 LLM HTTP 服务并运行全场景端到端测试（S1-S23）
 e2e:
 	./tests/e2e/run_e2e.sh --isolated-pg
 
 ## e2e-split: 双进程分离模式（api + worker）运行端到端测试
 e2e-split:
 	./tests/e2e/run_e2e.sh --isolated-pg --split
+
+## e2e-faults: 专注 LLM/引擎/外部 CLI/安全 故障注入矩阵（collect-all 汇总全部问题）
+e2e-faults:
+	./tests/e2e/run_e2e.sh --isolated-pg --collect-all --tag llm-faults,resilience,security
+
+## e2e-exhaustive: 全量穷举端到端测试（S1-S23 + 双进程 split + 混沌 + 覆盖度矩阵）
+e2e-exhaustive:
+	./tests/e2e/run_e2e.sh --isolated-pg --split --chaos --collect-all
 
 ## e2e-web: 运行后端全场景 E2E 并串联 Playwright 真实浏览器 Web UI E2E
 e2e-web:

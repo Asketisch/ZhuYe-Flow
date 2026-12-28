@@ -28,7 +28,7 @@ def _noop(_: E2EContext) -> None:
 class E2EHarnessUnitTests(unittest.TestCase):
     def test_all_registered_scenarios_have_valid_dag(self) -> None:
         ordered = resolve_scenarios(ALL_SCENARIOS)
-        self.assertEqual(len(ordered), 12)
+        self.assertGreaterEqual(len(ordered), 12)
         names = [s.name for s in ordered]
         self.assertIn("S10_interactive_dag_controls", names)
         self.assertIn("S11_manager_agent_buffered_reports", names)
@@ -56,6 +56,7 @@ class E2EHarnessUnitTests(unittest.TestCase):
             [
                 "S2_auth_rbac_and_git_repo",
                 "S11_manager_agent_buffered_reports",
+                "S17_manager_agent_faults",
             ],
         )
 
@@ -140,6 +141,46 @@ class E2EHarnessUnitTests(unittest.TestCase):
             self.assertEqual(fctx["state"], {"project_id": "proj-1"})
             self.assertNotIn("admin_jwt", fctx["state"])
             self.assertNotIn("pat_token", fctx["state"])
+
+    def test_pairwise_generator_covers_all_pairs(self) -> None:
+        from lib.matrix import generate_pairwise
+
+        dims = {
+            "protocol": ["openai", "anthropic", "google", "responses", "ollama"],
+            "stream": [True, False],
+            "fault": ["429", "500", "disconnect", "ok"],
+        }
+        combos = generate_pairwise(dims)
+        self.assertLess(len(combos), 5 * 2 * 4)
+        keys = list(dims.keys())
+        for i in range(len(keys)):
+            for j in range(i + 1, len(keys)):
+                k1, k2 = keys[i], keys[j]
+                expected = {(a, b) for a in dims[k1] for b in dims[k2]}
+                seen = {(row[k1], row[k2]) for row in combos}
+                self.assertEqual(seen, expected, f"未完全覆盖二元组合 ({k1}, {k2})")
+
+    def test_run_subcases_collect_all_runs_every_case(self) -> None:
+        from lib.matrix import SubcaseBatchFailure, SubcaseSpec, run_subcases
+
+        ran: list[str] = []
+
+        def ok_case() -> None:
+            ran.append("ok")
+
+        def bad_case() -> None:
+            ran.append("bad")
+            raise AssertionError("boom")
+
+        cases = [
+            SubcaseSpec(id="c1_bad", fn=bad_case),
+            SubcaseSpec(id="c2_ok", fn=ok_case),
+            SubcaseSpec(id="c3_bad", fn=bad_case),
+        ]
+        with self.assertRaises(SubcaseBatchFailure) as ctx_err:
+            run_subcases("S_DEMO", cases, collect_all=True)
+        self.assertEqual(ran, ["bad", "ok", "bad"])
+        self.assertEqual(len([r for r in ctx_err.exception.results if r.status == "failed"]), 2)
 
 
 if __name__ == "__main__":

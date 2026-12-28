@@ -64,8 +64,22 @@ TASKS: dict[str, dict] = {
         "coverage": "conditional",
         "enabled": False,
         "command": ["tests/run_all.sh", "e2e-web"],
-        "note": "可选 Playwright 真实浏览器 Web UI E2E 子套件（认证/Studio/RunInspector/管理 Agent 面板）",
+        "note": "可选 Playwright 真实浏览器 Web UI E2E 子套件（13 页面 + 故障态 UX + Studio 负向与 i18n）",
         "timeout_s": 1800,
+    },
+    "flow.e2e.faults": {
+        "coverage": "conditional",
+        "enabled": True,
+        "command": ["tests/run_all.sh", "e2e-faults"],
+        "note": "Fake LLM 多协议故障注入、重试退避、外部 CLI 隔离与安全边界矩阵（collect-all）",
+        "timeout_s": 1800,
+    },
+    "flow.e2e.exhaustive": {
+        "coverage": "conditional",
+        "enabled": True,
+        "command": ["tests/run_all.sh", "e2e-exhaustive"],
+        "note": "全量 S1–S23 穷举 + 双进程 split + Worker SIGKILL 混沌 + 覆盖度矩阵",
+        "timeout_s": 2400,
     },
 }
 
@@ -95,6 +109,12 @@ SUITES: dict[str, list[str]] = {
     "e2e-web": [
         "flow.e2e.web",
     ],
+    "e2e-faults": [
+        "flow.e2e.faults",
+    ],
+    "e2e-exhaustive": [
+        "flow.e2e.exhaustive",
+    ],
     "nightly": [
         "flow.unit.backend",
         "flow.integration.engine",
@@ -102,6 +122,7 @@ SUITES: dict[str, list[str]] = {
         "flow.release",
         "flow.e2e.fake_llm",
         "flow.e2e.split",
+        "flow.e2e.faults",
     ],
     "release": [
         "flow.static",
@@ -111,6 +132,7 @@ SUITES: dict[str, list[str]] = {
         "flow.release",
         "flow.e2e.fake_llm",
         "flow.e2e.split",
+        "flow.e2e.exhaustive",
     ],
 }
 
@@ -124,4 +146,6 @@ CASE_INDEX: dict[str, str] = {
     "F-E2E": "flow.e2e.fake_llm",
     "F-E2E-SPLIT": "flow.e2e.split",
     "F-E2E-WEB": "flow.e2e.web",
+    "F-E2E-FAULTS": "flow.e2e.faults",
+    "F-E2E-EXHAUSTIVE": "flow.e2e.exhaustive",
 }

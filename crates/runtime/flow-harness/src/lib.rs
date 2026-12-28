@@ -10,6 +10,7 @@ pub mod host_exec;
 pub mod mcp_bridge;
 mod mcp_http;
 pub mod mock;
+mod native_cleanup;
 pub mod native_endpoints;
 pub mod sandbox_agent_exec;
 pub mod toolhub_runtime;

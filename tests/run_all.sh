@@ -78,6 +78,16 @@ run_e2e_web() {
   ./tests/e2e/run_e2e.sh --isolated-pg --with-web-ui
 }
 
+run_e2e_faults() {
+  echo "==> [e2e-faults] LLM/引擎/外部 CLI/安全 故障注入矩阵（collect-all）"
+  ./tests/e2e/run_e2e.sh --isolated-pg --collect-all --tag llm-faults,resilience,security
+}
+
+run_e2e_exhaustive() {
+  echo "==> [e2e-exhaustive] 全量 S1–S23 穷举 + 双进程 split + Worker 混沌 + 覆盖度矩阵"
+  ./tests/e2e/run_e2e.sh --isolated-pg --split --chaos --collect-all
+}
+
 case "$LAYER" in
   static)
     run_static
@@ -106,6 +116,12 @@ case "$LAYER" in
   e2e-web)
     run_e2e_web
     ;;
+  e2e-faults)
+    run_e2e_faults
+    ;;
+  e2e-exhaustive)
+    run_e2e_exhaustive
+    ;;
   all)
     run_static
     run_integration
@@ -114,7 +130,7 @@ case "$LAYER" in
     run_e2e
     ;;
   *)
-    echo "未知测试层: $LAYER (可选: static | backend | integration | security | frontend | release | e2e | e2e-split | e2e-web | all)" >&2
+    echo "未知测试层: $LAYER (可选: static | backend | integration | security | frontend | release | e2e | e2e-split | e2e-web | e2e-faults | e2e-exhaustive | all)" >&2
     exit 3
     ;;
 esac

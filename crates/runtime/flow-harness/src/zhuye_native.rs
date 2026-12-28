@@ -6,12 +6,11 @@
 //! 消费 `zhuye-protocol::EventMsg` 流并精确累计单轮 Token 与成本统计。
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use flow_protocol::{AgentRoleSpec, SkillSpec, TokenUsage, from_zhuye_event};
+use flow_protocol::{AgentRoleSpec, TokenUsage, from_zhuye_event};
 use zhuye::{Submission, Zhuye};
 use zhuye_hooks::builtins::PlanModeGate;
 use zhuye_protocol::{AbortReason, EventMsg, ReasoningEffortMirror, ThreadId};
@@ -86,51 +85,6 @@ fn compose_system_prompt(inv: &HarnessInvocation) -> String {
     } else {
         format!("{}\n\n# 节点任务\n{}", sections.join("\n\n"), inv.prompt)
     }
-}
-
-async fn materialize_skills(skills: &[SkillSpec], dir: &Path) -> Result<bool, HarnessError> {
-    if skills.is_empty() {
-        return Ok(false);
-    }
-    for skill in skills {
-        let safe_key: String = skill
-            .key
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let skill_dir = dir.join(&safe_key);
-        tokio::fs::create_dir_all(&skill_dir).await?;
-        let md = if skill.content.trim_start().starts_with("---") {
-            skill.content.clone()
-        } else {
-            let desc = if skill.name.trim().is_empty() {
-                safe_key.clone()
-            } else {
-                skill.name.replace('\n', " ").replace('"', "'")
-            };
-            format!(
-                "---\nname: {safe_key}\ndescription: \"{desc}\"\n---\n\n{}\n",
-                skill.content
-            )
-        };
-        tokio::fs::write(skill_dir.join("SKILL.md"), md).await?;
-        for (rel, body) in &skill.files {
-            if let Ok(clean_rel) = flow_domain::validate_workspace_rel_path(rel, false) {
-                let target = skill_dir.join(clean_rel);
-                if let Some(parent) = target.parent() {
-                    tokio::fs::create_dir_all(parent).await?;
-                }
-                tokio::fs::write(target, body.as_bytes()).await?;
-            }
-        }
-    }
-    Ok(true)
 }
 
 pub(crate) fn apply_tool_policy(
@@ -255,7 +209,7 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
     let rollout_dir = inv.scratch_dir.join("rollout");
     let traces_dir = inv.scratch_dir.join("traces");
     let skills_dir = inv.scratch_dir.join("skills");
-    let has_skills = materialize_skills(&inv.skills, &skills_dir).await?;
+    let has_skills = crate::native_cleanup::materialize_skills(&inv.skills, &skills_dir).await?;
     let effective_readonly = inv.readonly || inv.role.as_ref().is_some_and(|r| r.readonly);
     let prompt = compose_system_prompt(&inv);
 
@@ -266,13 +220,15 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
         .iter()
         .map(|s| (*s).to_string())
         .collect();
+    // 使用子取消令牌，防止单节点会话关机时误取消上层 Run 令牌，同时保证退出后及时停掉内部定时器。
+    let session_cancel = inv.cancel.child_token();
     let mut builder = Zhuye::builder(model.clone())
         .workspace(&inv.workspace_dir)
         .approvals(false)
         .plan_mode(effective_readonly)
         .with_disabled_plugins(disabled_plugins)
         .with_model_registry(registry)
-        .cancel_token(inv.cancel.clone())
+        .cancel_token(session_cancel.clone())
         .with_rollout_dir(&rollout_dir)
         .with_traces_dir(traces_dir);
     if has_skills {
@@ -411,7 +367,9 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
                     .event_tx
                     .send(from_zhuye_event(inv.run_id, &inv.node_id, &ev))
                     .await;
-                abort_err = Some(HarnessError::Execution(err.message.clone()));
+                abort_err = Some(HarnessError::Execution(
+                    crate::native_cleanup::format_zhuye_error_event(err),
+                ));
                 break;
             }
             _ => {}
@@ -422,11 +380,13 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
             .await;
     }
 
-    // 显式关闭 AgentThread，确保后台任务/子代理收尾且 JSONL rollout 刷盘完毕。
+    // 显式关闭 AgentThread 并打破引用环，释放 rollout/audit/traces 句柄。
+    session_cancel.cancel();
     let _ = agent
         .thread()
         .shutdown_and_wait(Duration::from_secs(5))
         .await;
+    crate::native_cleanup::cleanup_agent_thread(&agent);
 
     if let Some(err) = abort_err {
         let _ = crate::hook_runner::run_role_hooks(

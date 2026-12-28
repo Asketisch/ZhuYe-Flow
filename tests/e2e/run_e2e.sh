@@ -15,6 +15,9 @@ KEEP_ARTIFACTS=false
 SPLIT_PROCS=false
 WITH_WEB_UI=false
 WEB_ONLY=false
+COLLECT_ALL=false
+CHAOS_ENABLED=false
+SKIP_COVERAGE=false
 SCENARIO=""
 TAG=""
 REPORT_DIR=""
@@ -26,6 +29,9 @@ while [[ $# -gt 0 ]]; do
     --isolated-pg) ISOLATED_PG=true; shift ;;
     --keep-artifacts) KEEP_ARTIFACTS=true; shift ;;
     --split) SPLIT_PROCS=true; shift ;;
+    --chaos) CHAOS_ENABLED=true; SPLIT_PROCS=true; shift ;;
+    --collect-all) COLLECT_ALL=true; shift ;;
+    --skip-coverage-check) SKIP_COVERAGE=true; shift ;;
     --with-web-ui) WITH_WEB_UI=true; shift ;;
     --web-only) WEB_ONLY=true; WITH_WEB_UI=true; shift ;;
     --scenario) SCENARIO="${2:-}"; shift 2 ;;
@@ -36,16 +42,19 @@ while [[ $# -gt 0 ]]; do
 用法: ./tests/e2e/run_e2e.sh [选项]
 
 选项:
-  --skip-build         跳过 cargo build (zhuye-flow / flow-gate-mcp)
-  --skip-web-build     跳过 web 前端静态包构建
-  --isolated-pg        强制使用临时 Docker PostgreSQL 17 容器（自动销毁）
-  --split              分离启动独立的 zhuye-flow api 与 worker 双进程
-  --scenario <names>   仅运行指定场景（支持逗号分隔，自动补齐前置依赖）
-  --tag <tags>         按标签筛选场景（如 core,interactive,manager,platform）
-  --with-web-ui        后端场景通过后继续执行 Playwright Web UI E2E 子套件
-  --web-only           跳过后端 Python 场景，仅运行 Playwright Web UI E2E
-  --report-dir <dir>   指定报告输出目录（默认 .test-results/e2e/<RUN_ID>）
-  --keep-artifacts     成功后保留工作区与产物临时目录
+  --skip-build          跳过 cargo build (zhuye-flow / flow-gate-mcp)
+  --skip-web-build      跳过 web 前端静态包构建
+  --isolated-pg         强制使用临时 Docker PostgreSQL 17 容器（自动销毁）
+  --split               分离启动独立的 zhuye-flow api 与 worker 双进程
+  --chaos               启用混沌测试（隐含 --split，运行 SIGKILL/租约接管/并发场景）
+  --collect-all         失败后继续跑完其余独立场景与子用例，一次汇总全部问题
+  --skip-coverage-check 跳过结束后生成 coverage_matrix.md
+  --scenario <names>    仅运行指定场景（支持逗号分隔，自动补齐前置依赖）
+  --tag <tags>          按标签筛选场景（如 core,llm-faults,resilience,chaos,platform,security）
+  --with-web-ui         后端场景通过后继续执行 Playwright Web UI E2E 子套件
+  --web-only            跳过后端 Python 场景，仅运行 Playwright Web UI E2E
+  --report-dir <dir>    指定报告输出目录（默认 .test-results/e2e/<RUN_ID>）
+  --keep-artifacts      成功后保留工作区与产物临时目录
 EOF
       exit 0
       ;;
@@ -278,6 +287,13 @@ base_url = "${FAKE_LLM_URL}/v1"
 model = "fake-claude"
 
 [[model_group]]
+id = "google"
+endpoint = "google"
+api_key = "AIza-fake-e2e"
+base_url = "${FAKE_LLM_URL}"
+model = "fake-gemini"
+
+[[model_group]]
 id = "ollama"
 endpoint = "ollama"
 base_url = "${FAKE_LLM_URL}"
@@ -290,6 +306,8 @@ export OPENAI_API_KEY="sk-fake-e2e"
 export OPENAI_BASE_URL="${FAKE_LLM_URL}/v1"
 export ANTHROPIC_API_KEY="sk-ant-fake-e2e"
 export ANTHROPIC_BASE_URL="${FAKE_LLM_URL}/v1"
+export GEMINI_API_KEY="AIza-fake-e2e"
+export GEMINI_BASE_URL="${FAKE_LLM_URL}"
 export OLLAMA_HOST="${FAKE_LLM_URL}"
 export ZHUYE_FLOW_CLI_BIN_CLAUDE_CODE="$WORKDIR/cli_bin/claude"
 export ZHUYE_FLOW_CLI_BIN_CODEX="$WORKDIR/cli_bin/codex"
@@ -352,7 +370,7 @@ fi
 echo "    ZhuYe-Flow 服务就绪: ${BASE_URL}"
 
 if [[ "$WEB_ONLY" != "true" ]]; then
-  echo "==> [6/6] 执行后端全场景端到端测试套件 (S1-S12)"
+  echo "==> [6/6] 执行后端全场景端到端测试套件"
   SUITE_ARGS=(
     --base-url "$BASE_URL"
     --fake-llm-url "$FAKE_LLM_URL"
@@ -364,6 +382,12 @@ if [[ "$WEB_ONLY" != "true" ]]; then
   if [[ ${#STATIC_ARGS[@]} -gt 0 ]]; then
     SUITE_ARGS+=(--static-enabled)
   fi
+  if [[ "$COLLECT_ALL" == "true" ]]; then
+    SUITE_ARGS+=(--collect-all)
+  fi
+  if [[ "$CHAOS_ENABLED" == "true" ]]; then
+    SUITE_ARGS+=(--chaos-enabled)
+  fi
   if [[ -n "$SCENARIO" ]]; then
     SUITE_ARGS+=(--scenario "$SCENARIO")
   fi
@@ -373,6 +397,10 @@ if [[ "$WEB_ONLY" != "true" ]]; then
   python3 "$ROOT_DIR/tests/e2e/e2e_suite.py" "${SUITE_ARGS[@]}"
 else
   echo "==> [6/6] 跳过后端 Python 场景（--web-only），仅运行 Playwright Web UI E2E"
+fi
+
+if [[ "$SKIP_COVERAGE" != "true" && -f "$ROOT_DIR/tests/e2e/check_e2e_coverage.py" ]]; then
+  python3 "$ROOT_DIR/tests/e2e/check_e2e_coverage.py" --report-dir "$REPORT_DIR" || true
 fi
 
 if [[ "$WITH_WEB_UI" == "true" ]]; then

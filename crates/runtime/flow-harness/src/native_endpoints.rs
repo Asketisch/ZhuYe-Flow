@@ -99,14 +99,19 @@ pub(crate) fn build_native_registry(
         );
     }
 
-    // OpenAI：inv.env 显式提供 key/base_url 时覆盖配置；否则仅在尚未注册时按进程 env 补齐。
+    // 若 config.toml 已配置多凭据池且 Run Vault 未显式覆写，则保留原多凭据池以支撑冷却 Failover（修复 GAP-3）。
+    let has_multi_pool = |name: &str| registry.all_clients(name).len() > 1;
+
+    // OpenAI：inv.env 显式提供 key/base_url 时覆盖配置；否则仅在未构成多凭据池时按进程 env 补齐。
     let inv_openai_key = lookup_inv_only(inv_env, "OPENAI_API_KEY");
     let inv_openai_url = lookup_inv_only(inv_env, "OPENAI_BASE_URL");
     let proc_openai_url = trim_nonempty(std::env::var("OPENAI_BASE_URL").ok());
-    if inv_openai_key.is_some()
-        || inv_openai_url.is_some()
-        || proc_openai_url.is_some()
-        || (!existing.contains("openai") && lookup_env(inv_env, "OPENAI_API_KEY").is_some())
+    let inv_openai_override = inv_openai_key.is_some() || inv_openai_url.is_some();
+    if inv_openai_override
+        || (!has_multi_pool("openai")
+            && (proc_openai_url.is_some()
+                || (!existing.contains("openai")
+                    && lookup_env(inv_env, "OPENAI_API_KEY").is_some())))
     {
         let base_url = inv_openai_url.or(proc_openai_url);
         if let Some(api_key) = lookup_env(inv_env, "OPENAI_API_KEY")
@@ -131,14 +136,16 @@ pub(crate) fn build_native_registry(
         }
     }
 
-    // Anthropic：同 OpenAI，支持仅凭 Vault 注入的 ANTHROPIC_API_KEY 初始化。
+    // Anthropic：同 OpenAI，支持仅凭 Vault 注入初始化并保留 config.toml 多凭据池。
     let inv_ant_key = lookup_inv_only(inv_env, "ANTHROPIC_API_KEY");
     let inv_ant_url = lookup_inv_only(inv_env, "ANTHROPIC_BASE_URL");
     let proc_ant_url = trim_nonempty(std::env::var("ANTHROPIC_BASE_URL").ok());
-    if inv_ant_key.is_some()
-        || inv_ant_url.is_some()
-        || proc_ant_url.is_some()
-        || (!existing.contains("anthropic") && lookup_env(inv_env, "ANTHROPIC_API_KEY").is_some())
+    let inv_ant_override = inv_ant_key.is_some() || inv_ant_url.is_some();
+    if inv_ant_override
+        || (!has_multi_pool("anthropic")
+            && (proc_ant_url.is_some()
+                || (!existing.contains("anthropic")
+                    && lookup_env(inv_env, "ANTHROPIC_API_KEY").is_some())))
     {
         let base_url = inv_ant_url.or(proc_ant_url);
         if let Some(api_key) = lookup_env(inv_env, "ANTHROPIC_API_KEY")
@@ -163,17 +170,18 @@ pub(crate) fn build_native_registry(
         }
     }
 
-    // Google / Gemini：支持 GEMINI_API_KEY / GOOGLE_API_KEY 与可选 GEMINI_BASE_URL。
+    // Google / Gemini：支持 GEMINI_API_KEY / GOOGLE_API_KEY 与可选 GEMINI_BASE_URL，保留多凭据池。
     let inv_google_key = lookup_inv_only(inv_env, "GEMINI_API_KEY")
         .or_else(|| lookup_inv_only(inv_env, "GOOGLE_API_KEY"));
     let inv_google_url = lookup_inv_only(inv_env, "GEMINI_BASE_URL");
     let proc_google_url = trim_nonempty(std::env::var("GEMINI_BASE_URL").ok());
     let resolved_google_key =
         lookup_env(inv_env, "GEMINI_API_KEY").or_else(|| lookup_env(inv_env, "GOOGLE_API_KEY"));
-    if inv_google_key.is_some()
-        || inv_google_url.is_some()
-        || proc_google_url.is_some()
-        || (!existing.contains("google") && resolved_google_key.is_some())
+    let inv_google_override = inv_google_key.is_some() || inv_google_url.is_some();
+    if inv_google_override
+        || (!has_multi_pool("google")
+            && (proc_google_url.is_some()
+                || (!existing.contains("google") && resolved_google_key.is_some())))
     {
         let base_url = inv_google_url.or(proc_google_url);
         if let Some(api_key) = resolved_google_key.or_else(|| {
@@ -200,14 +208,15 @@ pub(crate) fn build_native_registry(
         }
     }
 
-    // Ollama：支持 OLLAMA_HOST 与 OLLAMA_API_KEY。
+    // Ollama：支持 OLLAMA_HOST 与 OLLAMA_API_KEY，保留多凭据池。
     let inv_ollama_host = lookup_inv_only(inv_env, "OLLAMA_HOST");
     let inv_ollama_key = lookup_inv_only(inv_env, "OLLAMA_API_KEY");
     let resolved_ollama_host = lookup_env(inv_env, "OLLAMA_HOST");
     let resolved_ollama_key = lookup_env(inv_env, "OLLAMA_API_KEY");
-    if inv_ollama_host.is_some()
-        || inv_ollama_key.is_some()
-        || (!existing.contains("ollama")
+    let inv_ollama_override = inv_ollama_host.is_some() || inv_ollama_key.is_some();
+    if inv_ollama_override
+        || (!has_multi_pool("ollama")
+            && !existing.contains("ollama")
             && (resolved_ollama_host.is_some() || resolved_ollama_key.is_some()))
     {
         let client = OllamaClient::new(OllamaConfig {
@@ -324,5 +333,38 @@ mod tests {
             normalize_native_model_spec("qwen3:8b", &ol),
             "ollama/qwen3:8b"
         );
+    }
+
+    #[test]
+    fn has_multi_pool_helper_preserves_registered_multi_entry_pool() {
+        let reg = ModelRegistry::new();
+        let make = |k: &str| {
+            Arc::new(
+                OpenAIClient::new(OpenAIConfig {
+                    api_key: k.to_string(),
+                    base_url: Some("http://127.0.0.1:19999/v1".to_string()),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ) as Arc<dyn zhuye::ModelClient>
+        };
+        reg.register_pool(
+            "openai",
+            CredentialPool {
+                entries: vec![
+                    PoolEntry {
+                        client: make("k1"),
+                        label: "a".into(),
+                        weight: 1,
+                    },
+                    PoolEntry {
+                        client: make("k2"),
+                        label: "b".into(),
+                        weight: 1,
+                    },
+                ],
+            },
+        );
+        assert!(reg.all_clients("openai").len() > 1);
     }
 }

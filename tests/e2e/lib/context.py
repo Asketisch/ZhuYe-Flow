@@ -20,6 +20,7 @@ class E2EContext:
         self.api = ApiClient(args.base_url)
         self.mock = ApiClient(args.fake_llm_url)
         self.sfx = uuid.uuid4().hex[:8]
+        self.collect_all: bool = bool(getattr(args, "collect_all", False))
         self.state: dict[str, Any] = {}
 
     def reset_fake_llm(self, rules: list[dict[str, Any]] | None = None) -> None:
@@ -27,8 +28,18 @@ class E2EContext:
         if rules:
             self.mock.json("POST", "/_mock/scenario", {"mode": "replace", "rules": rules})
 
-    def get_fake_requests(self) -> list[dict[str, Any]]:
-        return self.mock.json("GET", "/_mock/requests")["requests"]
+    def get_fake_requests(self, since: int = 0) -> list[dict[str, Any]]:
+        return self.mock.json("GET", f"/_mock/requests?since={since}")["requests"]
+
+    def assert_no_secret_leak(self, secrets: list[str], blobs: list[Any], label: str) -> None:
+        """断言任何可观测出口（事件/日志/报错/产物）均未泄漏敏感密钥明文。"""
+        for s in secrets:
+            if not s or len(s) < 6:
+                continue
+            for idx, b in enumerate(blobs):
+                text = b if isinstance(b, str) else pretty(b, limit=200_000)
+                if s in text:
+                    raise E2EFailure(f"[{label}] 检测到敏感凭据明文泄漏（出口 #{idx}）")
 
     def poll_run_status(
         self,

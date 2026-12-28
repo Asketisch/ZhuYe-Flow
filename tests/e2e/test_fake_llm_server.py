@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import sys
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -224,6 +226,175 @@ class FakeLlmServerTests(unittest.TestCase):
         )
         self.assertIn("text/event-stream", ctype_resp)
         self.assertIn("event: response.completed", raw_resp.decode("utf-8"))
+
+        _, raw_gem, ctype_gem = self._post(
+            "/v1beta/models/fake-gemini:streamGenerateContent?alt=sse",
+            {"contents": [{"role": "user", "parts": [{"text": "Hi Gemini"}]}]},
+        )
+        self.assertIn("text/event-stream", ctype_gem)
+        self.assertIn("finishReason", raw_gem.decode("utf-8"))
+
+    def test_fault_sequence_recovers_and_records_auth_fingerprint(self) -> None:
+        self._post(
+            "/_mock/scenario",
+            {
+                "mode": "replace",
+                "rules": [
+                    {
+                        "id": "flaky-429",
+                        "match_contains": ["FLAKY_TOKEN"],
+                        "api_key_match": "sk-secret-key-A",
+                        "fault_sequence": [
+                            {"kind": "http_status", "preset": "rate_limit_429"},
+                        ],
+                        "steps": [{"text": "RECOVERED_AFTER_429"}],
+                    }
+                ],
+            },
+        )
+        req1 = urllib.request.Request(
+            f"{self.base}/v1/chat/completions",
+            data=json.dumps(
+                {"model": "fake", "stream": False, "messages": [{"role": "user", "content": "FLAKY_TOKEN"}]}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": "Bearer sk-secret-key-A"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+            urllib.request.urlopen(req1, timeout=5)
+        self.assertEqual(ctx_err.exception.code, 429)
+        self.assertEqual(ctx_err.exception.headers.get("Retry-After"), "1")
+        ctx_err.exception.read()
+
+        req2 = urllib.request.Request(
+            f"{self.base}/v1/chat/completions",
+            data=json.dumps(
+                {"model": "fake", "stream": False, "messages": [{"role": "user", "content": "FLAKY_TOKEN"}]}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": "Bearer sk-secret-key-A"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req2, timeout=5) as resp2:
+            self.assertEqual(resp2.status, 200)
+            body2 = json.loads(resp2.read().decode("utf-8"))
+        self.assertEqual(body2["choices"][0]["message"]["content"], "RECOVERED_AFTER_429")
+
+        reqs = self._get("/_mock/requests")["requests"]
+        self.assertEqual(len(reqs), 2)
+        raw_reqs_text = json.dumps(reqs)
+        self.assertNotIn("sk-secret-key-A", raw_reqs_text)
+        self.assertEqual(reqs[0]["auth_fingerprint"], reqs[1]["auth_fingerprint"])
+        self.assertEqual(len(reqs[0]["auth_fingerprint"]), 8)
+
+    def test_in_stream_error_across_all_five_protocols(self) -> None:
+        cases = [
+            ("/v1/chat/completions", {"model": "f", "stream": True, "messages": [{"role": "user", "content": "ERR"}]}, '"error"'),
+            ("/v1/messages", {"model": "f", "stream": True, "messages": [{"role": "user", "content": "ERR"}]}, "event: error"),
+            ("/v1/responses", {"model": "f", "stream": True, "input": [{"role": "user", "content": "ERR"}]}, "event: response.failed"),
+            ("/v1beta/models/f:streamGenerateContent?alt=sse", {"contents": [{"role": "user", "parts": [{"text": "ERR"}]}]}, '"RESOURCE_EXHAUSTED"'),
+            ("/api/chat", {"model": "f", "stream": True, "messages": [{"role": "user", "content": "ERR"}]}, '"error"'),
+        ]
+        self._post(
+            "/_mock/scenario",
+            {
+                "mode": "replace",
+                "rules": [
+                    {
+                        "id": "stream-err",
+                        "match_contains": ["ERR"],
+                        "fault": {
+                            "kind": "in_stream_error",
+                            "after_text": "PARTIAL ",
+                            "error_type": "RESOURCE_EXHAUSTED",
+                            "code": 429,
+                            "message": "quota hit mid-stream",
+                        },
+                    }
+                ],
+            },
+        )
+        for path, body, marker in cases:
+            st, raw, _ = self._post(path, body)
+            self.assertEqual(st, 200, path)
+            txt = raw.decode("utf-8")
+            self.assertIn("PARTIAL", txt, path)
+            self.assertIn(marker, txt, path)
+            self.assertNotIn("[DONE]", txt, path)
+
+    def test_disconnect_raw_bytes_empty_corrupt_tool_and_mock_http(self) -> None:
+        # 1. disconnect mid_text 不带结束哨兵
+        self._post(
+            "/_mock/scenario",
+            {
+                "mode": "replace",
+                "rules": [
+                    {
+                        "id": "disc",
+                        "match_contains": ["DISC"],
+                        "fault": {"kind": "disconnect", "phase": "mid_text", "mode": "close"},
+                    },
+                    {
+                        "id": "raw",
+                        "match_contains": ["RAW"],
+                        "fault": {"kind": "raw_bytes", "status": 200, "content_type": "text/html", "text": "<html>ok</html>"},
+                    },
+                    {
+                        "id": "empty",
+                        "match_contains": ["EMPTY"],
+                        "empty_response": True,
+                    },
+                    {
+                        "id": "badtool",
+                        "match_contains": ["BADTOOL"],
+                        "corrupt_tool_call": "invalid_json_args",
+                    },
+                ],
+            },
+        )
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request(
+            "POST",
+            "/v1/chat/completions",
+            body=json.dumps({"model": "f", "stream": True, "messages": [{"role": "user", "content": "DISC"}]}),
+            headers={"Content-Type": "application/json"},
+        )
+        resp = conn.getresponse()
+        part = resp.read().decode("utf-8", errors="replace")
+        conn.close()
+        self.assertIn("PARTIAL_BEFORE_DROP", part)
+        self.assertNotIn("[DONE]", part)
+
+        _, raw_html, ctype_html = self._post(
+            "/v1/chat/completions",
+            {"model": "f", "stream": True, "messages": [{"role": "user", "content": "RAW"}]},
+        )
+        self.assertIn("text/html", ctype_html)
+        self.assertIn(b"<html>", raw_html)
+
+        _, raw_empty, _ = self._post(
+            "/v1/chat/completions",
+            {"model": "f", "stream": False, "messages": [{"role": "user", "content": "EMPTY"}]},
+        )
+        self.assertEqual(json.loads(raw_empty)["choices"], [])
+
+        _, raw_bad, _ = self._post(
+            "/v1/chat/completions",
+            {"model": "f", "stream": False, "messages": [{"role": "user", "content": "BADTOOL"}]},
+        )
+        args_str = json.loads(raw_bad)["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+        self.assertEqual(args_str, "{not-valid-json")
+
+        # 2. /_mock/http/{code} & /_mock/model-list-fault
+        http_res = self._get("/_mock/http/200?foo=bar")
+        self.assertEqual(http_res["status"], 200)
+        self.assertEqual(http_res["query"]["foo"], "bar")
+
+        self._post("/_mock/model-list-fault", {"fault": {"preset": "internal_500"}})
+
+        with self.assertRaises(urllib.error.HTTPError) as ml_err:
+            urllib.request.urlopen(f"{self.base}/v1/models", timeout=5)
+        self.assertEqual(ml_err.exception.code, 500)
+        ml_err.exception.read()
 
 
 if __name__ == "__main__":

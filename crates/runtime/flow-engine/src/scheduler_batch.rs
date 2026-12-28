@@ -231,7 +231,13 @@ pub(crate) async fn run_sliding_window(
         if batch_reset_nodes.len() > prev_reset_len {
             batch_cancel.cancel();
             pending_ready.clear();
-        } else if fatal_error.is_none() && !batch_cancel.is_cancelled() && !cancel.is_cancelled() {
+        } else if fatal_error.is_none()
+            && !batch_cancel.is_cancelled()
+            && !cancel.is_cancelled()
+            // 修复原因/依据：启用管理 Agent 且同窗口已有失败节点时，延后跳过传播，
+            // 否则下游 on_success 节点会在管理 Agent 决定 pass_node/retry_node 前被永久标为 skipped。
+            && (batch_failures.is_empty() || !ir.manager.as_ref().is_some_and(|m| m.enabled))
+        {
             // 动态滑窗核心：每完成一个节点即检查控制标志，若无暂停/取消/跳转则重算就绪集合并过前置断点/交互门禁后立即补位。
             let ctrl_interrupted = matches!(
                 engine.storage().runs().get_control_flags(run.id).await,

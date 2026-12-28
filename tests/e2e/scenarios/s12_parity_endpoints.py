@@ -138,10 +138,16 @@ config = {{ command = "echo WS_STEP2_OK" }}
 
         # 放行暂停节点，断言 WebSocket 实时推送后续新增事件（LISTEN/NOTIFY）
         max_seq = max(int(ev["seq"]) for ev in initial_events)
+        ws_detail = ctx.api.json("GET", f"/api/v1/runs/{ws_run_id}", token=jwt)
+        ws_lock = next(
+            a["lock_version"]
+            for a in ws_detail["approvals"]
+            if a["node_id"] == "ws_step1" and a["status"] == "pending"
+        )
         ctx.api.json(
             "POST",
             f"/api/v1/runs/{ws_run_id}/nodes/ws_step1/input",
-            {"action": "continue"},
+            {"action": "continue", "lock_version": ws_lock},
             token=jwt,
         )
         live_events = []

@@ -289,7 +289,6 @@ pub async fn run_scheduler_loop(
             break;
         }
 
-
         if let Some(cache) = report_cache.as_ref()
             && let Some(uri) = cache.storage_uri()
         {

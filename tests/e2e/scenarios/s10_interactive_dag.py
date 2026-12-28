@@ -112,13 +112,18 @@ required = true
     run_id = run["id"]
 
     # 停在 plan 的 before_input
-    ctx.poll_run_status(run_id, jwt, ("waiting_input",), timeout_secs=45.0)
+    wait_plan = ctx.poll_run_status(run_id, jwt, ("waiting_input",), timeout_secs=45.0)
+    plan_lock = next(
+        a["lock_version"]
+        for a in wait_plan["approvals"]
+        if a["node_id"] == "plan" and a["status"] == "pending"
+    )
 
     # 缺少必填字段必须返回 400
     ctx.api.raw(
         "POST",
         f"/api/v1/runs/{run_id}/nodes/plan/input",
-        {"action": "submit", "values": {}},
+        {"action": "submit", "values": {}, "lock_version": plan_lock},
         token=jwt,
         expected=(400, 422),
     )
@@ -127,7 +132,7 @@ required = true
     ctx.api.json(
         "POST",
         f"/api/v1/runs/{run_id}/nodes/plan/input",
-        {"action": "submit", "values": {"env_choice": "staging"}},
+        {"action": "submit", "values": {"env_choice": "staging"}, "lock_version": plan_lock},
         token=jwt,
     )
     paused_after_plan = ctx.poll_run_status(run_id, jwt, ("paused",), timeout_secs=45.0)
@@ -135,6 +140,11 @@ required = true
         n["node_id"] == "plan" and n["status"] == "paused"
         for n in paused_after_plan["node_runs"]
     ), paused_after_plan["node_runs"]
+    plan_pause_lock = next(
+        a["lock_version"]
+        for a in paused_after_plan["approvals"]
+        if a["node_id"] == "plan" and a["status"] == "pending"
+    )
 
     # 动态挂载下游 impl 的执行前断点，放行 plan 后断点
     ctx.api.json(
@@ -146,7 +156,7 @@ required = true
     ctx.api.json(
         "POST",
         f"/api/v1/runs/{run_id}/nodes/plan/input",
-        {"action": "continue"},
+        {"action": "continue", "lock_version": plan_pause_lock},
         token=jwt,
     )
     paused_before_impl = ctx.poll_run_status(run_id, jwt, ("paused",), timeout_secs=45.0)
@@ -276,10 +286,15 @@ config = {{ command = "if test -f dirty_untracked.txt; then echo DIRTY_PRESENT; 
     assert "git.workspace_rolled_back" in ev_types, f"事件流缺少 git.workspace_rolled_back: {sorted(ev_types)}"
 
     # 放行 node_b 跑完 node_c 收尾
+    node_b_lock = next(
+        a["lock_version"]
+        for a in re_paused["approvals"]
+        if a["node_id"] == "node_b" and a["status"] == "pending"
+    )
     ctx.api.json(
         "POST",
         f"/api/v1/runs/{git_run_id}/nodes/node_b/input",
-        {"action": "continue"},
+        {"action": "continue", "lock_version": node_b_lock},
         token=jwt,
     )
     git_done = ctx.poll_run_status(git_run_id, jwt, ("succeeded",), timeout_secs=45.0)

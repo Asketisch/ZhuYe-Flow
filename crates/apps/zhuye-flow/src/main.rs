@@ -19,7 +19,6 @@ use flow_domain::{parse_toml_document, resolve_and_validate_toml};
 use flow_storage::{PgStorage, StorageConfig};
 use flow_worker::WorkerConfig;
 
-
 fn env_str(cli_val: Option<String>, key: &str, default: &str) -> String {
     cli_val
         .or_else(|| std::env::var(key).ok().filter(|s| !s.is_empty()))

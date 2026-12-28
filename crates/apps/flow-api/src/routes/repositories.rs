@@ -69,7 +69,7 @@ pub async fn upsert_repository(
         validate_outbound_url_static(&repo_url, allow_private_http_from_env())
             .map_err(ApiError::BadRequest)?;
     }
-    let local_path = req
+    let mut local_path = req
         .local_path
         .as_deref()
         .map(str::trim)
@@ -79,6 +79,15 @@ pub async fn upsert_repository(
         return Err(ApiError::Forbidden(
             "仅平台管理员可绑定宿主机本地仓库路径".to_string(),
         ));
+    }
+    // 修复原因/依据：管理员在 repo_url 填入本地路径或 file:// 时，执行面（workspace_ops/git_prep）
+    // 仅以 local_path 非空判定 allow_local=true；同步写入 local_path 可在不放松执行面守卫的前提下
+    // 修复 S2 管理员注册本地测试仓库后 verify 返回 400 的回归。
+    if local_path.is_none()
+        && is_admin
+        && (repo_url.starts_with('/') || repo_url.starts_with("file://"))
+    {
+        local_path = Some(repo_url.clone());
     }
     let default_branch = validate_branch_name(
         req.default_branch

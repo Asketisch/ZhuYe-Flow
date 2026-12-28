@@ -8,6 +8,7 @@
 pub mod blob_store;
 pub mod blob_store_s3;
 pub mod event_bus;
+mod event_bus_hub;
 mod migrations;
 pub mod repos;
 pub mod run_launch;

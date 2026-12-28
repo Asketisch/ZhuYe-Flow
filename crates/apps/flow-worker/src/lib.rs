@@ -6,6 +6,7 @@
 
 pub mod cron;
 pub mod post_run;
+pub mod timers;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -364,6 +365,7 @@ pub async fn run_worker_with_shutdown(
                 _ = sched_cancel.cancelled() => break,
                 _ = tick.tick() => {
                     run_due_schedules(&sched_engine).await;
+                    timers::run_due_timers(&sched_engine).await;
                     if let Ok(woken) = sched_engine.storage().triage().wake_due_snoozed(None).await
                         && woken > 0
                     {
@@ -406,7 +408,7 @@ pub async fn run_worker_with_shutdown(
                         Some(run.id),
                         &cfg.worker_id,
                         "claimed",
-                        "lease_acquired",
+                        "ok",
                         &serde_json::json!({ "generation": run.execution_generation }),
                     )
                     .await
@@ -427,22 +429,6 @@ pub async fn run_worker_with_shutdown(
             }
             Err(err) => {
                 drop(permit);
-                let st_evo = storage.clone();
-                let wid_evo = cfg.worker_id.clone();
-                let msg = err.to_string();
-                tokio::spawn(async move {
-                    let _ = st_evo
-                        .claim_evo()
-                        .record_claim_decision(
-                            None,
-                            None,
-                            &wid_evo,
-                            "error",
-                            "claim_query_failed",
-                            &serde_json::json!({ "error": msg }),
-                        )
-                        .await;
-                });
                 tracing::warn!(error = %err, "认领 Run 失败，稍后重试");
             }
         }

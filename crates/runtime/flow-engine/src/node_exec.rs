@@ -7,15 +7,15 @@ use std::path::Path;
 use flow_domain::{redact_json_value, render_str_strict, resolve_node_scope};
 use flow_nodes::ActiveSandbox;
 use flow_protocol::{
-    FlowEventCategory, GateDecision, GateResult, InteractionKind, NodeKind, NodeRunStatus,
-    NodeSpec, TokenUsage, WorkflowSnapshot,
+    GateDecision, GateResult, InteractionKind, NodeKind, NodeRunStatus, NodeSpec, TokenUsage,
+    WorkflowSnapshot,
 };
 use flow_storage::RunRow;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::git_prep::read_workspace_git_head;
-use crate::state::{build_node_exec_vars, build_prompt_with_feedback, emit_flow_event};
+use crate::state::{build_node_exec_vars, build_prompt_with_feedback};
 use crate::subflow::{collect_node_artifacts, execute_subflow_node};
 use crate::{EngineError, WorkflowEngine};
 

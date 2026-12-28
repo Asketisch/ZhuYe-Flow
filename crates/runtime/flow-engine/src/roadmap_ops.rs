@@ -158,7 +158,7 @@ pub async fn maybe_record_step_checkpoint(
         run_id,
         None,
         step,
-        "loop",
+        "step",
         None,
         variables,
         &Value::Object(hashes),
@@ -218,15 +218,7 @@ pub async fn try_record_batch_checkpoint(
 ) {
     let hashes = serde_json::to_value(completed_nodes).unwrap_or_else(|_| json!({}));
     if let Err(err) = record_superstep_checkpoint(
-        storage,
-        blob_store,
-        run_id,
-        None,
-        step,
-        "superstep",
-        node_id,
-        variables,
-        &hashes,
+        storage, blob_store, run_id, None, step, "step", node_id, variables, &hashes,
     )
     .await
     {

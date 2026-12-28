@@ -345,7 +345,14 @@ pub async fn ensure_docker_container(
             String::from_utf8_lossy(&out.stderr).trim()
         )));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let cid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !crate::sandbox_docker_spec::probe_docker_container_running(container_name).await {
+        remove_docker_container(container_name).await;
+        return Err(EngineError::Execution(format!(
+            "沙盒容器 `{container_name}` 启动后健康探针未通过，已执行幂等清理"
+        )));
+    }
+    Ok(cid)
 }
 
 /// 停止 Docker 沙盒容器（保留工作区卷与容器层，用于常驻沙盒停止或即用沙盒挂起）。

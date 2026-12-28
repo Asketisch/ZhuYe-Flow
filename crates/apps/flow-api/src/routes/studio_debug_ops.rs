@@ -148,6 +148,33 @@ pub async fn test_run_node(
     Json(req): Json<TestNodeRunReq>,
 ) -> Result<Json<Value>, ApiError> {
     crate::auth_policy::enforce_user_write_rate_limit("node_test_run", auth.user_id)?;
+    let wf = state
+        .storage
+        .workflows()
+        .get_by_id(workflow_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("工作流不存在".to_string()))?;
+    if let Some(pid) = wf.project_id {
+        require_project_permission(&state, &auth, pid, RbacAction::TriggerAndOperateRun).await?;
+    } else {
+        require_platform_admin(&auth)?;
+    }
+    if let Ok(ir) = serde_json::from_value::<WorkflowIr>(wf.resolved_ir.clone()) {
+        let valid_ids: std::collections::BTreeSet<&str> =
+            ir.nodes.iter().map(|n| n.id.as_str()).collect();
+        if !valid_ids.contains(node_id.as_str()) {
+            return Err(ApiError::BadRequest(format!(
+                "目标调试节点 `{node_id}` 不存在于工作流定义中"
+            )));
+        }
+        for pinned_id in req.pinned_outputs.keys() {
+            if !valid_ids.contains(pinned_id.as_str()) {
+                return Err(ApiError::BadRequest(format!(
+                    "Pin 输出节点 `{pinned_id}` 不存在于工作流定义中，已拒绝未读取输入"
+                )));
+            }
+        }
+    }
     let mut inputs = if req.inputs.is_object() {
         req.inputs
     } else {

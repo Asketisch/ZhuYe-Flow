@@ -206,7 +206,14 @@ pub async fn run_worker_with_shutdown(
     })
     .await?;
     // 主密钥非法必须启动即失败，严禁静默降级为无凭据库导致后续节点误报。
-    let vault = Some(CredentialVault::from_passphrase_or_hex(&cfg.master_key, 1)?);
+    let key_ver = std::env::var("ZHUYE_FLOW_MASTER_KEY_VERSION")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .map_or(1, |v| v.max(1));
+    let vault = Some(CredentialVault::from_passphrase_or_hex(
+        &cfg.master_key,
+        key_ver,
+    )?);
 
     let engine = WorkflowEngine::new(
         storage.clone(),
@@ -214,7 +221,10 @@ pub async fn run_worker_with_shutdown(
             worker_id: cfg.worker_id.clone(),
             workspace_base: cfg.workspace_base.clone(),
             vault,
-            max_parallel_nodes: 4,
+            max_parallel_nodes: std::env::var("ZHUYE_FLOW_MAX_PARALLEL_NODES")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .map_or(4, |n| n.clamp(1, 64)),
             harnesses: Arc::new(HarnessRegistry::with_defaults()),
             nodes: Arc::new(NodeRegistry::with_defaults()),
         },
@@ -417,6 +427,22 @@ pub async fn run_worker_with_shutdown(
             }
             Err(err) => {
                 drop(permit);
+                let st_evo = storage.clone();
+                let wid_evo = cfg.worker_id.clone();
+                let msg = err.to_string();
+                tokio::spawn(async move {
+                    let _ = st_evo
+                        .claim_evo()
+                        .record_claim_decision(
+                            None,
+                            None,
+                            &wid_evo,
+                            "error",
+                            "claim_query_failed",
+                            &serde_json::json!({ "error": msg }),
+                        )
+                        .await;
+                });
                 tracing::warn!(error = %err, "认领 Run 失败，稍后重试");
             }
         }

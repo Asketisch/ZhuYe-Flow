@@ -58,9 +58,9 @@ pub use interaction::{
     WorkspaceJumpPolicy,
 };
 pub use ir::{
-    AgentSelfLoopPolicy, ArtifactContract, EdgeCondition, EdgeSpec, JoinRule, NodeExecutionPolicy,
-    NodeKind, NodeSpec, NodeUiMeta, VerificationGate, WorkflowIr, WorkflowManagerSpec,
-    WorkflowMetadata, WorkflowRequirement,
+    AgentSelfLoopPolicy, ArtifactContract, EdgeCondition, EdgeSpec, JoinRule, NodeErrorStrategy,
+    NodeExecutionPolicy, NodeKind, NodeSpec, NodeUiMeta, TracePolicy, VerificationGate, WorkflowIr,
+    WorkflowManagerSpec, WorkflowMetadata, WorkflowRequirement,
 };
 pub use manager::{
     ManagerDecision, ManagerDecisionAction, ManagerInterventionSummary, ManagerTrigger,

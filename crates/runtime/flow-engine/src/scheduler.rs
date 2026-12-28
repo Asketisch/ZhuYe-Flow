@@ -464,6 +464,20 @@ pub async fn run_scheduler_loop(
             }
         }
 
+        let done_nodes: BTreeSet<String> = state
+            .nodes
+            .iter()
+            .filter(|(_, t)| t.status == NodeRunStatus::Succeeded)
+            .map(|(id, _)| id.clone())
+            .collect();
+        crate::roadmap_ops::maybe_record_step_checkpoint(
+            engine,
+            run.id,
+            &state.variables,
+            state.total_steps as i32,
+            &done_nodes,
+        )
+        .await;
         if let Some(yield_out) = persist_fenced_runtime_vars(engine, run, &state).await? {
             return Ok(yield_out);
         }

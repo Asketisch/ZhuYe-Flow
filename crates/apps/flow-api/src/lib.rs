@@ -416,7 +416,11 @@ where
         artifact_root_dir: cfg.artifact_root_dir.clone(),
     })
     .await?;
-    let vault = CredentialVault::from_passphrase_or_hex(&cfg.master_key, 1)?;
+    let key_ver = std::env::var("ZHUYE_FLOW_MASTER_KEY_VERSION")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .map_or(1, |v| v.max(1));
+    let vault = CredentialVault::from_passphrase_or_hex(&cfg.master_key, key_ver)?;
     let listener = tokio::net::TcpListener::bind(cfg.listen_addr).await?;
     let addr = listener.local_addr()?;
     tracing::info!("flow-api 控制面已监听于 http://{addr}");

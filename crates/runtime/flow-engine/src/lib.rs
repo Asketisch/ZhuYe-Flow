@@ -17,6 +17,7 @@ pub mod preview_archive;
 pub mod reconcile;
 pub mod report_cache;
 pub mod resume;
+pub mod retry_policy;
 pub mod rework;
 pub mod roadmap_ops;
 pub mod sandbox;

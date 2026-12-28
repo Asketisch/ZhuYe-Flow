@@ -157,15 +157,74 @@ pub struct AgentSelfLoopPolicy {
     pub on_exhausted: String,
 }
 
+/// 节点失败处理策略（参考 Dify `ErrorStrategy`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeErrorStrategy {
+    /// 失败向上冒泡（默认）。
+    #[default]
+    Fail,
+    /// 走 `OnFailure` 分支边（不直接终止 Run）。
+    FailBranch,
+    /// 使用 `default_output` 兜底输出继续推进。
+    DefaultValue,
+}
+
+/// 节点观测追踪载荷策略（参考 LangGraph `TracePolicy`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TracePolicy {
+    #[default]
+    Full,
+    Summary,
+    OmitPayload,
+}
+
 /// 节点失败与返工策略。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NodeExecutionPolicy {
-    /// 单次执行超时秒数。
+    /// 单次执行超时秒数（`start_to_close`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// 排队到开始执行超时秒数（`schedule_to_start`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_to_start_timeout_secs: Option<u64>,
+    /// 无事件进展超时秒数（双钟看门狗 `idle_timeout`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_secs: Option<u64>,
     /// 自动重试次数（不含首次）。
     #[serde(default)]
     pub max_retries: u32,
+    /// 指数退避初始间隔（秒）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_initial_secs: Option<f64>,
+    /// 指数退避最大间隔（秒）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_max_secs: Option<f64>,
+    /// 退避倍率（默认 2.0）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backoff_coeff: Option<f64>,
+    /// 命中即中止重试的不可重试错误特征子串（大小写不敏感）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub non_retryable_errors: Vec<String>,
+    /// 失败处理策略（默认直接失败）。
+    #[serde(default)]
+    pub on_error: NodeErrorStrategy,
+    /// 当 `on_error = default_value` 时回填的兜底输出载荷。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_output: Option<serde_json::Value>,
+    /// 软失败标志：失败转为警告状态不阻断下游汇合。
+    #[serde(default)]
+    pub allow_failure: bool,
+    /// 追踪事件载荷粒度控制。
+    #[serde(default)]
+    pub trace_policy: TracePolicy,
+    /// 是否启用确定性节点内容哈希缓存短路。
+    #[serde(default)]
+    pub cache_enabled: bool,
+    /// 缓存 TTL 秒数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_ttl_secs: Option<u64>,
     /// 最大允许返工次数（防止返工环无限执行）。
     #[serde(default)]
     pub max_reworks: u32,

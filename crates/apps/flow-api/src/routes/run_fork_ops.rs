@@ -21,6 +21,8 @@ pub struct ForkRunReq {
     #[serde(default)]
     pub inputs_override: Value,
     #[serde(default)]
+    pub output_overrides: std::collections::BTreeMap<String, Value>,
+    #[serde(default)]
     pub reason: String,
 }
 
@@ -80,7 +82,7 @@ pub async fn list_run_checkpoints(
     Ok(Json(json!({ "checkpoints": checkpoints, "forks": forks })))
 }
 
-/// 从源 Run 指定节点非破坏式分叉创建新分支 Run（保留原失败现场）。
+/// 从源 Run 指定节点非破坏式分叉创建新分支 Run（保留原失败现场并水合已成功祖先节点快照）。
 pub async fn fork_run(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -155,7 +157,7 @@ pub async fn fork_run(
     if let Some(iid) = src.issue_id {
         state.storage.runs().set_issue_id(forked.id, iid).await?;
     }
-    // 克隆分叉点上游已完成的 node_runs（排除目标节点及其下游重置集），让执行面直接从 at_node_id 续跑。
+    // 克隆分叉点上游已完成的 node_runs（排除目标节点及其下游重置集），并允许按节点覆盖输出。
     let reset_set = flow_domain::compute_jump_impact(&snap.workflow, &req.at_node_id);
     let src_nodes = state.storage.runs().list_node_runs(source_run_id).await?;
     let mut latest_by_node: std::collections::BTreeMap<String, _> =
@@ -163,25 +165,31 @@ pub async fn fork_run(
     for nr in src_nodes {
         latest_by_node.insert(nr.node_id.clone(), nr);
     }
+    let mut reused_nodes = Vec::new();
     let mut completed_hashes = serde_json::Map::new();
-    for (nid, nr) in &latest_by_node {
-        if reset_set.contains(nid) || nr.is_finally || nr.status != "succeeded" {
+    for (nid, nr) in latest_by_node {
+        if reset_set.contains(&nid) || nr.is_finally || nr.status != "succeeded" {
             continue;
         }
+        let outputs = req
+            .output_overrides
+            .get(&nid)
+            .cloned()
+            .unwrap_or(nr.outputs);
         state
             .storage
             .runs()
             .upsert_node_run(
                 forked.id,
-                nid,
-                1,
-                0,
+                &nid,
+                nr.attempt.max(1),
+                nr.rework_count,
                 flow_protocol::NodeRunStatus::Succeeded,
                 false,
                 nr.phase.as_deref(),
                 nr.interaction_phase.as_deref(),
                 nr.git_head_sha.as_deref(),
-                &nr.outputs,
+                &outputs,
                 nr.gate_result.as_ref(),
                 nr.route_decision.as_ref(),
                 &nr.usage,
@@ -193,13 +201,14 @@ pub async fn fork_run(
         let out_hash = {
             use sha2::{Digest, Sha256};
             let mut h = Sha256::new();
-            h.update(serde_json::to_vec(&nr.outputs).unwrap_or_default());
+            h.update(serde_json::to_vec(&outputs).unwrap_or_default());
             h.finalize()
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>()
         };
         completed_hashes.insert(nid.clone(), json!(out_hash));
+        reused_nodes.push(nid);
     }
     state
         .storage
@@ -242,7 +251,12 @@ pub async fn fork_run(
             Some(&req.at_node_id),
             &vars_hash,
             &Value::Object(completed_hashes),
-            &json!({ "source_run_id": source_run_id, "reason": req.reason }),
+            &json!({
+                "source_run_id": source_run_id,
+                "reason": req.reason,
+                "reused_nodes": reused_nodes,
+                "is_replaying": true,
+            }),
         )
         .await?;
     let _ = state
@@ -256,7 +270,24 @@ pub async fn fork_run(
             json!({
                 "forked_run_id": forked.id,
                 "at_node_id": req.at_node_id,
+                "reused_nodes": reused_nodes,
                 "by": auth.user_id,
+            }),
+        ))
+        .await;
+    let _ = state
+        .storage
+        .event_bus()
+        .publish(&flow_protocol::FlowEvent::new(
+            forked.id,
+            Some(req.at_node_id.clone()),
+            flow_protocol::FlowEventCategory::Lifecycle,
+            "run.forked",
+            json!({
+                "source_run_id": source_run_id,
+                "at_node_id": req.at_node_id,
+                "reused_nodes": reused_nodes,
+                "is_replaying": true,
             }),
         ))
         .await;
@@ -269,13 +300,16 @@ pub async fn fork_run(
             pid,
             "run.forked",
             Some(forked.id.to_string()),
-            json!({ "source_run_id": source_run_id, "at_node_id": req.at_node_id }),
+            json!({ "source_run_id": source_run_id, "at_node_id": req.at_node_id, "reused_nodes": reused_nodes }),
         )
         .await;
     }
-    Ok(Json(
-        json!({ "run": forked, "fork_from_run_id": source_run_id, "at_node_id": req.at_node_id }),
-    ))
+    Ok(Json(json!({
+        "run": forked,
+        "fork_from_run_id": source_run_id,
+        "at_node_id": req.at_node_id,
+        "reused_nodes": reused_nodes,
+    })))
 }
 
 /// 对比两次 Run 的状态、Token 用量与评估得分（用于 Fork A/B 对比视图）。

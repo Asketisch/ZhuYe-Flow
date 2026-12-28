@@ -393,6 +393,7 @@ impl RunsRepo {
         Ok(affected > 0)
     }
 
+    #[cfg(test)]
     pub async fn update_runtime_vars(
         &self,
         run_id: Uuid,

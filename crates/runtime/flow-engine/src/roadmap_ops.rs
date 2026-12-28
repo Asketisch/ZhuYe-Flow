@@ -45,6 +45,13 @@ pub fn lookup_pinned_output(
     pinned_outputs.get(node_id).cloned()
 }
 
+/// 从 `run.inputs.__debug_pinned__` 提取当前节点的 Pin 输出载荷（无调试标记时返回 `None`）。
+pub fn extract_pinned_output_for_node(run_inputs: &Value, node_id: &str) -> Option<Value> {
+    let map = run_inputs.get("__debug_pinned__")?.as_object()?;
+    let pinned: BTreeMap<String, Value> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    lookup_pinned_output(&pinned, node_id)
+}
+
 /// 在 super-step 边界写入不可变检查点与去重状态 Blob 索引。
 #[allow(clippy::too_many_arguments)]
 pub async fn record_superstep_checkpoint(
@@ -88,6 +95,35 @@ pub async fn record_superstep_checkpoint(
         )
         .await?;
     Ok(cp.id)
+}
+
+/// 调度器波次收尾边界的 best-effort 检查点落盘（同时将 >64KB 大变量外置为 Blob 引用）。
+pub async fn maybe_record_step_checkpoint(
+    engine: &crate::WorkflowEngine,
+    run_id: Uuid,
+    variables: &BTreeMap<String, Value>,
+    step: i32,
+    completed_nodes: &std::collections::BTreeSet<String>,
+) {
+    let hashes: serde_json::Map<String, Value> = completed_nodes
+        .iter()
+        .map(|n| (n.clone(), json!("done")))
+        .collect();
+    if let Err(err) = record_superstep_checkpoint(
+        engine.storage(),
+        engine.storage().blob_store().as_ref(),
+        run_id,
+        None,
+        step,
+        "loop",
+        None,
+        variables,
+        &Value::Object(hashes),
+    )
+    .await
+    {
+        tracing::debug!(run_id = %run_id, error = %err, "波次检查点落盘跳过");
+    }
 }
 
 /// 校验局部重跑前带路由条件的节点是否发生角色定义漂移；若漂移则返回明确错误拒绝静默重放。

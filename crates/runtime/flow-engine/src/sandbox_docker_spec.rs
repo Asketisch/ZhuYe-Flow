@@ -249,8 +249,15 @@ pub fn build_docker_run_args(
         }
     }
 
-    // 仅注入非敏感明文环境变量键（凭据值在每次 exec 时经 stdin / 0600 env-file 下发）。
+    // 仅注入非敏感明文环境变量键，并剥离动态链接器注入键以防容器内库劫持。
     for (k, v) in &spec.env.plain {
+        let upper = k.to_ascii_uppercase();
+        if matches!(
+            upper.as_str(),
+            "LD_PRELOAD" | "LD_LIBRARY_PATH" | "DYLD_INSERT_LIBRARIES" | "DYLD_LIBRARY_PATH"
+        ) {
+            continue;
+        }
         args.push("-e".to_string());
         args.push(format!("{k}={v}"));
     }
@@ -328,6 +335,21 @@ pub async fn docker_lifecycle_op(container_name: &str, op: &str) -> Result<(), E
         )));
     }
     Ok(())
+}
+
+/// 探测新建沙盒容器是否确实进入运行态（用于创建后立即验证并触发幂等清理）。
+pub async fn probe_docker_container_running(container_name: &str) -> bool {
+    matches!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            Command::new("docker")
+                .args(["inspect", "-f", "{{.State.Running}}", container_name])
+                .stdin(Stdio::null())
+                .output(),
+        )
+        .await,
+        Ok(Ok(p)) if p.status.success() && String::from_utf8_lossy(&p.stdout).trim() == "true"
+    )
 }
 
 /// 将 `docker inspect` JSON 投影为脱敏的 [`SandboxRuntimeSnapshot`]（环境变量仅保留键名）。

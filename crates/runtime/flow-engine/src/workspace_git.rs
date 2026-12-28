@@ -10,7 +10,23 @@ use flow_nodes::git::run_git_in_sandbox;
 use flow_nodes::shell::run_sandboxed_shell_in;
 use flow_protocol::{WorkspaceDiffSummary, WorkspaceExecResult, WorkspaceGitChange};
 use serde_json::{Value, json};
+use std::sync::{Arc, OnceLock};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+
+/// 按工作区规范路径获取进程内异步互斥锁，序列化并发 Git 读写与快照恢复。
+pub fn workspace_git_lock(workspace_dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Arc<Mutex<()>>>>,
+    > = OnceLock::new();
+    let key = std::fs::canonicalize(workspace_dir).unwrap_or_else(|_| workspace_dir.to_path_buf());
+    let map = LOCKS.get_or_init(Default::default);
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(key)
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
 
 async fn git_query(
     args: &[&str],
@@ -40,6 +56,8 @@ pub async fn compute_git_diff(
     base_branch: Option<&str>,
     env: &BTreeMap<String, String>,
 ) -> Result<Value, String> {
+    let _lock = workspace_git_lock(workspace_dir);
+    let _guard = _lock.lock().await;
     let scratch = workspace_dir.join(".zhuye_flow_scratch").join("ops");
     tokio::fs::create_dir_all(&scratch)
         .await
@@ -158,6 +176,8 @@ pub async fn compute_git_log(
     sandbox: &ActiveSandbox,
     env: &BTreeMap<String, String>,
 ) -> Result<Value, String> {
+    let _lock = workspace_git_lock(workspace_dir);
+    let _guard = _lock.lock().await;
     let scratch = workspace_dir.join(".zhuye_flow_scratch").join("ops");
     tokio::fs::create_dir_all(&scratch)
         .await

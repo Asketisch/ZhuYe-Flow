@@ -148,7 +148,10 @@ pub async fn run_exec_command(
             worker_id: "cli-exec".to_string(),
             workspace_base: workspace_dir,
             vault: None,
-            max_parallel_nodes: 4,
+            max_parallel_nodes: std::env::var("ZHUYE_FLOW_MAX_PARALLEL_NODES")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .map_or(4, |n| n.clamp(1, 64)),
             harnesses: Arc::new(HarnessRegistry::with_defaults()),
             nodes: Arc::new(NodeRegistry::with_defaults()),
         },

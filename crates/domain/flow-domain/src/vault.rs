@@ -138,7 +138,7 @@ impl CredentialVault {
             .map_err(|_| VaultError::CorruptEnvelope("Nonce 长度异常".to_string()))?;
         let ct = &envelope[SALT_LEN + NONCE_LEN..];
 
-        let entry_key = self.derive_entry_key(&salt);
+        let entry_key = self.derive_entry_key_with_version(&self.master_key, key_version, &salt);
         let cipher =
             Aes256Gcm::new_from_slice(&*entry_key).map_err(|_| VaultError::DecryptFailed)?;
         let nonce = Nonce::<U12>::from(nonce_arr);
@@ -150,14 +150,29 @@ impl CredentialVault {
     }
 
     fn derive_entry_key(&self, salt: &[u8; SALT_LEN]) -> Zeroizing<[u8; MASTER_KEY_LEN]> {
-        let hk = Hkdf::<Sha256>::new(Some(salt), &self.master_key);
+        self.derive_entry_key_with_version(&self.master_key, self.key_version, salt)
+    }
+
+    fn derive_entry_key_with_version(
+        &self,
+        master_key: &[u8; MASTER_KEY_LEN],
+        key_version: i32,
+        salt: &[u8; SALT_LEN],
+    ) -> Zeroizing<[u8; MASTER_KEY_LEN]> {
+        let hk = Hkdf::<Sha256>::new(Some(salt), master_key);
         let mut okm = Zeroizing::new([0u8; MASTER_KEY_LEN]);
-        hk.expand(b"zhuye-flow:vault:v1", &mut *okm)
+        // v1 保留历史固定 info 保障既有密文无痛解密；>=2 版本将 key_version 纳入派生上下文实现密码学隔离。
+        let info_owned = if key_version <= 1 {
+            "zhuye-flow:vault:v1".to_string()
+        } else {
+            format!("zhuye-flow:vault:v{key_version}")
+        };
+        hk.expand(info_owned.as_bytes(), &mut *okm)
             .expect("HKDF length is valid");
         okm
     }
 
-    /// 加密 UTF-8 明文并返回十六进制密文信封（便于存入 TEXT 字段）。
+    /// 加密 UTF-8 明文并返回版本化十六进制信封（`v1` 兼容裸 Hex；`v>=2` 采用 `v{ver}:{hex}` 自描述格式）。
     pub fn encrypt_hex(
         &self,
         credential_id: Uuid,
@@ -165,21 +180,51 @@ impl CredentialVault {
         plaintext: &str,
     ) -> Result<String, VaultError> {
         let bytes = self.encrypt(credential_id, scope, plaintext.as_bytes())?;
-        Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        if self.key_version <= 1 {
+            Ok(hex)
+        } else {
+            Ok(format!("v{}:{hex}", self.key_version))
+        }
     }
 
-    /// 解析十六进制密文信封并解密为 UTF-8 明文。
+    /// 解析十六进制密文信封（兼容旧裸 Hex 与新 `v{ver}:{hex}` 前缀）并解密为 UTF-8 明文。
     pub fn decrypt_hex(
         &self,
         credential_id: Uuid,
         scope: CredentialScope,
         key_version: i32,
-        hex_str: &str,
+        raw_envelope: &str,
     ) -> Result<String, VaultError> {
-        let bytes = decode_hex(hex_str.trim())?;
-        let raw = self.decrypt(credential_id, scope, key_version, &bytes)?;
+        let trimmed = raw_envelope.trim();
+        let (effective_ver, hex_part) = if let Some((prefix, rest)) = trimmed.split_once(':') {
+            let parsed = prefix
+                .strip_prefix('v')
+                .and_then(|n| n.parse::<i32>().ok())
+                .ok_or_else(|| {
+                    VaultError::CorruptEnvelope(format!("非法密钥版本前缀: {prefix}"))
+                })?;
+            (parsed, rest)
+        } else {
+            (key_version, trimmed)
+        };
+        let bytes = decode_hex(hex_part)?;
+        let raw = self.decrypt(credential_id, scope, effective_ver, &bytes)?;
         String::from_utf8(raw)
             .map_err(|e| VaultError::CorruptEnvelope(format!("UTF-8 解码失败: {e}")))
+    }
+
+    /// 使用指定备用旧主密钥解密并重加密到当前主密钥（支持在线无停机密钥轮换）。
+    pub fn rotate_hex_from(
+        &self,
+        previous: &CredentialVault,
+        credential_id: Uuid,
+        scope: CredentialScope,
+        old_key_version: i32,
+        old_envelope: &str,
+    ) -> Result<String, VaultError> {
+        let plain = previous.decrypt_hex(credential_id, scope, old_key_version, old_envelope)?;
+        self.encrypt_hex(credential_id, scope, &plain)
     }
 }
 
@@ -258,5 +303,61 @@ mod tests {
     fn mask_preview_hides_middle() {
         assert_eq!(mask_secret_preview("abcd"), "****");
         assert_eq!(mask_secret_preview("sk-1234567890abcd"), "sk-****abcd");
+    }
+
+    #[test]
+    fn versioned_hkdf_legacy_hex_and_rotation_roundtrip() {
+        let key_old = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let key_new = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        let v1 = CredentialVault::from_passphrase_or_hex(key_old, 1).unwrap();
+        let v2_same = CredentialVault::from_passphrase_or_hex(key_old, 2).unwrap();
+        let v2_new = CredentialVault::from_passphrase_or_hex(key_new, 2).unwrap();
+        let id = Uuid::new_v4();
+
+        // v1 输出保持兼容裸 Hex，且 v2 同主密钥可凭 version=1 解密。
+        let env_v1 = v1
+            .encrypt_hex(id, CredentialScope::ProjectShared, "tok-legacy")
+            .unwrap();
+        assert!(!env_v1.contains(':'));
+        assert_eq!(
+            v2_same
+                .decrypt_hex(id, CredentialScope::ProjectShared, 1, &env_v1)
+                .unwrap(),
+            "tok-legacy"
+        );
+
+        // v2 输出带 v2: 自描述前缀；篡改版本前缀为 v1 必须解密失败（HKDF + AAD 双重隔离）。
+        let env_v2 = v2_same
+            .encrypt_hex(id, CredentialScope::ProjectShared, "tok-v2")
+            .unwrap();
+        assert!(env_v2.starts_with("v2:"));
+        let forged = env_v2.replacen("v2:", "v1:", 1);
+        assert!(
+            v2_same
+                .decrypt_hex(id, CredentialScope::ProjectShared, 1, &forged)
+                .is_err()
+        );
+        assert_eq!(
+            v2_same
+                .decrypt_hex(id, CredentialScope::ProjectShared, 2, &env_v2)
+                .unwrap(),
+            "tok-v2"
+        );
+
+        // 在线轮换：从旧主密钥 v1 密文安全重加密到新主密钥 v2。
+        let rotated = v2_new
+            .rotate_hex_from(&v1, id, CredentialScope::ProjectShared, 1, &env_v1)
+            .unwrap();
+        assert!(rotated.starts_with("v2:"));
+        assert_eq!(
+            v2_new
+                .decrypt_hex(id, CredentialScope::ProjectShared, 2, &rotated)
+                .unwrap(),
+            "tok-legacy"
+        );
+        assert!(
+            v1.decrypt_hex(id, CredentialScope::ProjectShared, 2, &rotated)
+                .is_err()
+        );
     }
 }

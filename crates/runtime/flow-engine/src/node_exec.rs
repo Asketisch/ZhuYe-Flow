@@ -5,14 +5,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use flow_domain::{redact_json_value, render_str_strict, resolve_node_scope};
-use flow_nodes::{ActiveSandbox, NodeError, NodeOutput, NodeRunContext};
+use flow_nodes::ActiveSandbox;
 use flow_protocol::{
-    FlowEvent, FlowEventCategory, GateDecision, GateResult, InteractionKind, NodeKind,
-    NodeRunStatus, NodeSpec, TokenUsage, WorkflowSnapshot,
+    FlowEventCategory, GateDecision, GateResult, InteractionKind, NodeKind, NodeRunStatus,
+    NodeSpec, TokenUsage, WorkflowSnapshot,
 };
 use flow_storage::RunRow;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::git_prep::read_workspace_git_head;
@@ -57,6 +56,41 @@ pub async fn run_node_attempt(
     let rendered_config_val = json!(scope.node_config);
     let mut prompt_vars = scope.prompt_scope.clone();
     prompt_vars.insert("config".to_string(), rendered_config_val.clone());
+
+    if let Some(pinned) = crate::roadmap_ops::extract_pinned_output_for_node(&run.inputs, &node.id)
+    {
+        emit_flow_event(
+            engine.storage(),
+            run.id,
+            Some(&node.id),
+            FlowEventCategory::Lifecycle,
+            "node.pin_replayed",
+            json!({ "node_id": node.id, "is_replaying": true }),
+        )
+        .await;
+        let outputs = match pinned {
+            Value::Object(map) => map.into_iter().collect(),
+            other => {
+                let mut m = BTreeMap::new();
+                m.insert("output".to_string(), other);
+                m
+            }
+        };
+        return Ok(SingleNodeOutcome {
+            status: NodeRunStatus::Succeeded,
+            outputs,
+            promoted: scope.promoted_variables,
+            gate_result: Some(GateResult {
+                decision: GateDecision::Pass,
+                reason: "命中 Pin Data 调试输出短路".to_string(),
+                ..Default::default()
+            }),
+            usage: TokenUsage::default(),
+            error: None,
+            artifacts_json: BTreeMap::new(),
+            git_head_sha,
+        });
+    }
 
     match &node.kind {
         NodeKind::Approval {
@@ -182,152 +216,89 @@ pub async fn run_node_attempt(
         None => (sandbox.clone(), decrypted_env.clone()),
     };
 
-    let max_attempts = node.policy.max_retries.saturating_add(1);
-    let mut last_err = None;
-    let mut total_usage = TokenUsage::default();
-    let mut node_out: Option<NodeOutput> = None;
-
-    for retry_idx in 0..max_attempts {
-        if cancel.is_cancelled() {
+    let (mut out, total_usage) = match crate::retry_policy::execute_with_retry_and_timeout(
+        engine,
+        run,
+        snapshot,
+        node,
+        executor.as_ref(),
+        attempt,
+        &effective_config,
+        &prompt_vars,
+        &effective_env,
+        workspace_dir,
+        &effective_sandbox,
+        cancel,
+    )
+    .await
+    {
+        crate::retry_policy::RetryExecResult::Succeeded(out, usage) => (*out, usage),
+        crate::retry_policy::RetryExecResult::Cancelled(usage, reason) => {
             return Ok(SingleNodeOutcome {
                 status: NodeRunStatus::Cancelled,
                 outputs: BTreeMap::new(),
                 promoted: BTreeMap::new(),
                 gate_result: None,
-                usage: total_usage,
-                error: Some("节点执行被取消".to_string()),
+                usage,
+                error: Some(reason),
                 artifacts_json: BTreeMap::new(),
                 git_head_sha,
             });
         }
-
-        let (tx, rx) = mpsc::channel::<FlowEvent>(256);
-        let fwd_handle = crate::phase_watchdog::spawn_batched_event_forwarder(
-            engine.storage().clone(),
-            run.id,
-            node.id.clone(),
-            attempt,
-            effective_sandbox.sandbox_id,
-            effective_sandbox.container_name.clone(),
-            rx,
-        );
-
-        let scratch_dir = workspace_dir
-            .join(".zhuye_flow_scratch")
-            .join(format!("{}_a{attempt}_r{retry_idx}", node.id));
-        let ctx = NodeRunContext {
-            run_id: run.id,
-            attempt,
-            rendered_config: effective_config.clone(),
-            workflow_vars: prompt_vars.clone(),
-            env: effective_env.clone(),
-            snapshot: snapshot.clone(),
-            workspace_dir: workspace_dir.to_path_buf(),
-            scratch_dir,
-            artifact_root_dir: engine
-                .storage()
-                .blob_store()
-                .local_root_dir()
-                .map(Path::to_path_buf),
-            sandbox: effective_sandbox.clone(),
-            harnesses: engine.config().harnesses.clone(),
-            event_tx: tx,
-            cancel: cancel.clone(),
-        };
-
-        let exec_fut = executor.execute(node, ctx);
-        let res = if let Some(secs) = node.policy.timeout_secs.filter(|s| *s > 0) {
-            let cap = std::time::Duration::from_secs(secs.min(3600));
-            match tokio::time::timeout(cap, exec_fut).await {
-                Ok(r) => r,
-                Err(_) => Err(NodeError::Execution(format!(
-                    "节点 `{}` 执行超时（>{}s）",
-                    node.id,
-                    cap.as_secs()
-                ))),
-            }
-        } else {
-            exec_fut.await
-        };
-        let _ = fwd_handle.await;
-
-        match res {
-            Ok(out) => {
-                total_usage.add_assign(&out.usage);
-                node_out = Some(out);
-                break;
-            }
-            Err(NodeError::Cancelled) => {
+        crate::retry_policy::RetryExecResult::Exhausted(last_err, usage) => {
+            let reason = last_err
+                .clone()
+                .unwrap_or_else(|| "节点执行失败".to_string());
+            crate::phase_watchdog::record_node_failure_reason(
+                engine.storage(),
+                run.id,
+                &node.id,
+                attempt,
+                &reason,
+            )
+            .await;
+            if node.policy.on_error == flow_protocol::NodeErrorStrategy::DefaultValue
+                || node.policy.allow_failure
+            {
+                let mut outputs = BTreeMap::new();
+                if let Some(def) = &node.policy.default_output {
+                    if let Value::Object(map) = def {
+                        outputs.extend(map.clone());
+                    } else {
+                        outputs.insert("output".to_string(), def.clone());
+                    }
+                }
+                outputs.insert("_soft_failed_error".to_string(), json!(reason));
                 return Ok(SingleNodeOutcome {
-                    status: NodeRunStatus::Cancelled,
-                    outputs: BTreeMap::new(),
-                    promoted: BTreeMap::new(),
-                    gate_result: None,
-                    usage: total_usage,
-                    error: Some("节点执行被取消".to_string()),
+                    status: NodeRunStatus::Succeeded,
+                    outputs,
+                    promoted: scope.promoted_variables,
+                    gate_result: Some(GateResult {
+                        decision: GateDecision::Pass,
+                        reason: format!("软失败降级通过: {reason}"),
+                        ..Default::default()
+                    }),
+                    usage,
+                    error: Some(reason),
                     artifacts_json: BTreeMap::new(),
                     git_head_sha,
                 });
             }
-            Err(err) => {
-                last_err = Some(err.to_string());
-                if retry_idx + 1 < max_attempts {
-                    let backoff_ms = (200u64.saturating_mul(1u64 << retry_idx.min(4))).min(2_000);
-                    emit_flow_event(
-                        engine.storage(),
-                        run.id,
-                        Some(&node.id),
-                        FlowEventCategory::Lifecycle,
-                        "node.retrying",
-                        json!({ "retry": retry_idx + 1, "max_retries": node.policy.max_retries, "backoff_ms": backoff_ms, "error": last_err }),
-                    )
-                    .await;
-                    tokio::select! {
-                        _ = cancel.cancelled() => {
-                            return Ok(SingleNodeOutcome {
-                                status: NodeRunStatus::Cancelled,
-                                outputs: BTreeMap::new(),
-                                promoted: BTreeMap::new(),
-                                gate_result: None,
-                                usage: total_usage,
-                                error: Some("节点重试等待被取消".to_string()),
-                                artifacts_json: BTreeMap::new(),
-                                git_head_sha,
-                            });
-                        }
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)) => {}
-                    }
-                }
-            }
+            return Ok(SingleNodeOutcome {
+                status: NodeRunStatus::Failed,
+                outputs: BTreeMap::new(),
+                promoted: BTreeMap::new(),
+                gate_result: Some(GateResult {
+                    decision: GateDecision::Fail,
+                    reason,
+                    ..Default::default()
+                }),
+                usage,
+                error: last_err,
+                artifacts_json: BTreeMap::new(),
+                git_head_sha,
+            });
         }
-    }
-
-    let Some(mut out) = node_out else {
-        let reason = last_err
-            .clone()
-            .unwrap_or_else(|| "节点执行失败".to_string());
-        crate::phase_watchdog::record_node_failure_reason(
-            engine.storage(),
-            run.id,
-            &node.id,
-            attempt,
-            &reason,
-        )
-        .await;
-        return Ok(SingleNodeOutcome {
-            status: NodeRunStatus::Failed,
-            outputs: BTreeMap::new(),
-            promoted: BTreeMap::new(),
-            gate_result: Some(GateResult {
-                decision: GateDecision::Fail,
-                reason,
-                ..Default::default()
-            }),
-            usage: total_usage,
-            error: last_err,
-            artifacts_json: BTreeMap::new(),
-            git_head_sha,
-        });
     };
     out.usage = total_usage;
 

@@ -129,12 +129,39 @@ pub fn spawn_batched_event_forwarder(
     attempt: i32,
     sandbox_id: Option<uuid::Uuid>,
     container_name: Option<String>,
+    rx: tokio::sync::mpsc::Receiver<FlowEvent>,
+) -> tokio::task::JoinHandle<()> {
+    spawn_batched_event_forwarder_with_idle(
+        storage,
+        run_id,
+        node_id,
+        attempt,
+        sandbox_id,
+        container_name,
+        rx,
+        None,
+        None,
+    )
+}
+
+/// 同 [`spawn_batched_event_forwarder`]，但额外支持 `idle_timeout_secs` 静默硬超时并触发 `idle_cancel`。
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_batched_event_forwarder_with_idle(
+    storage: flow_storage::PgStorage,
+    run_id: uuid::Uuid,
+    node_id: String,
+    attempt: i32,
+    sandbox_id: Option<uuid::Uuid>,
+    container_name: Option<String>,
     mut rx: tokio::sync::mpsc::Receiver<FlowEvent>,
+    idle_timeout_secs: Option<u64>,
+    idle_cancel: Option<tokio_util::sync::CancellationToken>,
 ) -> tokio::task::JoinHandle<()> {
     let idle_warn_secs = std::env::var("ZHUYE_FLOW_IDLE_WARN_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(120);
+    let hard_idle_secs = idle_timeout_secs.filter(|s| *s > 0);
     tokio::spawn(async move {
         let bus = storage.event_bus();
         let mut buf: Vec<FlowEvent> = Vec::with_capacity(32);
@@ -144,6 +171,7 @@ pub fn spawn_batched_event_forwarder(
         phases.mark("claimed");
         let mut last_event_at = Instant::now();
         let mut idle_warned = false;
+        let mut idle_timed_out = false;
         let _ = storage
             .runs()
             .update_node_telemetry(
@@ -241,10 +269,8 @@ pub fn spawn_batched_event_forwarder(
                             )
                             .await;
                     }
-                    if idle_warn_secs > 0
-                        && !idle_warned
-                        && last_event_at.elapsed().as_secs() >= idle_warn_secs
-                    {
+                    let idle_elapsed = last_event_at.elapsed().as_secs();
+                    if idle_warn_secs > 0 && !idle_warned && idle_elapsed >= idle_warn_secs {
                         idle_warned = true;
                         let warn_ev = FlowEvent::new(
                             run_id,
@@ -252,11 +278,32 @@ pub fn spawn_batched_event_forwarder(
                             FlowEventCategory::Control,
                             "node.idle_warning",
                             serde_json::json!({
-                                "idle_secs": last_event_at.elapsed().as_secs(),
+                                "idle_secs": idle_elapsed,
                                 "attempt": attempt,
                             }),
                         );
                         let _ = bus.publish_batch(&[warn_ev]).await;
+                    }
+                    if let Some(limit) = hard_idle_secs
+                        && !idle_timed_out
+                        && idle_elapsed >= limit
+                    {
+                        idle_timed_out = true;
+                        let timeout_ev = FlowEvent::new(
+                            run_id,
+                            Some(node_id.clone()),
+                            FlowEventCategory::Control,
+                            "node.idle_timeout",
+                            serde_json::json!({
+                                "idle_secs": idle_elapsed,
+                                "idle_timeout_secs": limit,
+                                "attempt": attempt,
+                            }),
+                        );
+                        let _ = bus.publish_batch(&[timeout_ev]).await;
+                        if let Some(tok) = &idle_cancel {
+                            tok.cancel();
+                        }
                     }
                 }
             }

@@ -104,7 +104,7 @@ impl PgEventBus {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let mut last_by_run = std::collections::BTreeMap::new();
         for event in events {
-            let redacted_payload = redact_json_value(&event.payload);
+            let redacted_payload = strip_pg_nul(redact_json_value(&event.payload));
             let category = serde_json::to_value(event.category)
                 .ok()
                 .and_then(|v| v.as_str().map(ToString::to_string))
@@ -376,7 +376,14 @@ async fn run_hub_loop(
         for ch in active_names {
             let sql = format!("LISTEN \"{}\"", ch.replace('"', ""));
             if client.batch_execute(&sql).await.is_ok() {
-                listened.insert(ch);
+                listened.insert(ch.clone());
+                // 修复原因/依据：LISTEN 连接重连期间 PG 不会补发历史 NOTIFY；参考
+                // llama-agents PostgresWorkflowStore._wake_all_subscribers 广播 "0"
+                // 触发既有 Lagged 追赶路径，让 SSE/WS 立即从数据库补拉断连窗口事件。
+                let g = channels.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(tx) = g.get(&ch) {
+                    let _ = tx.send("0".to_string());
+                }
             } else {
                 conn_broken = true;
                 break;
@@ -486,6 +493,24 @@ async fn run_hub_loop(
         }
         driver.abort();
         drop(client);
+    }
+}
+
+/// 递归剥离 PostgreSQL JSONB 禁止的 NUL (`\u{0000}`) 字符，防止单条异常输出打挂整批事件事务。
+fn strip_pg_nul(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(s) if s.contains('\0') => {
+            serde_json::Value::String(s.replace('\0', ""))
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(strip_pg_nul).collect())
+        }
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (k.replace('\0', ""), strip_pg_nul(v)))
+                .collect(),
+        ),
+        other => other,
     }
 }
 

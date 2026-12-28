@@ -1,11 +1,40 @@
 #![deny(warnings)]
 //! 远程执行机（Runner）客户端守护进程：绑定码注册、本地运行时探针上报、心跳保活与任务认领。
 
-use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use uuid::Uuid;
+
+/// 跨平台扫描 `PATH`（Windows 兼顾 `PATHEXT` 后缀）判断可执行文件是否存在。
+///
+/// 修复原因/依据：此前调用 Unix `which` 命令，在 Windows 原生环境下全部运行时误判不可用。
+pub fn find_binary_on_path(bin: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_string())
+            .split(';')
+            .filter(|e| !e.trim().is_empty())
+            .map(|e| e.trim().to_string())
+            .collect()
+    } else {
+        vec![String::new()]
+    };
+    for dir in std::env::split_paths(&path_var) {
+        if dir.join(bin).is_file() {
+            return true;
+        }
+        for ext in &exts {
+            if !ext.is_empty() && dir.join(format!("{bin}{ext}")).is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 /// 探测本机可用 CLI 与容器运行时清单。
 pub fn probe_local_runtimes() -> Vec<Value> {
@@ -17,6 +46,8 @@ pub fn probe_local_runtimes() -> Vec<Value> {
         ("codex", "codex"),
         ("cursor", "cursor-agent"),
         ("opencode", "opencode"),
+        ("gemini-cli", "gemini"),
+        ("acp", "acp"),
         ("codebuddy", "codebuddy"),
         ("kimi-code", "kimi"),
         ("deepseek", "deepseek"),
@@ -29,12 +60,7 @@ pub fn probe_local_runtimes() -> Vec<Value> {
         let avail = if id == "zhuye" {
             true
         } else {
-            std::process::Command::new("which")
-                .arg(bin)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
+            find_binary_on_path(bin)
         };
         out.push(json!({
             "executor_id": id,

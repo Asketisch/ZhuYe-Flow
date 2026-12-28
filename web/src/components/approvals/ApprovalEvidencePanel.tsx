@@ -1,20 +1,23 @@
 import { useState } from "react";
 import { flowExtApi } from "../../api/clientExt";
+import type { I18nDict } from "../../i18n/translations";
 import type { ApprovalEvidenceSummary } from "../../types/flowExt";
+import { SourceChip } from "../ui/SourceChip";
 
 interface Props {
+  dict?: I18nDict;
   approvalId: string;
   onOpenRun: (runId: string) => void;
   onLoaded?: (summary: ApprovalEvidenceSummary) => void;
 }
 
-/** 审批内联证据包：停滞原因、流转去向、门禁 findings、交付产物与沙箱 HTML 预览。 */
-export function ApprovalEvidencePanel({ approvalId, onOpenRun, onLoaded }: Props) {
+/** 审批内联证据包：停滞原因、流转去向、门禁 findings、交付产物与 HTML/图片/视频预览。 */
+export function ApprovalEvidencePanel({ dict, approvalId, onOpenRun, onLoaded }: Props) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [evidence, setEvidence] = useState<ApprovalEvidenceSummary | null>(null);
-  const [previewSrc, setPreviewSrc] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ url: string; kind: "html" | "image" | "video" } | null>(null);
 
   async function fetchEvidence() {
     setLoading(true);
@@ -42,7 +45,7 @@ export function ApprovalEvidencePanel({ approvalId, onOpenRun, onLoaded }: Props
     <div style={{ display: "grid", gap: "0.45rem" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <button className="zf-btn" style={{ fontSize: "0.75rem", padding: "0.22rem 0.6rem" }} onClick={() => void toggle()}>
-          {open ? "收起证据包" : "展开审批证据包"}
+          {open ? (dict?.approvalCollapseEvidence ?? "收起证据包") : (dict?.approvalExpandEvidence ?? "展开审批证据包")}
         </button>
         {open && (
           <button
@@ -51,16 +54,18 @@ export function ApprovalEvidencePanel({ approvalId, onOpenRun, onLoaded }: Props
             disabled={loading}
             onClick={() => void fetchEvidence()}
           >
-            {loading ? "刷新中…" : "刷新证据"}
+            {loading ? "…" : (dict?.approvalRefreshEvidence ?? "刷新证据")}
           </button>
         )}
         {evidence?.source_issue_seq != null && (
-          <span className="zf-badge" style={{ fontSize: "0.7rem" }}>
-            需求 #{evidence.source_issue_seq}
-            {evidence.clarification_comment_count
-              ? ` · 含 ${evidence.clarification_comment_count} 条澄清记录`
-              : " · 派发时无澄清记录"}
-          </span>
+          <SourceChip
+            kind="issue"
+            label={`#${evidence.source_issue_seq}${
+              evidence.clarification_comment_count
+                ? ` · ${evidence.clarification_comment_count} 澄清`
+                : ""
+            }`}
+          />
         )}
         {evidence?.turns_exhausted && (
           <span className="zf-badge" style={{ color: "var(--status-danger)", borderColor: "var(--status-danger)", fontSize: "0.7rem" }}>
@@ -116,10 +121,14 @@ export function ApprovalEvidencePanel({ approvalId, onOpenRun, onLoaded }: Props
                       className="zf-btn"
                       style={{ fontSize: "0.72rem", padding: "0.18rem 0.5rem" }}
                       onClick={() =>
-                        setPreviewSrc(previewSrc === evidence.preview_url ? null : evidence.preview_url ?? null)
+                        setPreview(
+                          preview?.url === evidence.preview_url
+                            ? null
+                            : { url: evidence.preview_url!, kind: "html" },
+                        )
                       }
                     >
-                      {previewSrc === evidence.preview_url ? "关闭站点预览" : "内联预览构建站点"}
+                      {preview?.url === evidence.preview_url ? "关闭站点预览" : "内联预览构建站点"}
                     </button>
                   )}
                 </div>
@@ -161,37 +170,70 @@ export function ApprovalEvidencePanel({ approvalId, onOpenRun, onLoaded }: Props
                 <div style={{ display: "grid", gap: 4 }}>
                   <strong>关联产物 ({evidence.artifacts.length})：</strong>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {evidence.artifacts.map((art) => (
-                      <div key={art.id} style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
-                        <span className="zf-badge" style={{ fontSize: "0.7rem" }}>
-                          {art.name} ({Math.max(1, Math.round(art.size_bytes / 1024))}KB)
-                        </span>
-                        {art.is_html_preview && (
-                          <button
-                            className="zf-btn"
-                            style={{ fontSize: "0.68rem", padding: "0.1rem 0.4rem" }}
-                            onClick={() =>
-                              setPreviewSrc(previewSrc === art.preview_url ? null : art.preview_url)
-                            }
-                          >
-                            {previewSrc === art.preview_url ? "收起 HTML" : "沙箱预览 HTML"}
-                          </button>
-                        )}
-                      </div>
-                    ))}
+                    {evidence.artifacts.map((art) => {
+                      const pKind =
+                        art.content_kind === "image" || art.content_kind === "video" || art.content_kind === "html"
+                          ? art.content_kind
+                          : art.is_html_preview
+                            ? "html"
+                            : null;
+                      return (
+                        <div key={art.id} style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+                          <span className="zf-badge" style={{ fontSize: "0.7rem" }}>
+                            {art.name} ({Math.max(1, Math.round(art.size_bytes / 1024))}KB)
+                          </span>
+                          {pKind && (
+                            <button
+                              className="zf-btn"
+                              style={{ fontSize: "0.68rem", padding: "0.1rem 0.4rem" }}
+                              onClick={() =>
+                                setPreview(
+                                  preview?.url === art.preview_url
+                                    ? null
+                                    : { url: art.preview_url, kind: pKind },
+                                )
+                              }
+                            >
+                              {preview?.url === art.preview_url
+                                ? "收起预览"
+                                : pKind === "image"
+                                  ? "预览截图"
+                                  : pKind === "video"
+                                    ? "播放录屏"
+                                    : "沙箱预览 HTML"}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
 
-              {previewSrc && (
-                <div style={{ border: "1px solid var(--border-strong)", borderRadius: 6, overflow: "hidden", background: "#fff" }}>
-                  <iframe
-                    title="沙箱产物预览"
-                    src={previewSrc}
-                    sandbox=""
-                    referrerPolicy="no-referrer"
-                    style={{ width: "100%", height: 320, border: "none", display: "block" }}
-                  />
+              {preview && (
+                <div style={{ border: "1px solid var(--border-strong)", borderRadius: 6, overflow: "hidden", background: preview.kind === "html" ? "#fff" : "var(--bg-canvas)" }}>
+                  {preview.kind === "image" ? (
+                    <img
+                      src={preview.url}
+                      alt="运行验证截图"
+                      style={{ maxWidth: "100%", maxHeight: 380, display: "block", margin: "0 auto" }}
+                    />
+                  ) : preview.kind === "video" ? (
+                    <video
+                      src={preview.url}
+                      controls
+                      preload="metadata"
+                      style={{ width: "100%", maxHeight: 380, display: "block" }}
+                    />
+                  ) : (
+                    <iframe
+                      title="沙箱产物预览"
+                      src={preview.url}
+                      sandbox=""
+                      referrerPolicy="no-referrer"
+                      style={{ width: "100%", height: 320, border: "none", display: "block" }}
+                    />
+                  )}
                 </div>
               )}
             </>

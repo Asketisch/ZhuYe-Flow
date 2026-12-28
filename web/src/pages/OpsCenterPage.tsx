@@ -6,6 +6,7 @@ import { DiffViewer } from "../components/ui/DiffViewer";
 import { IconCheck, IconClock, IconCopy, IconPlay, IconPlus, IconTrash } from "../components/ui/Icons";
 import { RichMarkdown } from "../components/ui/RichMarkdown";
 import { useUiFeedback } from "../components/ui/ToastProvider";
+import { parseNaturalSchedule } from "../utils/cronNaturalParser";
 import type { WorkflowRecord } from "../types/flow";
 import type {
   EvolutionFindingItem,
@@ -71,6 +72,8 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
   >([]);
   const [schedName, setSchedName] = useState("");
   const [schedCron, setSchedCron] = useState("0 9 * * *");
+  const [schedNatural, setSchedNatural] = useState("");
+  const [schedCleanAck, setSchedCleanAck] = useState(false);
   const [schedMode, setSchedMode] = useState("ai_prompt");
   const [schedWfId, setSchedWfId] = useState("");
   const [schedPrompt, setSchedPrompt] = useState("总结昨日运行成功率与阻塞需求");
@@ -86,6 +89,7 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
   const [findingSeverity, setFindingSeverity] = useState("warning");
   const [propAssetKind, setPropAssetKind] = useState("verification_gate");
   const [propLevel, setPropLevel] = useState(1);
+  const [propAnchored, setPropAnchored] = useState(false);
   const [propRationale, setPropRationale] = useState("");
   const [propPatch, setPropPatch] = useState("- 要求生成变更前先执行全量编译检查");
   const [canaryPctMap, setCanaryPctMap] = useState<Record<string, number>>({});
@@ -540,6 +544,25 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
             <div className="zf-card" style={{ padding: "0.9rem", display: "grid", gap: "0.55rem", alignContent: "start" }}>
               <h4 style={{ margin: 0 }}>新建 AI 定时任务 / 自动触发器</h4>
               <input className="zf-input" placeholder="任务名称..." value={schedName} onChange={(e) => setSchedName(e.target.value)} />
+              <input
+                className="zf-input"
+                placeholder="一句话描述，如：每个工作日 09:30 / 每 2 小时 / 每天 22:00"
+                value={schedNatural}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSchedNatural(val);
+                  const parsed = parseNaturalSchedule(val);
+                  if (parsed) setSchedCron(parsed.cron);
+                }}
+              />
+              {schedNatural.trim() && (() => {
+                const parsed = parseNaturalSchedule(schedNatural);
+                return parsed ? (
+                  <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                    已解析: <strong>{parsed.summary}</strong> → <code>{parsed.cron}</code>
+                  </div>
+                ) : null;
+              })()}
               <div style={{ display: "flex", gap: "0.4rem" }}>
                 <input className="zf-input" placeholder="Cron (如 0 9 * * 1-5)" value={schedCron} onChange={(e) => setSchedCron(e.target.value)} />
                 <button
@@ -554,6 +577,10 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
                   预览触发时间
                 </button>
               </div>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                <input type="checkbox" checked={schedCleanAck} onChange={(e) => setSchedCleanAck(e.target.checked)} />
+                建议先观察最近 2 次手动运行均干净通过，再启用无人值守定时任务。
+              </label>
               {cronPreview.length > 0 && (
                 <div style={{ fontSize: "0.75rem", color: "var(--text-muted)", background: "var(--bg-subtle)", padding: 6, borderRadius: 6 }}>
                   {cronPreview.map((t, i) => <div key={i}>#{i + 1}: {new Date(t).toLocaleString()}</div>)}
@@ -764,6 +791,10 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
               </div>
               <input className="zf-input" placeholder="优化动机与发现的问题（如 编译门禁失败率偏高）" value={propRationale} onChange={(e) => setPropRationale(e.target.value)} />
               <textarea className="zf-textarea" rows={3} value={propPatch} onChange={(e) => setPropPatch(e.target.value)} />
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.74rem", color: "var(--text-muted)" }}>
+                <input type="checkbox" checked={propAnchored} onChange={(e) => setPropAnchored(e.target.checked)} />
+                冻结锚点（Anchored）：标记后拒绝后续自动进化灰度或发布改写，防止指标刷分。
+              </label>
               <button
                 className="zf-btn zf-btn-primary"
                 disabled={!activeProjectId}
@@ -773,13 +804,15 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
                   void flowExtApi
                     .createEvolutionProposal(activeProjectId, {
                       asset_kind: propAssetKind,
-                      asset_name: "default-asset",
+                      asset_name: propAnchored ? "anchor-default-asset" : "default-asset",
                       rationale: propRationale.trim(),
                       patch_content: propPatch,
                       level: propLevel,
+                      diff: propAnchored ? { anchored: true } : {},
                     })
                     .then(() => {
                       setPropRationale("");
+                      setPropAnchored(false);
                       ui.success("已生成进化提案");
                       return loadAll();
                     })
@@ -830,8 +863,35 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
                 </button>
               </div>
               {filteredFindings.slice(0, 6).map((f) => (
-                <div key={f.id} style={{ fontSize: "0.78rem", borderBottom: "1px solid var(--border-subtle)", padding: "0.25rem 0" }}>
-                  <span className="zf-badge">{f.severity}</span> <strong>{f.title}</strong> ({f.status})
+                <div
+                  key={f.id}
+                  style={{
+                    fontSize: "0.78rem",
+                    borderBottom: "1px solid var(--border-subtle)",
+                    padding: "0.3rem 0",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span>
+                    <span className="zf-badge">{f.severity}</span> <strong>{f.title}</strong> ({f.status})
+                  </span>
+                  <button
+                    type="button"
+                    className="zf-btn"
+                    style={{ fontSize: "0.68rem", padding: "0.1rem 0.45rem" }}
+                    onClick={() => {
+                      setPropAssetKind("verification_gate");
+                      setPropLevel(1);
+                      setPropRationale(`将重复问题固化为静态检查: ${f.title}`);
+                      setPropPatch(`# 静态检查门禁草案\n# 来源问题: ${f.title}\n- check: verify_no_regression\n- severity: ${f.severity}\n`);
+                    }}
+                  >
+                    转为静态检查草案
+                  </button>
                 </div>
               ))}
             </div>

@@ -346,3 +346,16 @@ textarea {
 .react-flow__node.dragging {
   will-change: transform;
 }
+
+/* 全局减弱动效偏好回退：抑制非必要动画与过渡，保留可读状态与焦点环 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+

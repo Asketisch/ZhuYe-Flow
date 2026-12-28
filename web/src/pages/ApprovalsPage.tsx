@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { flowApi } from "../api/client";
 import { ApprovalEvidencePanel } from "../components/approvals/ApprovalEvidencePanel";
+import { ApprovalMetaBanner, classifyApprovalRisk } from "../components/approvals/ApprovalMetaBanner";
 import { IconCheck, IconClock } from "../components/ui/Icons";
 import { useUiFeedback } from "../components/ui/ToastProvider";
 import { computePredecessorIds } from "../studio/dagControls";
@@ -163,9 +164,15 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
   async function handleBatchApprove() {
     const pending = items.filter((a) => a.status === "pending");
     if (pending.length === 0) return;
+    const riskyCount = pending.filter((a) => {
+      const ev = evidenceMap[a.id];
+      return classifyApprovalRisk(a, ev) === "high" || ev?.proof_status === "missing";
+    }).length;
+    const warnSuffix =
+      riskyCount > 0 ? `\n\n${dict.approvalBatchRiskWarning} (${riskyCount})。` : "";
     const ok = await ui.confirm({
-      title: "批量通过审批",
-      message: `确定一次性 Approve 全部 ${pending.length} 条待处理审批？`,
+      title: dict.approvalBatchConfirmTitle,
+      message: `确定一次性 Approve 全部 ${pending.length} 条待处理审批？${warnSuffix}`,
     });
     if (!ok) return;
     try {
@@ -278,7 +285,10 @@ export function ApprovalsPage({ dict, approvals, onRefresh, onOpenRun }: Props) 
                 {app.prompt}
               </div>
 
+              <ApprovalMetaBanner dict={dict} approval={app} evidence={evidence} />
+
               <ApprovalEvidencePanel
+                dict={dict}
                 approvalId={app.id}
                 onOpenRun={onOpenRun}
                 onLoaded={(summary) => setEvidenceMap((prev) => ({ ...prev, [app.id]: summary }))}

@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ReviewCommentItem } from "../../utils/reviewComments";
+import { SelectionAssistPopover } from "./SelectionAssistPopover";
 
 export interface ParsedDiffFile {
   path: string;
@@ -135,13 +136,16 @@ export function DiffViewer({
   comments,
   onAddComment,
   onRemoveComment,
+  onAskAssist,
 }: {
   diffText: string;
   emptyLabel?: string;
   comments?: ReviewCommentItem[];
   onAddComment?: (item: Omit<ReviewCommentItem, "id">) => void;
   onRemoveComment?: (id: string) => void;
+  onAskAssist?: (snippet: string, action: "explain" | "summarize" | "steer") => void;
 }) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const files = parseUnifiedDiff(diffText);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
@@ -176,7 +180,8 @@ export function DiffViewer({
   }
 
   return (
-    <div style={{ display: "grid", gap: 10 }}>
+    <div ref={rootRef} style={{ display: "grid", gap: 10 }}>
+      <SelectionAssistPopover containerRef={rootRef} onSelectAction={onAskAssist} />
       {files.map((file, idx) => {
         const isClosed = Boolean(collapsed[file.path]);
         const fileCommentCount = (comments ?? []).filter((c) => c.filePath === file.path).length;

@@ -104,7 +104,7 @@ async fn execute_claimed_run(
 
     match engine.execute_run(&run, run_cancel.clone()).await {
         Ok(outcome) => {
-            post_run::handle_post_run(&engine, &run, &outcome).await;
+            // 修复竞态依据：先同步关联 Issue 状态再执行较慢的评估/通知，避免 Run 已显示终态而 Issue 仍停留在 blocked。
             if let Some(issue_id) = run.issue_id {
                 let next_issue_st = match outcome.status {
                     flow_protocol::RunStatus::Succeeded => Some("in_review"),
@@ -130,6 +130,7 @@ async fn execute_claimed_run(
                         .await;
                 }
             }
+            post_run::handle_post_run(&engine, &run, &outcome).await;
             tracing::info!(
                 run_id = %run.id,
                 status = outcome.status.as_str(),

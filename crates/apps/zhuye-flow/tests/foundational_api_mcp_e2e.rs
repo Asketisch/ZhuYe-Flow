@@ -372,17 +372,28 @@ prompt = "是否通过"
         .unwrap();
     assert!(logs.contains("prep"));
 
-    // 验证 Issue 状态已随 Run 终态自动同步为 in_review
-    let issue_after: Value = client
-        .get(format!("{base}/api/v1/issues/{issue_id}"))
-        .bearer_auth(&tok)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(issue_after["issue"]["status"], json!("in_review"));
+    // 验证 Issue 状态已随 Run 终态异步收敛为 in_review（避免引擎先落库 succeeded 造成的短暂窗口）
+    let mut final_issue_status = String::new();
+    for _ in 0..60 {
+        let issue_after: Value = client
+            .get(format!("{base}/api/v1/issues/{issue_id}"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        final_issue_status = issue_after["issue"]["status"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if final_issue_status == "in_review" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(final_issue_status, "in_review");
 
     // 6. 测试控制面 /mcp Gateway 与 Analytics
     let mcp_init: Value = client

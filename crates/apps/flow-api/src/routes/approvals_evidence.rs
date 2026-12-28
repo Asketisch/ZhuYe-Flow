@@ -101,9 +101,33 @@ pub async fn get_approval_evidence(
         .filter(|a| !a.is_stale)
         .take(20)
         .map(|a| {
-            let is_html = a.media_type.contains("html")
-                || a.relative_path.to_ascii_lowercase().ends_with(".html")
-                || a.relative_path.to_ascii_lowercase().ends_with(".htm");
+            let mt = a.media_type.to_ascii_lowercase();
+            let path_lc = a.relative_path.to_ascii_lowercase();
+            let is_html =
+                mt.contains("html") || path_lc.ends_with(".html") || path_lc.ends_with(".htm");
+            let content_kind = if is_html {
+                "html"
+            } else if mt.starts_with("image/")
+                || [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]
+                    .iter()
+                    .any(|ext| path_lc.ends_with(ext))
+            {
+                "image"
+            } else if mt.starts_with("video/")
+                || [".mp4", ".webm", ".mov"]
+                    .iter()
+                    .any(|ext| path_lc.ends_with(ext))
+            {
+                "video"
+            } else if mt.starts_with("text/")
+                || [".md", ".txt", ".log", ".json"]
+                    .iter()
+                    .any(|ext| path_lc.ends_with(ext))
+            {
+                "text"
+            } else {
+                "other"
+            };
             ApprovalEvidenceArtifact {
                 id: a.id,
                 name: a.name,
@@ -111,6 +135,7 @@ pub async fn get_approval_evidence(
                 media_type: a.media_type,
                 size_bytes: a.size_bytes,
                 is_html_preview: is_html,
+                content_kind: Some(content_kind.to_string()),
                 preview_url: format!("/api/v1/artifacts/{}/preview", a.id),
             }
         })
@@ -148,6 +173,32 @@ pub async fn get_approval_evidence(
 
     let has_workspace_diff = run.repository_id.is_some() || run.work_branch.is_some();
     let git_head_sha = latest_nr.and_then(|nr| nr.git_head_sha.clone());
+    let has_visual_proof = preview_url.is_some()
+        || artifacts.iter().any(|a| {
+            matches!(
+                a.content_kind.as_deref(),
+                Some("html") | Some("image") | Some("video")
+            )
+        });
+    let gate_decision = gate_res
+        .as_ref()
+        .map(|g| format!("{:?}", g.decision).to_ascii_lowercase());
+    let gate_has_failure = turns_exhausted
+        || gate_decision
+            .as_deref()
+            .is_some_and(|d| d.contains("fail") || d.contains("reject") || d.contains("block"));
+    let gate_passed = gate_decision
+        .as_deref()
+        .is_some_and(|d| d.contains("pass") || d.contains("allow") || d.contains("approve"));
+    let proof_status = if gate_has_failure {
+        "failed"
+    } else if has_visual_proof || gate_passed {
+        "verified"
+    } else if has_workspace_diff || app.interaction_kind == "approval" {
+        "missing"
+    } else {
+        "verified"
+    };
 
     Ok(Json(ApprovalEvidenceSummary {
         approval_id: app.id,
@@ -163,6 +214,7 @@ pub async fn get_approval_evidence(
         next_on_approve: explanation.next_on_approve,
         next_on_reject: explanation.next_on_reject,
         turns_exhausted,
+        proof_status: Some(proof_status.to_string()),
         gate_summary: gate_res.as_ref().and_then(|g| g.summary.clone()),
         gate_findings: gate_res.map(|g| g.findings).unwrap_or_default(),
         artifacts,

@@ -3,6 +3,7 @@ import { flowExtApi } from "../api/clientExt";
 import type { I18nDict } from "../i18n/translations";
 import type { RunManagerOverview } from "../types/flowExt";
 import { RichMarkdown } from "./ui/RichMarkdown";
+import { SourceChip } from "./ui/SourceChip";
 
 interface Props {
   dict: I18nDict;
@@ -78,13 +79,11 @@ export function RunManagerPanel({ dict, runId, overview, onSelectRun }: Props) {
         {summary.triggered_run_id && (
           <div style={{ fontSize: "0.82rem", display: "flex", gap: 8, alignItems: "center" }}>
             <span>已自动触发下游 Run：</span>
-            <button
-              className="zf-btn"
-              style={{ fontSize: "0.75rem" }}
+            <SourceChip
+              kind="run"
+              label={`#${summary.triggered_run_id.slice(0, 8)} ↗`}
               onClick={() => onSelectRun?.(summary.triggered_run_id!)}
-            >
-              {summary.triggered_run_id.slice(0, 8)} ↗
-            </button>
+            />
           </div>
         )}
       </div>

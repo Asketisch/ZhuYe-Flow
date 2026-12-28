@@ -333,6 +333,7 @@ pub fn run_preflight_extended(input: ExtendedPreflightInput<'_>) -> PreflightRep
         ));
     }
 
+    crate::preflight_factory::check_factory_invariants(input.ir, &mut report.issues);
     report.ready = !report.issues.iter().any(|i| i.severity == "error");
     report
 }

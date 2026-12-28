@@ -315,6 +315,25 @@ impl PreflightIssue {
             message: message.into(),
         }
     }
+
+    /// 构造携带稳定问题码与字段路径的预检问题项。
+    pub fn detailed(
+        severity: impl Into<String>,
+        key: impl Into<String>,
+        node_id: Option<String>,
+        code: impl Into<String>,
+        field_path: Option<&str>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            severity: severity.into(),
+            key: key.into(),
+            node_id,
+            code: Some(code.into()),
+            field_path: field_path.map(str::to_string),
+            message: message.into(),
+        }
+    }
 }
 
 /// 工作流启动前预检报告。

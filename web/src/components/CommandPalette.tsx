@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Locale } from "../i18n/translations";
-import type { AgentRoleRow, RunRecord, SandboxRecord, WorkflowRecord } from "../types/flow";
+import type { AgentRoleRow, ApprovalRecord, RunRecord, SandboxRecord, WorkflowRecord } from "../types/flow";
 import { IconSearch } from "./ui/Icons";
 
 export interface PaletteCommand {
   id: string;
-  category: "nav" | "workflow" | "run" | "role" | "sandbox";
+  category: "nav" | "approval" | "workflow" | "run" | "role" | "sandbox";
   group: string;
   title: string;
   subtitle?: string;
@@ -18,6 +18,7 @@ interface Props {
   onClose: () => void;
   workflows: WorkflowRecord[];
   runs: RunRecord[];
+  approvals?: ApprovalRecord[];
   roles?: AgentRoleRow[];
   sandboxes?: SandboxRecord[];
   onNavigate: (tab: string) => void;
@@ -32,6 +33,7 @@ export function CommandPalette({
   onClose,
   workflows,
   runs,
+  approvals = [],
   roles = [],
   sandboxes = [],
   onNavigate,
@@ -70,6 +72,14 @@ export function CommandPalette({
       { id: "nav:account", category: "nav", group: cfgGroup, title: isZh ? "个人设置 · PAT · 治理" : "Account & Governance", subtitle: isZh ? "偏好、PAT 密钥与入组审批" : "Preferences, PATs & domains", action: () => onNavigate("account") },
       { id: "wiz:quick", category: "nav", group: isZh ? "快捷向导" : "Wizard", title: isZh ? "打开四步快速接入向导" : "Open Quick Setup Wizard", subtitle: isZh ? "快速完成项目、PAT 密钥与 Runner 接入" : "Setup project, PAT & runner", action: onOpenWizard },
     ];
+    const approvalCmds: PaletteCommand[] = approvals.slice(0, 12).map((a) => ({
+      id: `app:${a.id}`,
+      category: "approval",
+      group: isZh ? "待审批" : "Approval",
+      title: `#${a.node_id} · ${a.interaction_kind || "approval"}`,
+      subtitle: a.prompt,
+      action: () => onNavigate("approvals"),
+    }));
     const wfCmds: PaletteCommand[] = workflows.slice(0, 15).map((w) => ({
       id: `wf:${w.id}`,
       category: "workflow",
@@ -102,8 +112,8 @@ export function CommandPalette({
       subtitle: `${s.driver} (${s.mode})`,
       action: () => onNavigate("sandboxes"),
     }));
-    return [...navs, ...wfCmds, ...runCmds, ...roleCmds, ...sbxCmds];
-  }, [workflows, runs, roles, sandboxes, isZh, onNavigate, onOpenWorkflow, onOpenRun, onOpenWizard]);
+    return [...approvalCmds, ...navs, ...wfCmds, ...runCmds, ...roleCmds, ...sbxCmds];
+  }, [approvals, workflows, runs, roles, sandboxes, isZh, onNavigate, onOpenWorkflow, onOpenRun, onOpenWizard]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -128,6 +138,7 @@ export function CommandPalette({
 
   const filterChips: Array<[string, string]> = [
     ["all", isZh ? "全部" : "All"],
+    ["approval", isZh ? "待审批" : "Approvals"],
     ["nav", isZh ? "页面" : "Pages"],
     ["workflow", isZh ? "工作流" : "Workflows"],
     ["run", "Runs"],

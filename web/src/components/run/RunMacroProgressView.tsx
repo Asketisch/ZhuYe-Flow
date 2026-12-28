@@ -3,6 +3,7 @@ import type { I18nDict } from "../../i18n/translations";
 import type { ArtifactRecord, NodeRunRecord, WorkflowIr } from "../../types/flow";
 import type { MacroNodeProgress, RunManagerOverview, RunProgressOverview } from "../../types/flowExt";
 import type { ReviewCommentItem } from "../../utils/reviewComments";
+import { ErrorActionHint } from "../ui/ErrorActionHint";
 import { NodeDetailDrawer } from "./NodeDetailDrawer";
 import { SopSwimlaneCard } from "./SopSwimlaneCard";
 
@@ -20,6 +21,7 @@ interface Props {
   onClearReviewComments?: () => void;
   onSelectNode: (nodeId: string | null) => void;
   onOpenSandbox?: (sandboxId: string) => void;
+  onNavigateTab?: (tab: string) => void;
   onOpenLogs?: () => void;
   onInspectArtifact?: (artifact: ArtifactRecord) => void;
 }
@@ -58,6 +60,7 @@ export function RunMacroProgressView({
   onClearReviewComments,
   onSelectNode,
   onOpenSandbox,
+  onNavigateTab,
   onOpenLogs,
   onInspectArtifact,
 }: Props) {
@@ -120,10 +123,16 @@ export function RunMacroProgressView({
         {(n.current_activity || n.latest_error) && (
           <div style={{ fontSize: "0.76rem", color: n.latest_error ? "var(--status-danger)" : "var(--text-primary)" }}>
             {n.latest_error ? (
-              <>
+              <div onClick={(e) => e.stopPropagation()}>
                 {n.failure_reason && <span className="zf-badge" style={{ marginRight: 6, color: "var(--status-danger)", borderColor: "var(--status-danger)" }}>{n.failure_reason}</span>}
                 {n.latest_error}
-              </>
+                <ErrorActionHint
+                  dict={dict}
+                  errorText={n.latest_error}
+                  failureReason={n.failure_reason}
+                  onNavigateTab={onNavigateTab}
+                />
+              </div>
             ) : (
               n.current_activity
             )}
@@ -316,6 +325,7 @@ export function RunMacroProgressView({
           onClearReviewComments={onClearReviewComments}
           onClose={() => onSelectNode(null)}
           onOpenSandbox={onOpenSandbox}
+          onNavigateTab={onNavigateTab}
           onInspectArtifact={onInspectArtifact}
         />
       )}

@@ -17,6 +17,8 @@ pub struct ApprovalEvidenceArtifact {
     pub media_type: String,
     pub size_bytes: i64,
     pub is_html_preview: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_kind: Option<String>,
     pub preview_url: String,
 }
 
@@ -41,6 +43,8 @@ pub struct ApprovalEvidenceSummary {
     pub next_on_reject: Option<String>,
     /// 若节点自循环迭代耗尽转人工，置为 `true` 以便前台呈现专用重试/跳过按钮。
     pub turns_exhausted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_summary: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

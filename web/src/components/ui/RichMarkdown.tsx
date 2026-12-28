@@ -1,10 +1,12 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { IconCheck, IconCopy } from "./Icons";
+import { SelectionAssistPopover } from "./SelectionAssistPopover";
 
 interface RichMarkdownProps {
   text?: string | null;
   onImportWorkflowToml?: (toml: string) => void;
   importLabel?: string;
+  onAskAssist?: (snippet: string, action: "explain" | "summarize" | "steer") => void;
 }
 
 function safeHref(raw: string): string | null {
@@ -149,7 +151,8 @@ function CodeFenceBlock({
   );
 }
 
-export function RichMarkdown({ text, onImportWorkflowToml, importLabel }: RichMarkdownProps) {
+export function RichMarkdown({ text, onImportWorkflowToml, importLabel, onAskAssist }: RichMarkdownProps) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const safeText = typeof text === "string" ? text : "";
   if (!safeText) return null;
   const lines = safeText.replace(/\r\n/g, "\n").split("\n");
@@ -320,5 +323,10 @@ export function RichMarkdown({ text, onImportWorkflowToml, importLabel }: RichMa
     i++;
   }
 
-  return <div style={{ fontSize: 13, lineHeight: 1.58 }}>{blocks}</div>;
+  return (
+    <div ref={rootRef} style={{ fontSize: 13, lineHeight: 1.58 }}>
+      <SelectionAssistPopover containerRef={rootRef} onSelectAction={onAskAssist} />
+      {blocks}
+    </div>
+  );
 }

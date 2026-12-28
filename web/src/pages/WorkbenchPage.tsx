@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchSseStream } from "../api/client";
 import { flowExtApi } from "../api/clientExt";
+import { ModelPicker } from "../components/ui/ModelPicker";
 import { RichMarkdown } from "../components/ui/RichMarkdown";
 import { IconCheck, IconClock, IconPlus, IconSparkles, IconStop, IconTrash } from "../components/ui/Icons";
 import { useUiFeedback } from "../components/ui/ToastProvider";
@@ -329,14 +330,28 @@ export function WorkbenchPage({
                 </option>
               ))}
             </select>
-            <select className="zf-select" style={{ width: 145 }} value={model} onChange={(e) => setModel(e.target.value)}>
-              <option value="default">default</option>
-              {selectedExecutor?.models.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
+            <ModelPicker
+              value={model}
+              width={165}
+              options={[
+                { id: "default", label: "default", group: selectedExecutor?.display_name || "Default" },
+                ...executors.flatMap((ex) =>
+                  ex.models.map((m) => ({
+                    id: m.id,
+                    label: m.label,
+                    group: ex.display_name,
+                    description: m.id !== m.label ? m.id : undefined,
+                  })),
+                ),
+              ]}
+              onChange={(mid) => {
+                setModel(mid);
+                const owner = executors.find((ex) => ex.models.some((m) => m.id === mid));
+                if (owner && owner.id !== executorId) {
+                  setExecutorId(owner.id);
+                }
+              }}
+            />
             <select className="zf-select" style={{ width: 92 }} value={effort} onChange={(e) => setEffort(e.target.value)}>
               {effortOptions.map((ef) => (
                 <option key={ef} value={ef}>

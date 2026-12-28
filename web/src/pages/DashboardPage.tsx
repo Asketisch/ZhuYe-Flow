@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { flowApi } from "../api/client";
+import { RunStatusMatrixCard } from "../components/dashboard/RunStatusMatrixCard";
+import { BudgetWindowBars } from "../components/ops/BudgetWindowBars";
 import { IconDownload } from "../components/ui/Icons";
 import { useUiFeedback } from "../components/ui/ToastProvider";
 import type { I18nDict } from "../i18n/translations";
@@ -222,6 +224,11 @@ export function DashboardPage({
           <span>单需求均耗 Tokens: <strong>{Math.round(analytics.delivery?.tokens_per_issue ?? 0).toLocaleString()}</strong></span>
         </div>
       )}
+
+      <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr", gap: "0.85rem", alignItems: "start" }}>
+        <RunStatusMatrixCard dict={dict} runs={runs} onOpenRun={onOpenRun} />
+        <BudgetWindowBars dict={dict} analytics={analytics} />
+      </div>
 
       {/* 交互式趋势图 */}
       {trend.length > 0 && (

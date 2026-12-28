@@ -334,7 +334,14 @@ export const flowExtApi = {
     apiFetch<{ items: EvolutionProposalItem[] }>(`/projects/${projectId}/evolution/proposals`),
   createEvolutionProposal: (
     projectId: string,
-    payload: { asset_kind: string; asset_name: string; rationale: string; patch_content: string; level?: number },
+    payload: {
+      asset_kind: string;
+      asset_name: string;
+      rationale: string;
+      patch_content: string;
+      level?: number;
+      diff?: Record<string, unknown>;
+    },
   ) =>
     apiFetch<EvolutionProposalItem>(`/projects/${projectId}/evolution/proposals`, {
       method: "POST",

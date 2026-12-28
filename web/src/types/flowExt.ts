@@ -838,6 +838,7 @@ export interface ApprovalEvidenceArtifact {
   media_type: string;
   size_bytes: number;
   is_html_preview: boolean;
+  content_kind?: "html" | "image" | "video" | "text" | "other" | string | null;
   preview_url: string;
 }
 
@@ -855,6 +856,7 @@ export interface ApprovalEvidenceSummary {
   next_on_approve?: string[];
   next_on_reject?: string | null;
   turns_exhausted: boolean;
+  proof_status?: "verified" | "missing" | "failed" | string | null;
   gate_summary?: string | null;
   gate_findings?: Array<{
     severity?: string;

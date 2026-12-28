@@ -3,6 +3,7 @@ import { clearStoredSession, flowApi } from "./api/client";
 import { flowExtApi } from "./api/clientExt";
 import { subscribeProjectEvents } from "./api/projectEvents";
 import { CommandPalette } from "./components/CommandPalette";
+import { NeedsYouTray } from "./components/NeedsYouTray";
 import { QuickAccessWizard } from "./components/QuickAccessWizard";
 import {
   IconAccount,
@@ -573,6 +574,14 @@ export function App() {
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+            <NeedsYouTray
+              dict={dict}
+              approvals={approvals}
+              runs={runs}
+              onOpenApprovals={() => navigate("approvals")}
+              onOpenRun={(rid) => navigate("runs", rid)}
+              onRefresh={() => void refreshAll()}
+            />
             <select
               className="zf-select"
               style={{ width: 180 }}
@@ -715,6 +724,7 @@ export function App() {
                 }
               }}
               onOpenSandbox={(sid) => navigate("sandboxes", sid)}
+              onNavigateTab={(next) => navigate(next as TabKey)}
               onRefresh={() => void refreshAll()}
             />
           )}
@@ -754,6 +764,7 @@ export function App() {
         onClose={() => setPaletteOpen(false)}
         workflows={workflows}
         runs={runs}
+        approvals={approvals}
         roles={roles}
         sandboxes={sandboxes}
         onNavigate={(next) => navigate(next as TabKey)}

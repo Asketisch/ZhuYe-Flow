@@ -1,0 +1,187 @@
+/* ZhuYe-Flow 零依赖 Trace 时间轴瀑布样式（纯黑白灰阶 + 低饱和语义微信号） */
+
+.zf-wf-shell {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.zf-wf-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.zf-wf-grid {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.zf-wf-axis-row,
+.zf-wf-row {
+  display: grid;
+  grid-template-columns: minmax(170px, 240px) 1fr 78px;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0 0.65rem;
+}
+
+.zf-wf-axis-row {
+  height: 26px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 0.68rem;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+}
+
+.zf-wf-axis-track {
+  position: relative;
+  height: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.zf-wf-rows {
+  max-height: 440px;
+  overflow-y: auto;
+}
+
+.zf-wf-row {
+  width: 100%;
+  min-height: 34px;
+  border: none;
+  border-bottom: 1px solid var(--border-alpha-sm, var(--border-subtle));
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font-size: 0.76rem;
+  transition: background 0.12s ease;
+}
+
+.zf-wf-row:hover {
+  background: var(--accent-soft);
+}
+
+.zf-wf-row.is-selected {
+  background: var(--bg-elevated);
+}
+
+.zf-wf-label {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.zf-wf-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.zf-wf-track {
+  position: relative;
+  height: 20px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.zf-wf-gap {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 4px,
+    var(--border-subtle) 4px,
+    var(--border-subtle) 6px
+  );
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.zf-wf-bar {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  border-radius: 3px;
+  min-width: 4px;
+  background: var(--text-secondary);
+}
+
+.zf-wf-bar.is-estimated {
+  opacity: 0.55;
+  border: 1px dashed var(--text-muted);
+  background: transparent;
+}
+
+.zf-wf-bar.is-error {
+  background: var(--status-danger);
+}
+
+.zf-wf-bar.is-gate {
+  background: var(--status-warning);
+}
+
+.zf-wf-bar.is-slowest {
+  background: var(--accent-primary);
+}
+
+.zf-wf-bar.is-running {
+  background: var(--status-running);
+  overflow: hidden;
+}
+
+.zf-wf-bar.is-running::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  animation: zf-wf-shimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes zf-wf-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.zf-wf-dur {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.zf-wf-inspector {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  padding: 0.7rem 0.85rem;
+  display: grid;
+  gap: 0.45rem;
+  font-size: 0.76rem;
+}
+
+@media (max-width: 720px) {
+  .zf-wf-axis-row,
+  .zf-wf-row {
+    grid-template-columns: minmax(120px, 1fr) 1.2fr 64px;
+  }
+}

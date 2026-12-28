@@ -3,6 +3,7 @@ import { flowExtApi } from "../../api/clientExt";
 import type { I18nDict } from "../../i18n/translations";
 import type { ArtifactRecord } from "../../types/flow";
 import type { MacroNodeProgress, NodeDetailResponse } from "../../types/flowExt";
+import { ErrorActionHint } from "../ui/ErrorActionHint";
 import { useUiFeedback } from "../ui/ToastProvider";
 import { composeFeedbackWithReview, type ReviewCommentItem } from "../../utils/reviewComments";
 import { AgentTraceTimeline } from "./AgentTraceTimeline";
@@ -15,6 +16,7 @@ interface Props {
   onClearReviewComments?: () => void;
   onClose: () => void;
   onOpenSandbox?: (sandboxId: string) => void;
+  onNavigateTab?: (tab: string) => void;
   onInspectArtifact?: (artifact: ArtifactRecord) => void;
 }
 
@@ -26,6 +28,7 @@ export function NodeDetailDrawer({
   onClearReviewComments,
   onClose,
   onOpenSandbox,
+  onNavigateTab,
   onInspectArtifact,
 }: Props) {
   const ui = useUiFeedback();
@@ -231,7 +234,13 @@ export function NodeDetailDrawer({
           </div>
           {activeAttemptRecord?.error && (
             <div style={{ fontSize: "0.78rem", color: "var(--status-danger)", background: "var(--status-danger-soft)", padding: "0.45rem 0.6rem", borderRadius: "var(--radius-sm)" }}>
-              {activeAttemptRecord.error}
+              <div>{activeAttemptRecord.error}</div>
+              <ErrorActionHint
+                dict={dict}
+                errorText={activeAttemptRecord.error}
+                failureReason={node.failure_reason}
+                onNavigateTab={onNavigateTab}
+              />
             </div>
           )}
         </div>

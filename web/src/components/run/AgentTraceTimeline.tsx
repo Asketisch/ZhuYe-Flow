@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { I18nDict } from "../../i18n/translations";
 import type { AgentTraceItem } from "../../types/flowExt";
 import { RichMarkdown } from "../ui/RichMarkdown";
+import { TraceWaterfallView } from "./TraceWaterfallView";
 
 interface Props {
   dict: I18nDict;
@@ -34,6 +35,7 @@ function fmtTime(iso: string): string {
 export function AgentTraceTimeline({ dict, items }: Props) {
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const [kindFilter, setKindFilter] = useState<string>("all");
+  const [viewMode, setViewMode] = useState<"list" | "waterfall">("list");
 
   const visible = kindFilter === "all" ? items : items.filter((it) => it.kind === kindFilter);
 
@@ -43,26 +45,56 @@ export function AgentTraceTimeline({ dict, items }: Props) {
   if (items.length === 0) {
     return (
       <div style={{ fontSize: "0.82rem", color: "var(--text-muted)", padding: "0.75rem 0" }}>
-        暂无结构化 Agent 轨迹事件。
+        {dict.traceEmptyHint}
       </div>
     );
   }
 
   return (
     <div style={{ display: "grid", gap: "0.55rem" }}>
-      <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", alignItems: "center" }}>
-        {["all", "thinking", "message", "tool_call", "command", "gate", "error", "steer"].map((k) => (
+      <div style={{ display: "flex", justifyContent: "space-between", gap: "0.45rem", flexWrap: "wrap", alignItems: "center" }}>
+        <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", alignItems: "center" }}>
+          {["all", "thinking", "message", "tool_call", "command", "gate", "error", "steer"].map((k) => (
+            <button
+              key={k}
+              className={`zf-btn ${kindFilter === k ? "zf-btn-primary" : ""}`}
+              style={{ padding: "0.18rem 0.5rem", fontSize: "0.72rem" }}
+              onClick={() => setKindFilter(k)}
+            >
+              {k === "all" ? `ALL (${items.length})` : k}
+            </button>
+          ))}
+        </div>
+        <div style={{ display: "flex", gap: "0.25rem" }}>
           <button
-            key={k}
-            className={`zf-btn ${kindFilter === k ? "zf-btn-primary" : ""}`}
-            style={{ padding: "0.18rem 0.5rem", fontSize: "0.72rem" }}
-            onClick={() => setKindFilter(k)}
+            type="button"
+            className={`zf-btn ${viewMode === "list" ? "zf-btn-primary" : ""}`}
+            style={{ padding: "0.18rem 0.52rem", fontSize: "0.72rem" }}
+            onClick={() => setViewMode("list")}
           >
-            {k === "all" ? `ALL (${items.length})` : k}
+            {dict.traceViewList}
           </button>
-        ))}
+          <button
+            type="button"
+            className={`zf-btn ${viewMode === "waterfall" ? "zf-btn-primary" : ""}`}
+            style={{ padding: "0.18rem 0.52rem", fontSize: "0.72rem" }}
+            onClick={() => setViewMode("waterfall")}
+          >
+            {dict.traceViewWaterfall}
+          </button>
+        </div>
       </div>
 
+      {viewMode === "waterfall" ? (
+        <TraceWaterfallView
+          dict={dict}
+          items={visible}
+          onInspectRaw={(seq) => {
+            setExpanded((prev) => ({ ...prev, [seq]: true }));
+            setViewMode("list");
+          }}
+        />
+      ) : (
       <div style={{ display: "grid", gap: "0.4rem", maxHeight: 520, overflowY: "auto", paddingRight: 2 }}>
         {visible.map((it) => {
           const st = KIND_STYLE[it.kind] ?? { label: it.kind.toUpperCase(), color: "var(--text-muted)" };
@@ -248,6 +280,7 @@ export function AgentTraceTimeline({ dict, items }: Props) {
           );
         })}
       </div>
+      )}
     </div>
   );
 }

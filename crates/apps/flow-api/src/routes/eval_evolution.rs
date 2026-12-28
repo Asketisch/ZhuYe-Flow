@@ -341,6 +341,14 @@ pub async fn replay_proposal(
     crate::routes::eval_replay::execute_proposal_replay(&state, &auth, proposal_id).await
 }
 
+fn is_anchored_proposal(p_asset_name: &str, p_diff: &Value) -> bool {
+    p_asset_name.starts_with("anchor-")
+        || p_diff
+            .get("anchored")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+}
+
 pub async fn canary_proposal(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -360,6 +368,12 @@ pub async fn canary_proposal(
         RbacAction::EditWorkflowAndCatalog,
     )
     .await?;
+    // 修复/防刷分依据：冻结锚点资产禁止通过自动进化提案改写，避免自评闭环指标失真。
+    if is_anchored_proposal(&p.asset_name, &p.diff_json) {
+        return Err(ApiError::Conflict(
+            "目标资产已标记为冻结锚点（Anchored），禁止通过自动进化灰度或改写".to_string(),
+        ));
+    }
     let row = state
         .storage
         .eval_evolution()
@@ -393,6 +407,11 @@ pub async fn release_proposal(
         RbacAction::EditWorkflowAndCatalog,
     )
     .await?;
+    if is_anchored_proposal(&p.asset_name, &p.diff_json) {
+        return Err(ApiError::Conflict(
+            "目标资产已标记为冻结锚点（Anchored），禁止通过自动进化发布改写".to_string(),
+        ));
+    }
     if p.asset_kind == "rule" && !p.patch_content.trim().is_empty() {
         let _ = state
             .storage

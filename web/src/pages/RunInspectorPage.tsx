@@ -38,6 +38,7 @@ interface Props {
   selectedRunId: string | null;
   onSelectRun: (runId: string) => void;
   onOpenSandbox?: (sandboxId: string) => void;
+  onNavigateTab?: (tab: string) => void;
   onRefresh: () => void;
 }
 
@@ -60,6 +61,7 @@ export function RunInspectorPage({
   selectedRunId,
   onSelectRun,
   onOpenSandbox,
+  onNavigateTab,
   onRefresh,
 }: Props) {
   const ui = useUiFeedback();
@@ -798,6 +800,7 @@ export function RunInspectorPage({
                 onClearReviewComments={reviewState.clearComments}
                 onSelectNode={(nid) => setDrawerNodeId(nid)}
                 onOpenSandbox={onOpenSandbox}
+                onNavigateTab={onNavigateTab}
                 onOpenLogs={() => void downloadLogsAuthorized()}
                 onInspectArtifact={(a) => {
                   setActiveTab("artifacts");

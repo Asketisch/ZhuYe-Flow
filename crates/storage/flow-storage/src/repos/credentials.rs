@@ -19,8 +19,21 @@ pub struct CredentialSummaryRow {
     pub kind: String,
     pub key_version: i32,
     pub masked_preview: String,
+    #[serde(default)]
+    pub allowed_node_kinds: Vec<String>,
+    #[serde(default)]
+    pub allowed_executors: Vec<String>,
+    #[serde(default)]
+    pub sensitive_output_fields: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+fn json_str_vec(r: &Row, col: &str) -> Vec<String> {
+    r.try_get::<_, serde_json::Value>(col)
+        .ok()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
 }
 
 impl CredentialSummaryRow {
@@ -34,6 +47,9 @@ impl CredentialSummaryRow {
             kind: r.get("kind"),
             key_version: r.get("key_version"),
             masked_preview: r.get("masked_preview"),
+            allowed_node_kinds: json_str_vec(r, "allowed_node_kinds"),
+            allowed_executors: json_str_vec(r, "allowed_executors"),
+            sensitive_output_fields: json_str_vec(r, "sensitive_output_fields"),
             created_at: r.get("created_at"),
             updated_at: r.get("updated_at"),
         }
@@ -51,6 +67,9 @@ pub struct CredentialSecretRow {
     pub kind: String,
     pub key_version: i32,
     pub encrypted_payload: Vec<u8>,
+    pub allowed_node_kinds: Vec<String>,
+    pub allowed_executors: Vec<String>,
+    pub sensitive_output_fields: Vec<String>,
 }
 
 /// 凭据仓储。
@@ -77,18 +96,57 @@ impl CredentialsRepo {
         encrypted_payload: &[u8],
         masked_preview: &str,
     ) -> Result<CredentialSummaryRow, StorageError> {
+        self.insert_credential_with_policy(
+            id,
+            scope,
+            owner_user_id,
+            project_id,
+            name,
+            kind,
+            key_version,
+            encrypted_payload,
+            masked_preview,
+            &[],
+            &[],
+            &[],
+        )
+        .await
+    }
+
+    /// 写入带最小权限绑定与敏感输出掩码列表的凭据。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn insert_credential_with_policy(
+        &self,
+        id: Uuid,
+        scope: &str,
+        owner_user_id: Option<Uuid>,
+        project_id: Option<Uuid>,
+        name: &str,
+        kind: &str,
+        key_version: i32,
+        encrypted_payload: &[u8],
+        masked_preview: &str,
+        allowed_node_kinds: &[String],
+        allowed_executors: &[String],
+        sensitive_output_fields: &[String],
+    ) -> Result<CredentialSummaryRow, StorageError> {
         let client = self
             .pool
             .get()
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
+        let nk_json = serde_json::json!(allowed_node_kinds);
+        let ex_json = serde_json::json!(allowed_executors);
+        let sf_json = serde_json::json!(sensitive_output_fields);
         let row = client
             .query_one(
                 r#"
                 INSERT INTO credentials (
-                    id, scope, owner_user_id, project_id, name, kind, key_version, encrypted_payload, masked_preview
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-                RETURNING id, scope, owner_user_id, project_id, name, kind, key_version, masked_preview, created_at, updated_at
+                    id, scope, owner_user_id, project_id, name, kind, key_version, encrypted_payload, masked_preview,
+                    allowed_node_kinds, allowed_executors, sensitive_output_fields
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                RETURNING id, scope, owner_user_id, project_id, name, kind, key_version, masked_preview,
+                          allowed_node_kinds, allowed_executors, sensitive_output_fields, created_at, updated_at
                 "#,
                 &[
                     &id,
@@ -100,6 +158,9 @@ impl CredentialsRepo {
                     &key_version,
                     &encrypted_payload,
                     &masked_preview,
+                    &nk_json,
+                    &ex_json,
+                    &sf_json,
                 ],
             )
             .await
@@ -120,7 +181,8 @@ impl CredentialsRepo {
         let rows = client
             .query(
                 r#"
-                SELECT id, scope, owner_user_id, project_id, name, kind, key_version, masked_preview, created_at, updated_at
+                SELECT id, scope, owner_user_id, project_id, name, kind, key_version, masked_preview,
+                       allowed_node_kinds, allowed_executors, sensitive_output_fields, created_at, updated_at
                 FROM credentials
                 WHERE (scope = 'user_personal' AND owner_user_id = $1)
                    OR (scope = 'project_shared' AND project_id = $2)
@@ -148,7 +210,8 @@ impl CredentialsRepo {
         let rows = client
             .query(
                 r#"
-                SELECT id, scope, owner_user_id, project_id, name, kind, key_version, encrypted_payload
+                SELECT id, scope, owner_user_id, project_id, name, kind, key_version, encrypted_payload,
+                       allowed_node_kinds, allowed_executors, sensitive_output_fields
                 FROM credentials
                 WHERE (scope = 'user_personal' AND owner_user_id = $1)
                    OR (scope = 'project_shared' AND project_id = $2)
@@ -175,6 +238,9 @@ impl CredentialsRepo {
                 kind: r.get("kind"),
                 key_version: r.get("key_version"),
                 encrypted_payload: r.get("encrypted_payload"),
+                allowed_node_kinds: json_str_vec(r, "allowed_node_kinds"),
+                allowed_executors: json_str_vec(r, "allowed_executors"),
+                sensitive_output_fields: json_str_vec(r, "sensitive_output_fields"),
             })
             .collect())
     }
@@ -190,7 +256,11 @@ impl CredentialsRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let row = client
             .query_opt(
-                "SELECT id, scope, owner_user_id, project_id, name, kind, key_version, encrypted_payload FROM credentials WHERE id = $1",
+                r#"
+                SELECT id, scope, owner_user_id, project_id, name, kind, key_version, encrypted_payload,
+                       allowed_node_kinds, allowed_executors, sensitive_output_fields
+                FROM credentials WHERE id = $1
+                "#,
                 &[&id],
             )
             .await
@@ -204,6 +274,9 @@ impl CredentialsRepo {
             kind: r.get("kind"),
             key_version: r.get("key_version"),
             encrypted_payload: r.get("encrypted_payload"),
+            allowed_node_kinds: json_str_vec(&r, "allowed_node_kinds"),
+            allowed_executors: json_str_vec(&r, "allowed_executors"),
+            sensitive_output_fields: json_str_vec(&r, "sensitive_output_fields"),
         }))
     }
 
@@ -218,7 +291,11 @@ impl CredentialsRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let row = client
             .query_opt(
-                "SELECT id, scope, owner_user_id, project_id, name, kind, key_version, masked_preview, created_at, updated_at FROM credentials WHERE id = $1",
+                r#"
+                SELECT id, scope, owner_user_id, project_id, name, kind, key_version, masked_preview,
+                       allowed_node_kinds, allowed_executors, sensitive_output_fields, created_at, updated_at
+                FROM credentials WHERE id = $1
+                "#,
                 &[&id],
             )
             .await

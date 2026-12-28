@@ -3,32 +3,26 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use chrono::Utc;
 use flow_domain::{resolve_effective_edges, worst_case_step_budget};
 use flow_nodes::ActiveSandbox;
 use flow_protocol::{
     FlowEventCategory, NodeRunStatus, NodeSpec, PendingJumpSpec, RunStatus, RuntimeBreakpoints,
-    TokenUsage, WorkflowSnapshot,
+    WorkflowSnapshot,
 };
 use flow_storage::RunRow;
 use serde_json::json;
-use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::interaction::check_before_interaction;
 use crate::manager_actions::{
     ManagerLoopDirective, handle_batch_failure, handle_workflow_completion,
 };
-use crate::manager_agent::FailedNodeContext;
-use crate::node_exec::{SingleNodeOutcome, run_node_attempt};
 use crate::reconcile::{handle_cancelled_or_yield, reconcile_waiting_interactions};
 use crate::report_cache::RunReportCache;
 use crate::resume::finalize_run_outcome;
 use crate::rework::{apply_pending_git_rollback_if_needed, consume_pending_jump};
-use crate::state::{
-    emit_flow_event, hydrate_state, persist_fenced_runtime_vars, persist_node_run_full,
-};
-use crate::step::{process_joined_outcome, propagate_and_collect_ready};
+use crate::state::{emit_flow_event, hydrate_state, persist_fenced_runtime_vars};
+use crate::step::propagate_and_collect_ready;
 use crate::{EngineError, EngineOutcome, WorkflowEngine};
 
 /// 运行持久化 DAG 调度主循环。
@@ -268,166 +262,33 @@ pub async fn run_scheduler_loop(
             break;
         }
 
-        // 启动批次前统一检查所有节点 max_runs，防止先落库 Running 再中断留下僵死节点。
-        for node in &batch {
-            let exec_count = state.nodes.get(&node.id).map_or(0, |t| t.exec_count);
-            if let Some(max_runs) = node.policy.max_runs
-                && exec_count >= max_runs
-            {
-                fatal_error = Some(format!(
-                    "节点 `{}` 执行次数达到上限 max_runs={max_runs}",
-                    node.id
-                ));
-                break;
-            }
-        }
-        if fatal_error.is_some() {
+        let win = crate::scheduler_batch::run_sliding_window(
+            engine,
+            run,
+            &snapshot,
+            &ir,
+            &edges,
+            &node_map,
+            &mut state,
+            batch,
+            max_conc,
+            effective_budget,
+            &decrypted_env,
+            &workspace_dir,
+            &sandbox,
+            &cancel,
+            &node_cancel,
+            depth,
+            &debug_pinned_map,
+            report_cache.as_mut(),
+        )
+        .await?;
+        let batch_failures = win.batch_failures;
+        if let Some(err) = win.fatal_error {
+            fatal_error = Some(err);
             break;
         }
 
-        let batch_cancel = node_cancel.child_token();
-        let mut join_set: JoinSet<(String, i32, Result<SingleNodeOutcome, EngineError>)> =
-            JoinSet::new();
-
-        for node in batch {
-            let tracker = state.nodes.entry(node.id.clone()).or_default();
-            if !tracker.attempt_reserved {
-                tracker.attempt += 1;
-            }
-            tracker.attempt_reserved = false;
-            tracker.exec_count += 1;
-            tracker.status = NodeRunStatus::Running;
-            tracker.interaction_phase = None;
-            tracker.started_at = Some(Utc::now());
-            state.total_steps += 1;
-
-            let attempt = tracker.attempt;
-            let rework_count = tracker.rework_count;
-            let git_sha_ref = tracker.git_head_sha.clone();
-            let started_at = tracker.started_at;
-            persist_node_run_full(
-                engine.storage(),
-                run.id,
-                &node.id,
-                attempt,
-                rework_count,
-                NodeRunStatus::Running,
-                false,
-                None,
-                git_sha_ref.as_deref(),
-                &BTreeMap::new(),
-                None,
-                None,
-                &TokenUsage::default(),
-                None,
-                started_at,
-                None,
-            )
-            .await?;
-
-            emit_flow_event(
-                engine.storage(),
-                run.id,
-                Some(&node.id),
-                FlowEventCategory::Lifecycle,
-                "node.started",
-                json!({ "attempt": attempt, "rework_count": rework_count }),
-            )
-            .await;
-
-            let pinned_val = crate::roadmap_ops::lookup_pinned_output(&debug_pinned_map, &node.id);
-            let nid = node.id.clone();
-            if let Some(pv) = pinned_val {
-                join_set.spawn(async move {
-                    (
-                        nid,
-                        attempt,
-                        Ok(crate::roadmap_ops::build_pinned_node_outcome(pv)),
-                    )
-                });
-            } else {
-                let (eng, run_c, snap_c, vars_c, env_c, ws_c, sbx_c, tok) = (
-                    engine.clone(),
-                    run.clone(),
-                    snapshot.clone(),
-                    state.variables.clone(),
-                    decrypted_env.clone(),
-                    workspace_dir.clone(),
-                    sandbox.clone(),
-                    batch_cancel.clone(),
-                );
-                join_set.spawn(async move {
-                    let res = run_node_attempt(
-                        &eng, &run_c, &snap_c, &node, attempt, &vars_c, &env_c, &ws_c, &sbx_c,
-                        &tok, depth,
-                    )
-                    .await;
-                    (nid, attempt, res)
-                });
-            }
-        }
-
-        let mut batch_reset_nodes: BTreeSet<String> = BTreeSet::new();
-        let mut batch_failures: Vec<FailedNodeContext> = Vec::new();
-        while let Some(joined) = join_set.join_next().await {
-            let (nid, attempt, res) = joined.map_err(|e| EngineError::Execution(e.to_string()))?;
-            // 若立即暂停/异步跳转中断了本节点，将其落库为 Paused 而非永久 Cancelled
-            if cancel.is_cancelled()
-                && let Ok(Some(flags)) = engine.storage().runs().get_control_flags(run.id).await
-                && !flags.cancel_requested
-                && (flags.pause_requested || flags.has_pending_jump)
-                && matches!(
-                    &res,
-                    Ok(o) if o.status == NodeRunStatus::Cancelled
-                )
-            {
-                let tracker = state.nodes.entry(nid.clone()).or_default();
-                tracker.status = NodeRunStatus::Paused;
-                tracker.interaction_phase = None;
-                let _ = persist_node_run_full(
-                    engine.storage(),
-                    run.id,
-                    &nid,
-                    attempt,
-                    tracker.rework_count,
-                    NodeRunStatus::Paused,
-                    false,
-                    None,
-                    tracker.git_head_sha.as_deref(),
-                    &BTreeMap::new(),
-                    None,
-                    None,
-                    &TokenUsage::default(),
-                    None,
-                    None,
-                    None,
-                )
-                .await;
-                continue;
-            }
-            let prev_reset_len = batch_reset_nodes.len();
-            if let Some(fail_ctx) = process_joined_outcome(
-                engine,
-                run,
-                &ir,
-                &edges,
-                &node_map,
-                &mut state,
-                &mut batch_reset_nodes,
-                nid,
-                attempt,
-                res,
-                report_cache.as_mut(),
-            )
-            .await?
-            {
-                batch_failures.push(fail_ctx);
-            }
-            // 同批次有节点触发返工重置时立即通知兄弟任务协作取消，避免脏写覆盖回退状态。
-            if batch_reset_nodes.len() > prev_reset_len {
-                batch_cancel.cancel();
-            }
-        }
 
         if let Some(cache) = report_cache.as_ref()
             && let Some(uri) = cache.storage_uri()

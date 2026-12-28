@@ -450,25 +450,25 @@ async fn execute_single_schedule(engine: &WorkflowEngine, sched: &ScheduleExtRow
     }
 
     if let Ok(Some(wf)) = storage.workflows().get_by_id(sched.workflow_id).await
-        && let Ok((_, rev, snapshot)) = engine
-            .freeze_snapshot(Some(sched.project_id), &wf.key)
-            .await
-        && let Ok(snap_json) = serde_json::to_value(&snapshot)
-        && let Ok(run) = storage
-            .runs()
-            .create_run(
-                Some(sched.project_id),
-                wf.id,
-                rev,
-                None,
-                None,
-                snap_json,
-                sched.default_inputs.clone(),
-                serde_json::json!({}),
-            )
-            .await
+        && let Ok(run) = flow_storage::run_launch::launch_run(
+            storage,
+            flow_storage::run_launch::LaunchRequest {
+                workflow: wf,
+                inputs: sched.default_inputs.clone(),
+                variables: serde_json::json!({ "_unattended": true }),
+                parent_run_id: None,
+                triggered_by: None,
+                preflight_user: None,
+                available_harnesses: None,
+                repository_id: None,
+                base_branch: None,
+                work_branch: None,
+                issue_id: None,
+                sandbox_overrides: None,
+            },
+        )
+        .await
     {
-        let _ = storage.event_bus().notify_run_queued().await;
         let _ = storage
             .schedules_ext()
             .record_execution(

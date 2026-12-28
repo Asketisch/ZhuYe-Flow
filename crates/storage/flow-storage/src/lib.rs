@@ -6,6 +6,7 @@
 #![deny(warnings)]
 
 pub mod blob_store;
+pub mod blob_store_s3;
 pub mod event_bus;
 mod migrations;
 pub mod repos;
@@ -22,6 +23,7 @@ use tokio_postgres::NoTls;
 use uuid::Uuid;
 
 pub use blob_store::LocalFsBlobStore;
+pub use blob_store_s3::{ReservedS3BlobStore, S3CompatibleConfig};
 pub use event_bus::{
     CONSOLE_IO_CHANNEL, NODE_STEER_CHANNEL, PgEventBus, RUN_QUEUED_CHANNEL, SANDBOX_OPS_CHANNEL,
     WORKSPACE_OPS_CHANNEL, WORKSPACE_OPS_DONE_CHANNEL,
@@ -32,12 +34,13 @@ pub use repos::{
     ApprovalsRepo, ArtifactRow, ArtifactsRepo, AssistantGenerationRow, AssistantMessageRow,
     AssistantRepo, AssistantSessionRow, AuditLogRow, BusinessDomainRow, CapabilityRequestRow,
     CapabilityRequestsRepo, CatalogRepo, ClaimDecisionRow, ClaimEvoRepo, CompleteDecisionParams,
-    CredentialSecretRow, CredentialSummaryRow, CredentialsRepo, DebugPinsRepo, DecideTriageParams,
-    DomainAssignmentRow, EntityActivityRow, EntityReferenceRow, EvalEvolutionRepo, EvoReplayRow,
-    EvolutionFindingRow, EvolutionProposalRow, GovernanceRepo, HandoffJobsRepo, HostTrustRow,
-    IssueAttachmentRow, IssueCommentRow, IssueCycleRow, IssueHandoffRuleRow, IssueModuleRow,
-    IssueRelationRow, IssueRow, IssueViewRow, IssueWakeupRow, IssuesRepo, KnowledgeConnectorRow,
-    KnowledgeRepo, KnowledgeUsageRow, ManagerInterventionRow, ManagerInterventionsRepo,
+    ConcurrencyLimitRow, ConcurrencyTimersRepo, CredentialSecretRow, CredentialSummaryRow,
+    CredentialsRepo, DebugPinsRepo, DecideTriageParams, DomainAssignmentRow, EntityActivityRow,
+    EntityReferenceRow, EvalEvolutionRepo, EvoReplayRow, EvolutionFindingRow, EvolutionProposalRow,
+    ExecutionTimerRow, GovernanceRepo, HandoffJobsRepo, HostTrustRow, IssueAttachmentRow,
+    IssueCommentRow, IssueCycleRow, IssueHandoffRuleRow, IssueModuleRow, IssueRelationRow,
+    IssueRow, IssueViewRow, IssueWakeupRow, IssuesRepo, KnowledgeConnectorRow, KnowledgeRepo,
+    KnowledgeUsageRow, LocalKnowledgeHit, ManagerInterventionRow, ManagerInterventionsRepo,
     McpServerRow, MrDeliveryRow, NewCapabilityRequestParams, NewInterventionParams,
     NewSandboxParams, NewThreadedCommentParams, NewTriageIssueParams, NodeRunRow, NodeSteersRepo,
     NotificationBotRow, NotificationDeliveryRow, NotificationsRepo, OpsRepo, PmHandoffRepo,
@@ -390,5 +393,15 @@ impl PgStorage {
 
     pub fn claim_evo(&self) -> ClaimEvoRepo {
         ClaimEvoRepo::new(self.pool.clone())
+    }
+
+    pub fn concurrency_timers(&self) -> ConcurrencyTimersRepo {
+        ConcurrencyTimersRepo::new(self.pool.clone())
+    }
+
+    /// 替换底层 `ArtifactBlobStore` 实现（供未来按需注入 S3 兼容对象存储后端）。
+    pub fn with_blob_store(mut self, store: std::sync::Arc<dyn ArtifactBlobStore>) -> Self {
+        self.blob_store = store;
+        self
     }
 }

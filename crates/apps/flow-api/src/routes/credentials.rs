@@ -25,6 +25,12 @@ pub struct CreateCredentialReq {
     #[serde(default = "default_kind")]
     pub kind: String,
     pub secret_value: String,
+    #[serde(default)]
+    pub allowed_node_kinds: Vec<String>,
+    #[serde(default)]
+    pub allowed_executors: Vec<String>,
+    #[serde(default)]
+    pub sensitive_output_fields: Vec<String>,
 }
 
 fn default_kind() -> String {
@@ -95,7 +101,7 @@ pub async fn create_credential(
     let row = state
         .storage
         .credentials()
-        .insert_credential(
+        .insert_credential_with_policy(
             cred_id,
             scope.as_str(),
             owner_uid,
@@ -105,6 +111,9 @@ pub async fn create_credential(
             state.vault.key_version(),
             &envelope,
             &preview,
+            &req.allowed_node_kinds,
+            &req.allowed_executors,
+            &req.sensitive_output_fields,
         )
         .await?;
 

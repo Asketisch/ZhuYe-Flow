@@ -94,7 +94,8 @@ pub use sandbox_policy::{
     validate_sandbox_spec,
 };
 pub use sanitize::{
-    is_sensitive_field_name, redact_json_value, redact_secrets, redact_with_values,
+    is_sensitive_field_name, redact_json_value, redact_named_fields, redact_secrets,
+    redact_with_values,
 };
 pub use security::{
     MIN_PASSWORD_LEN, constant_time_eq, is_weak_or_placeholder_secret, pat_scope_allows,

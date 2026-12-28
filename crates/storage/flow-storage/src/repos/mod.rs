@@ -8,6 +8,7 @@ pub mod assistant;
 pub mod capability_requests;
 pub mod catalog;
 pub mod claim_evo;
+pub mod concurrency_timers;
 pub mod credentials;
 pub mod debug_pins;
 pub mod eval_evolution;
@@ -65,6 +66,9 @@ pub use capability_requests::{
 };
 pub use catalog::{AgentRoleRow, CatalogRepo, McpServerRow, SkillRow};
 pub use claim_evo::{ClaimDecisionRow, ClaimEvoRepo, EvoReplayRow};
+pub use concurrency_timers::{
+    ConcurrencyLimitRow, ConcurrencyTimersRepo, ExecutionTimerRow, LocalKnowledgeHit,
+};
 pub use credentials::{CredentialSecretRow, CredentialSummaryRow, CredentialsRepo};
 pub use debug_pins::{DebugPinsRepo, RunCheckpointRow, WorkflowPinRow};
 pub use eval_evolution::{

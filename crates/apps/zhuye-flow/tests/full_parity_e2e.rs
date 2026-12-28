@@ -211,15 +211,16 @@ async fn full_platform_parity_e2e() {
             .unwrap()["status"],
         "healthy"
     );
-    let search_status = client
+    let search_resp = client
         .post(format!("{base}/api/v1/knowledge/search"))
         .bearer_auth(&admin_jwt)
         .json(&json!({ "project_id": pid, "query": "架构" }))
         .send()
         .await
-        .unwrap()
-        .status();
-    assert_eq!(search_status, 501, "未接入外部 provider 前检索应返回 501");
+        .unwrap();
+    assert_eq!(search_resp.status(), 200, "内置 PG FTS 知识检索应返回 200");
+    let search_body: Value = search_resp.json().await.unwrap();
+    assert_eq!(search_body["provider"], "pg_local_fts");
 
     assert_eq!(
         client

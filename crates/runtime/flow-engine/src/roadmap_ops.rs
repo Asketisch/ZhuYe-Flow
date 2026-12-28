@@ -52,6 +52,49 @@ pub fn extract_pinned_output_for_node(run_inputs: &Value, node_id: &str) -> Opti
     lookup_pinned_output(&pinned, node_id)
 }
 
+/// 若当前节点命中 Pin Data 调试输出，发送 `node.pin_replayed` 事件并返回短路成功结果（跳过执行器与沙箱）。
+pub async fn try_build_pinned_outcome(
+    engine: &crate::WorkflowEngine,
+    run_id: Uuid,
+    node_id: &str,
+    run_inputs: &Value,
+    promoted: BTreeMap<String, Value>,
+    git_head_sha: Option<String>,
+) -> Option<crate::node_exec::SingleNodeOutcome> {
+    let pinned = extract_pinned_output_for_node(run_inputs, node_id)?;
+    crate::state::emit_flow_event(
+        engine.storage(),
+        run_id,
+        Some(node_id),
+        flow_protocol::FlowEventCategory::Lifecycle,
+        "node.pin_replayed",
+        json!({ "node_id": node_id, "is_replaying": true }),
+    )
+    .await;
+    let outputs = match pinned {
+        Value::Object(map) => map.into_iter().collect(),
+        other => {
+            let mut m = BTreeMap::new();
+            m.insert("output".to_string(), other);
+            m
+        }
+    };
+    Some(crate::node_exec::SingleNodeOutcome {
+        status: flow_protocol::NodeRunStatus::Succeeded,
+        outputs,
+        promoted,
+        gate_result: Some(flow_protocol::GateResult {
+            decision: flow_protocol::GateDecision::Pass,
+            reason: "命中 Pin Data 调试输出短路".to_string(),
+            ..Default::default()
+        }),
+        usage: flow_protocol::TokenUsage::default(),
+        error: None,
+        artifacts_json: BTreeMap::new(),
+        git_head_sha,
+    })
+}
+
 /// 在 super-step 边界写入不可变检查点与去重状态 Blob 索引。
 #[allow(clippy::too_many_arguments)]
 pub async fn record_superstep_checkpoint(

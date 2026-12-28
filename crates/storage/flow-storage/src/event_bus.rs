@@ -310,6 +310,7 @@ async fn run_hub_loop(
     mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<HubCmd>,
 ) {
     let mut backoff_ms = 200u64;
+    let mut ever_connected = false;
     let mut pending_cmds: Vec<HubCmd> = Vec::new();
     let mut sweep = tokio::time::interval(std::time::Duration::from_secs(10));
     sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -373,16 +374,21 @@ async fn run_hub_loop(
             g.keys().cloned().collect()
         };
         let mut conn_broken = false;
+        let fresh_channels: std::collections::HashSet<&str> = pending_cmds
+            .iter()
+            .map(|HubCmd::Subscribe { channel, .. }| channel.as_str())
+            .collect();
         for ch in active_names {
             let sql = format!("LISTEN \"{}\"", ch.replace('"', ""));
             if client.batch_execute(&sql).await.is_ok() {
                 listened.insert(ch.clone());
-                // 修复原因/依据：LISTEN 连接重连期间 PG 不会补发历史 NOTIFY；参考
-                // llama-agents PostgresWorkflowStore._wake_all_subscribers 广播 "0"
-                // 触发既有 Lagged 追赶路径，让 SSE/WS 立即从数据库补拉断连窗口事件。
-                let g = channels.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(tx) = g.get(&ch) {
-                    let _ = tx.send("0".to_string());
+                // 修复原因/依据：仅在既有 LISTEN 连接断开重连时广播 "0" 触发追赶；
+                // 首次连接/当次新建订阅尚未完成 ack，不得向新订阅者注入虚假 seq=0。
+                if ever_connected && !fresh_channels.contains(ch.as_str()) {
+                    let g = channels.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(tx) = g.get(&ch) {
+                        let _ = tx.send("0".to_string());
+                    }
                 }
             } else {
                 conn_broken = true;
@@ -414,6 +420,7 @@ async fn run_hub_loop(
             driver.abort();
             continue;
         }
+        ever_connected = true;
 
         loop {
             tokio::select! {

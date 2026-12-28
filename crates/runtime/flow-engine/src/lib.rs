@@ -29,6 +29,8 @@ pub mod sandbox_egress;
 pub mod sandbox_reconcile;
 pub mod sandbox_runtime;
 pub mod scheduler;
+mod scheduler_batch;
+pub mod secret_policy;
 pub mod state;
 pub mod step;
 pub mod subflow;
@@ -234,5 +236,36 @@ impl WorkflowEngine {
             }
         }
         Ok(env)
+    }
+
+    pub(crate) async fn resolve_secret_policies(
+        &self,
+        run: &RunRow,
+    ) -> BTreeMap<String, secret_policy::SecretNodePolicy> {
+        let mut policies = BTreeMap::new();
+        let Ok(rows) = self
+            .storage
+            .credentials()
+            .resolve_run_secrets(run.triggered_by, run.project_id)
+            .await
+        else {
+            return policies;
+        };
+        for row in rows {
+            if !row.allowed_node_kinds.is_empty()
+                || !row.allowed_executors.is_empty()
+                || !row.sensitive_output_fields.is_empty()
+            {
+                policies.insert(
+                    row.name,
+                    secret_policy::SecretNodePolicy {
+                        allowed_node_kinds: row.allowed_node_kinds,
+                        allowed_executors: row.allowed_executors,
+                        sensitive_output_fields: row.sensitive_output_fields,
+                    },
+                );
+            }
+        }
+        policies
     }
 }

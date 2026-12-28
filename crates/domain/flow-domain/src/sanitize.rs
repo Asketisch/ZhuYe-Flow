@@ -149,6 +149,46 @@ pub fn redact_json_value(value: &serde_json::Value) -> serde_json::Value {
     }
 }
 
+/// 在通用密钥脱敏之外，对凭据声明的自定义 `sensitive_output_fields` 字段名强制整值掩码。
+pub fn redact_named_fields(
+    value: &serde_json::Value,
+    extra_fields: &[String],
+) -> serde_json::Value {
+    let mut out = redact_json_value(value);
+    if extra_fields.is_empty() {
+        return out;
+    }
+    let lowered: std::collections::BTreeSet<String> = extra_fields
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !lowered.is_empty() {
+        mask_extra_keys(&mut out, &lowered);
+    }
+    out
+}
+
+fn mask_extra_keys(value: &mut serde_json::Value, keys: &std::collections::BTreeSet<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if keys.contains(&k.to_ascii_lowercase()) && !v.is_null() {
+                    *v = serde_json::Value::String("[REDACTED]".to_string());
+                } else {
+                    mask_extra_keys(v, keys);
+                }
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                mask_extra_keys(item, keys);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +210,18 @@ mod tests {
 
         assert!(redact_secrets("header Basic dXNlcjpwYXNzMTIzNDU=").contains("[REDACTED]"));
         assert!(redact_secrets("token zf_pat_1234567890abcdef").contains("[REDACTED:zf_pat]"));
+    }
+
+    #[test]
+    fn redacts_custom_named_fields() {
+        let v = serde_json::json!({
+            "public_field": "ok",
+            "Customer_Secret": "top-secret",
+            "nested": [{ "internal_id": "u-123" }]
+        });
+        let redacted = redact_named_fields(&v, &["customer_secret".into(), "internal_id".into()]);
+        assert_eq!(redacted["public_field"], "ok");
+        assert_eq!(redacted["Customer_Secret"], "[REDACTED]");
+        assert_eq!(redacted["nested"][0]["internal_id"], "[REDACTED]");
     }
 }

@@ -338,23 +338,7 @@ pub async fn replay_proposal(
     auth: AuthUser,
     Path(proposal_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    let p = state
-        .storage
-        .eval_evolution()
-        .get_proposal(proposal_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("进化提案不存在".to_string()))?;
-    require_project_permission(
-        &state,
-        &auth,
-        p.project_id,
-        RbacAction::EditWorkflowAndCatalog,
-    )
-    .await?;
-    let _ = p;
-    Err(ApiError::NotImplemented(
-        "RSI 提案真实回放引擎尚未接入，为避免写入伪造指标，当前已拒绝执行模拟回放".to_string(),
-    ))
+    crate::routes::eval_replay::execute_proposal_replay(&state, &auth, proposal_id).await
 }
 
 pub async fn canary_proposal(

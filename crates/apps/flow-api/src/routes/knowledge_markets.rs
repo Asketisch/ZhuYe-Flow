@@ -260,16 +260,7 @@ pub async fn search_knowledge(
     auth: AuthUser,
     Json(req): Json<KnowledgeSearchReq>,
 ) -> Result<Json<Value>, ApiError> {
-    if req.query.trim().is_empty() {
-        return Err(ApiError::BadRequest("检索关键词不能为空".to_string()));
-    }
-    if let Some(pid) = req.project_id {
-        require_project_permission(&state, &auth, pid, RbacAction::ReadProject).await?;
-    }
-    Err(ApiError::NotImplemented(
-        "外部知识库真实检索 provider 尚未接入，为避免返回伪造评分命中，当前已拒绝模拟检索"
-            .to_string(),
-    ))
+    crate::routes::knowledge_search::execute_knowledge_search(&state, &auth, &req).await
 }
 
 #[derive(Deserialize, Default)]

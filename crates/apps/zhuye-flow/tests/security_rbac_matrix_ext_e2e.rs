@@ -399,7 +399,7 @@ async fn security_rbac_matrix_extensions_ssrf_and_stubs() {
             .await
             .unwrap()
             .status(),
-        501
+        200
     );
     assert_eq!(
         client
@@ -410,7 +410,7 @@ async fn security_rbac_matrix_extensions_ssrf_and_stubs() {
             .await
             .unwrap()
             .status(),
-        501
+        200
     );
     assert_eq!(
         client

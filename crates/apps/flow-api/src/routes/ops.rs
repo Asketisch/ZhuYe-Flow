@@ -138,7 +138,7 @@ pub async fn trigger_webhook(
         flow_storage::run_launch::LaunchRequest {
             workflow: wf,
             inputs: serde_json::Value::Object(merged_inputs),
-            variables: serde_json::json!({}),
+            variables: serde_json::json!({ "_unattended": true }),
             parent_run_id: None,
             triggered_by: None,
             preflight_user: None,

@@ -57,39 +57,17 @@ pub async fn run_node_attempt(
     let mut prompt_vars = scope.prompt_scope.clone();
     prompt_vars.insert("config".to_string(), rendered_config_val.clone());
 
-    if let Some(pinned) = crate::roadmap_ops::extract_pinned_output_for_node(&run.inputs, &node.id)
+    if let Some(pinned_out) = crate::roadmap_ops::try_build_pinned_outcome(
+        engine,
+        run.id,
+        &node.id,
+        &run.inputs,
+        scope.promoted_variables.clone(),
+        git_head_sha.clone(),
+    )
+    .await
     {
-        emit_flow_event(
-            engine.storage(),
-            run.id,
-            Some(&node.id),
-            FlowEventCategory::Lifecycle,
-            "node.pin_replayed",
-            json!({ "node_id": node.id, "is_replaying": true }),
-        )
-        .await;
-        let outputs = match pinned {
-            Value::Object(map) => map.into_iter().collect(),
-            other => {
-                let mut m = BTreeMap::new();
-                m.insert("output".to_string(), other);
-                m
-            }
-        };
-        return Ok(SingleNodeOutcome {
-            status: NodeRunStatus::Succeeded,
-            outputs,
-            promoted: scope.promoted_variables,
-            gate_result: Some(GateResult {
-                decision: GateDecision::Pass,
-                reason: "命中 Pin Data 调试输出短路".to_string(),
-                ..Default::default()
-            }),
-            usage: TokenUsage::default(),
-            error: None,
-            artifacts_json: BTreeMap::new(),
-            git_head_sha,
-        });
+        return Ok(pinned_out);
     }
 
     match &node.kind {
@@ -211,10 +189,17 @@ pub async fn run_node_attempt(
         }
     }
 
-    let (effective_sandbox, effective_env) = match &node.sandbox {
+    let (effective_sandbox, raw_env) = match &node.sandbox {
         Some(patch) => sandbox.apply_override(patch, decrypted_env),
         None => (sandbox.clone(), decrypted_env.clone()),
     };
+    let secret_policies = engine.resolve_secret_policies(run).await;
+    let (effective_env, extra_sensitive_fields) = crate::secret_policy::filter_env_for_node(
+        &raw_env,
+        &secret_policies,
+        &node.kind,
+        exec_kind,
+    );
 
     let (mut out, total_usage) = match crate::retry_policy::execute_with_retry_and_timeout(
         engine,
@@ -400,9 +385,22 @@ pub async fn run_node_attempt(
         None
     };
 
+    let outputs = if extra_sensitive_fields.is_empty() {
+        out.outputs
+    } else {
+        out.outputs
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k,
+                    flow_domain::redact_named_fields(&v, &extra_sensitive_fields),
+                )
+            })
+            .collect()
+    };
     Ok(SingleNodeOutcome {
         status,
-        outputs: out.outputs,
+        outputs,
         promoted: scope.promoted_variables,
         gate_result: out.gate_result,
         usage: out.usage,

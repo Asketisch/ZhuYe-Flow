@@ -104,9 +104,10 @@ async fn pg_migrations_lease_and_event_bus_end_to_end() {
         .await
         .expect("创建 Run");
 
+    // 使用精确认领避免共享 CI 数据库中遗留 queued Run 干扰本用例的租约互斥断言
     let claimed_a = store
         .runs()
-        .claim_next_run("worker-a", 30)
+        .claim_specific_run(run.id, "worker-a", 30)
         .await
         .expect("认领不应出错")
         .expect("应认领到刚创建的 Run");
@@ -114,10 +115,12 @@ async fn pg_migrations_lease_and_event_bus_end_to_end() {
     assert_eq!(claimed_a.execution_generation, 1);
 
     // 第二个 Worker 尝试认领同一 Run 应返回 None
-    let claimed_b = store.runs().claim_next_run("worker-b", 30).await.unwrap();
-    if let Some(other) = claimed_b {
-        assert_ne!(other.id, run.id, "同一 Run 不得被两个 Worker 同时持有");
-    }
+    let claimed_b = store
+        .runs()
+        .claim_specific_run(run.id, "worker-b", 30)
+        .await
+        .unwrap();
+    assert!(claimed_b.is_none(), "同一 Run 不得被两个 Worker 同时持有");
 
     // 正确 generation 续期成功，错误 generation 拒绝
     assert!(

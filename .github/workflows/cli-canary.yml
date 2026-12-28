@@ -1,0 +1,30 @@
+name: External CLI Canary
+
+on:
+  schedule:
+    - cron: "0 */12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  offline-cli-conformance:
+    name: Offline CLI compatibility & blocklist check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Validate blocklist JSON and context budget
+        run: python3 tests/static/check_context_budget.py
+      - name: Run flow-harness external compatibility & parser tests
+        env:
+          ZHUYE_MODEL: mock
+          ZHUYE_SANDBOX_OS_LEVEL: "0"
+        run: cargo test -p flow-harness external
+      - name: Run flow-gate-mcp protocol contract tests
+        run: cargo test -p flow-gate-mcp

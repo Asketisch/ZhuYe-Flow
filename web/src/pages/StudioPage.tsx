@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Connection, Node } from "@xyflow/react";
 import { flowApi } from "../api/client";
+import { flowExtApi } from "../api/clientExt";
 import { FlowCanvas } from "../components/FlowCanvas";
 import { ManagerSpecEditor } from "../components/ManagerSpecEditor";
 import { StudioPinDebugPanel } from "../components/studio/StudioPinDebugPanel";
+import { WorkflowPackageModal } from "../components/studio/WorkflowPackageModal";
 import { buildSimpleLineDiff, DiffViewer } from "../components/ui/DiffViewer";
 import {
   IconCheck,
@@ -214,6 +216,7 @@ export function StudioPage({
   const [showRevisions, setShowRevisions] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showStarterModal, setShowStarterModal] = useState(false);
+  const [showPackageModal, setShowPackageModal] = useState(false);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
@@ -388,6 +391,28 @@ export function StudioPage({
       selectWorkflow(cloned);
       onRefresh();
       ui.success(`已派生工作流「${cloned.name}」到当前项目`);
+    } catch (e) {
+      ui.error(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function handleExportPackage() {
+    if (!selectedWfId) {
+      ui.error(dict.pkgExportNeedSaved);
+      return;
+    }
+    try {
+      const pkg = await flowExtApi.exportWorkflowPackage(selectedWfId);
+      const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${pkg.manifest.workflow_key || "workflow"}.ifpkg.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      ui.success(dict.pkgExportSuccess);
     } catch (e) {
       ui.error(e instanceof Error ? e.message : String(e));
     }
@@ -732,8 +757,14 @@ export function StudioPage({
         <button className="zf-btn zf-btn-primary" disabled={busy} onClick={() => void saveWorkflow(true)}>
           <IconCheck size={13} /> {dict.publish}
         </button>
+        <button className="zf-btn" onClick={() => setShowPackageModal(true)}>
+          {dict.pkgImportBtn}
+        </button>
         {selectedWfId && (
           <>
+            <button className="zf-btn" onClick={() => void handleExportPackage()}>
+              {dict.pkgExportBtn}
+            </button>
             <button className="zf-btn" onClick={() => setShowRevisions((s) => !s)}>
               修订 ({revisions.length})
             </button>
@@ -1168,6 +1199,17 @@ export function StudioPage({
             />
           </div>
         </div>
+      )}
+      {showPackageModal && (
+        <WorkflowPackageModal
+          dict={dict}
+          projectId={activeProjectId}
+          onClose={() => setShowPackageModal(false)}
+          onImported={(wfId) => {
+            setSelectedWfId(wfId);
+            onRefresh();
+          }}
+        />
       )}
     </div>
   );

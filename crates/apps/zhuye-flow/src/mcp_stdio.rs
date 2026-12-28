@@ -40,11 +40,13 @@ pub async fn run_mcp_stdio_bridge(
             }
         };
         let is_notification = body.get("id").is_none();
-        let mut req = client.post(&endpoint).json(&body);
-        if !token.trim().is_empty() {
-            req = req.bearer_auth(token.trim());
-        }
-        let resp_res = req.send().await;
+        let has_request_id = body.get("method").and_then(|v| v.as_str()) == Some("tools/call")
+            && body
+                .pointer("/params/arguments/request_id")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+        let resp_res =
+            send_with_idempotent_retry(&client, &endpoint, &token, &body, has_request_id).await;
         // JSON-RPC 2.0 规范：无 `id` 的 notification 不应向客户端写回响应帧。
         if is_notification {
             continue;
@@ -67,6 +69,33 @@ pub async fn run_mcp_stdio_bridge(
         write_json_line(&mut out, &resp_json).await?;
     }
     Ok(())
+}
+
+/// 当请求显式携带 `request_id` 时，断连/网络错误最多重试 20 秒（依赖服务端幂等回执去重）。
+async fn send_with_idempotent_retry(
+    client: &reqwest::Client,
+    endpoint: &str,
+    token: &str,
+    body: &serde_json::Value,
+    can_retry: bool,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut backoff_ms = 250u64;
+    loop {
+        let mut req = client.post(endpoint).json(body);
+        if !token.trim().is_empty() {
+            req = req.bearer_auth(token.trim());
+        }
+        match req.send().await {
+            Ok(resp) => return Ok(resp),
+            Err(err) if can_retry && tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                backoff_ms = (backoff_ms * 2).min(2000);
+                let _ = err;
+            }
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 async fn write_json_line(

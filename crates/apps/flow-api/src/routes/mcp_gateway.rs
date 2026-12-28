@@ -441,6 +441,7 @@ pub async fn handle_mcp_rpc(
         "tools/list" => {
             let mut tools = tool_defs().as_array().cloned().unwrap_or_default();
             tools.extend(crate::routes::mcp_tools_ext::extra_tool_defs());
+            crate::routes::mcp_guards::prepare_tool_list(&auth, &mut tools);
             Json(json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -453,7 +454,15 @@ pub async fn handle_mcp_rpc(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match invoke_mcp_tool(state, auth, tool_name, args).await {
+            match crate::routes::mcp_guards::run_guarded_call(
+                state,
+                auth,
+                tool_name,
+                args,
+                |s, a, g| invoke_mcp_tool(s, a, tool_name, g),
+            )
+            .await
+            {
                 Ok(data) => {
                     let text = serde_json::to_string_pretty(&data).unwrap_or_default();
                     Json(json!({

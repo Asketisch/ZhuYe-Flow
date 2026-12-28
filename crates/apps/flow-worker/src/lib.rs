@@ -6,6 +6,7 @@
 
 pub mod cron;
 pub mod post_run;
+pub mod schedule_guard;
 pub mod timers;
 
 use std::path::PathBuf;
@@ -36,7 +37,8 @@ pub struct WorkerConfig {
 }
 
 async fn run_due_schedules(engine: &WorkflowEngine) {
-    post_run::run_due_schedules_ext(engine).await;
+    schedule_guard::sweep_cutoff_schedules(engine).await;
+    schedule_guard::run_due_schedules_ext(engine).await;
 }
 
 async fn execute_claimed_run(

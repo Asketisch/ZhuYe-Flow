@@ -113,4 +113,8 @@ pub(crate) const MIGRATIONS: &[(&str, &str)] = &[
         "028_executor_model_configs",
         include_str!("../../../../migrations/028_executor_model_configs.sql"),
     ),
+    (
+        "029_schedule_guards_and_mcp_idempotency",
+        include_str!("../../../../migrations/029_schedule_guards_and_mcp_idempotency.sql"),
+    ),
 ];

@@ -60,6 +60,7 @@ export function WorkbenchPage({
   const [expandedActivity, setExpandedActivity] = useState<Record<string, boolean>>({});
   const [mentionIdx, setMentionIdx] = useState(0);
   const [sending, setSending] = useState(false);
+  const [suggestedPrompt, setSuggestedPrompt] = useState<string | null>(null);
 
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -149,6 +150,32 @@ export function WorkbenchPage({
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
   }, [messages.length]);
+
+  useEffect(() => {
+    if (!activeId || messages.length === 0) {
+      setSuggestedPrompt(null);
+      return;
+    }
+    const last = messages[messages.length - 1];
+    if (last.role !== "assistant") {
+      setSuggestedPrompt(null);
+      return;
+    }
+    let cancelled = false;
+    void flowExtApi
+      .getSuggestedPrompt(activeId)
+      .then((res) => {
+        if (!cancelled) {
+          setSuggestedPrompt(res.enabled && res.suggestion ? res.suggestion : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSuggestedPrompt(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeId, messages.length]);
 
   async function handleNewSession() {
     try {
@@ -728,6 +755,42 @@ export function WorkbenchPage({
               </span>
             ))}
           </div>
+
+          {suggestedPrompt && !input.trim() && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                flexWrap: "wrap",
+                padding: "0.3rem 0.55rem",
+                borderRadius: 6,
+                background: "var(--bg-subtle)",
+                border: "1px solid var(--border-subtle)",
+                fontSize: "0.78rem",
+              }}
+            >
+              <span className="zf-badge">{dict.suggestedPromptLabel}</span>
+              <span style={{ color: "var(--text-primary)", flex: 1, minWidth: 160 }}>{suggestedPrompt}</span>
+              <button
+                className="zf-btn zf-btn-primary"
+                style={{ fontSize: "0.72rem", padding: "0.18rem 0.55rem" }}
+                onClick={() => {
+                  setInput(suggestedPrompt);
+                  setSuggestedPrompt(null);
+                }}
+              >
+                {dict.suggestedPromptApply}
+              </button>
+              <button
+                className="zf-btn"
+                style={{ fontSize: "0.72rem", padding: "0.18rem 0.45rem" }}
+                onClick={() => setSuggestedPrompt(null)}
+              >
+                {dict.suggestedPromptDismiss}
+              </button>
+            </div>
+          )}
 
           <div style={{ display: "flex", gap: "0.5rem" }}>
             <textarea

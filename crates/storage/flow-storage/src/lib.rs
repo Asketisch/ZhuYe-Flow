@@ -12,6 +12,7 @@ mod event_bus_hub;
 mod migrations;
 pub mod repos;
 pub mod run_launch;
+pub mod schema_compat;
 
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -42,22 +43,24 @@ pub use repos::{
     HandoffJobsRepo, HostTrustRow, IssueAttachmentRow, IssueCommentRow, IssueCycleRow,
     IssueHandoffRuleRow, IssueModuleRow, IssueRelationRow, IssueRow, IssueViewRow, IssueWakeupRow,
     IssuesRepo, KnowledgeConnectorRow, KnowledgeRepo, KnowledgeUsageRow, LocalKnowledgeHit,
-    ManagerInterventionRow, ManagerInterventionsRepo, McpServerRow, MrDeliveryRow,
-    NewCapabilityRequestParams, NewInterventionParams, NewSandboxParams, NewThreadedCommentParams,
-    NewTriageIssueParams, NodeRunRow, NodeSteersRepo, NotificationBotRow, NotificationDeliveryRow,
-    NotificationsRepo, OpsRepo, PmHandoffRepo, PmViewsRepo, PreviewsMrsRepo, PricingRepo,
-    ProjectJoinRequestRow, ProjectMemberRow, ProjectRow, ProjectsRepo, RepositoriesRepo,
-    RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow, RunCheckpointRow, RunControlFlags,
-    RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow, RunnerRow,
-    RunnerTaskRow, RunnersRepo, RunsRepo, SandboxConsoleFrameRow, SandboxConsoleRepo,
-    SandboxConsoleSessionRow, SandboxEventRow, SandboxEventsRepo, SandboxProfileRow,
-    SandboxProfilesRepo, SandboxRow, SandboxRuntimeMeta, SandboxesRepo, ScheduleExecRow,
-    ScheduleExtRow, SchedulesExtRepo, SharedScheduleTaskRow, SharedScheduleVersionRow,
-    SharedSchedulesRepo, SkillRow, TeamRoomRow, TokensCredsRepo, ToolHubListFilter, ToolHubRepo,
-    ToolHubToolRow, ToolHubVersionRow, TriageRepo, UpsertExecutorConfigParams, UpsertToolHubParams,
-    UserGitCredRow, UserRow, UsersRepo, WebhookRow, WorkflowPinRow, WorkflowRevisionRow,
-    WorkflowRow, WorkflowsRepo, WorkspaceHandoffJobRow, WorkspaceOpRow, WorkspaceOpsRepo,
+    ManagerInterventionRow, ManagerInterventionsRepo, McpClaimResult, McpGatewayEventRow,
+    McpReceiptRow, McpReceiptsRepo, McpServerRow, MrDeliveryRow, NewCapabilityRequestParams,
+    NewInterventionParams, NewSandboxParams, NewThreadedCommentParams, NewTriageIssueParams,
+    NodeRunRow, NodeSteersRepo, NotificationBotRow, NotificationDeliveryRow, NotificationsRepo,
+    OpsRepo, PmHandoffRepo, PmViewsRepo, PreviewsMrsRepo, PricingRepo, ProjectJoinRequestRow,
+    ProjectMemberRow, ProjectRow, ProjectsRepo, RepositoriesRepo, RepositoryRow, RoleRevisionRow,
+    RoomMessageRow, RuleRow, RunCheckpointRow, RunControlFlags, RunEvaluationRow, RunEventRow,
+    RunPreviewRow, RunRow, RunnerBindCodeRow, RunnerRow, RunnerTaskRow, RunnersRepo, RunsRepo,
+    SandboxConsoleFrameRow, SandboxConsoleRepo, SandboxConsoleSessionRow, SandboxEventRow,
+    SandboxEventsRepo, SandboxProfileRow, SandboxProfilesRepo, SandboxRow, SandboxRuntimeMeta,
+    SandboxesRepo, ScheduleExecRow, ScheduleExtRow, ScheduleGuardUpdate, SchedulesExtRepo,
+    SharedScheduleTaskRow, SharedScheduleVersionRow, SharedSchedulesRepo, SkillRow, TeamRoomRow,
+    TokensCredsRepo, ToolHubListFilter, ToolHubRepo, ToolHubToolRow, ToolHubVersionRow, TriageRepo,
+    UpsertExecutorConfigParams, UpsertToolHubParams, UserGitCredRow, UserRow, UsersRepo,
+    WebhookRow, WorkflowPinRow, WorkflowRevisionRow, WorkflowRow, WorkflowsRepo,
+    WorkspaceHandoffJobRow, WorkspaceOpRow, WorkspaceOpsRepo,
 };
+pub use schema_compat::{SchemaCompatReport, evaluate_schema_compat};
 
 /// 存储层统一错误类型。
 #[derive(Debug, Error)]
@@ -402,6 +405,10 @@ impl PgStorage {
 
     pub fn executor_configs(&self) -> ExecutorConfigsRepo {
         ExecutorConfigsRepo::new(self.pool.clone())
+    }
+
+    pub fn mcp_receipts(&self) -> McpReceiptsRepo {
+        McpReceiptsRepo::new(self.pool.clone())
     }
 
     /// 替换底层 `ArtifactBlobStore` 实现（供未来按需注入 S3 兼容对象存储后端）。

@@ -176,6 +176,7 @@ pub fn run_preflight_with_sandboxes(
     }
 
     crate::preflight_topology::check_topology_and_template_refs(ir, &mut issues);
+    crate::preflight_dataflow::check_all_path_dataflow(ir, &mut issues);
 
     let has_error = issues.iter().any(|i| i.severity == "error");
     PreflightReport {

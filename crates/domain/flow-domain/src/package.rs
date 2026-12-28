@@ -56,11 +56,39 @@ impl IterationPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowPackageManifest {
     pub schema_version: u32,
+    #[serde(default = "default_format_version")]
+    pub format_version: u32,
+    #[serde(default)]
+    pub min_app_version: Option<String>,
     pub workflow_key: String,
     pub name: String,
     pub created_at: DateTime<Utc>,
     /// `canonical_toml` UTF-8 字节的 SHA-256 小写十六进制摘要。
     pub sha256: String,
+}
+
+fn default_format_version() -> u32 {
+    IFPKG_SCHEMA_VERSION
+}
+
+/// 暂存导入预览中标记的待重绑环境引用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageLinkRequirement {
+    pub kind: String,
+    pub key: String,
+    pub node_id: Option<String>,
+    pub needs_link: bool,
+}
+
+/// 暂存导入预览结果（供确认前人工审阅权限、节点清单与待重绑资源）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowPackageStageReport {
+    pub manifest: WorkflowPackageManifest,
+    pub node_count: usize,
+    pub node_ids: Vec<String>,
+    pub needs_link: Vec<PackageLinkRequirement>,
+    pub has_shell_or_http: bool,
+    pub schedules_paused_by_default: bool,
 }
 
 /// 自包含可移植工作流包（JSON 序列化后后缀通常为 `.ifpkg.json` 或 `.ifpkg`）。
@@ -88,6 +116,8 @@ pub fn export_workflow_package(ir: &WorkflowIr) -> Result<WorkflowPackage, Strin
     Ok(WorkflowPackage {
         manifest: WorkflowPackageManifest {
             schema_version: IFPKG_SCHEMA_VERSION,
+            format_version: IFPKG_SCHEMA_VERSION,
+            min_app_version: None,
             workflow_key: ir.key.clone(),
             name: ir.name.clone(),
             created_at: Utc::now(),
@@ -97,8 +127,33 @@ pub fn export_workflow_package(ir: &WorkflowIr) -> Result<WorkflowPackage, Strin
     })
 }
 
+/// 导出前执行明文密钥扫描：命中任何疑似密钥则直接拒绝导出并逐字段列出（绝不静默脱敏）。
+pub fn export_workflow_package_checked(
+    ir: &WorkflowIr,
+    known_secrets: &[&str],
+) -> Result<WorkflowPackage, Vec<crate::sanitize_display::SecretLeakHit>> {
+    let leaks = crate::sanitize_display::find_secret_leaks_in_ir(ir, known_secrets);
+    if !leaks.is_empty() {
+        return Err(leaks);
+    }
+    export_workflow_package(ir).map_err(|msg| {
+        vec![crate::sanitize_display::SecretLeakHit {
+            field_path: "package".to_string(),
+            rule: msg,
+        }]
+    })
+}
+
 /// 校验 `.ifpkg` 的版本、SHA-256 摘要与工作流图拓扑合法性，返回校验后的 `WorkflowIr`。
 pub fn verify_and_unpack_package(pkg: &WorkflowPackage) -> Result<WorkflowIr, String> {
+    if pkg.manifest.schema_version > IFPKG_SCHEMA_VERSION
+        || pkg.manifest.format_version > IFPKG_SCHEMA_VERSION
+    {
+        return Err(format!(
+            "工作流包版本（schema={}, format={}）高于当前支持版本 {IFPKG_SCHEMA_VERSION}，请升级平台后再导入",
+            pkg.manifest.schema_version, pkg.manifest.format_version
+        ));
+    }
     if pkg.manifest.schema_version != IFPKG_SCHEMA_VERSION {
         return Err(format!(
             "不支持的 .ifpkg schema_version: {}",
@@ -122,6 +177,63 @@ pub fn verify_and_unpack_package(pkg: &WorkflowPackage) -> Result<WorkflowIr, St
         ));
     }
     Ok(ir)
+}
+
+/// 对 `.ifpkg` 执行只读暂存预检，返回待重绑资源清单与风险摘要（不写入数据库）。
+pub fn stage_workflow_package(pkg: &WorkflowPackage) -> Result<WorkflowPackageStageReport, String> {
+    let ir = verify_and_unpack_package(pkg)?;
+    let mut needs_link = Vec::new();
+    for req in &ir.requirements {
+        needs_link.push(PackageLinkRequirement {
+            kind: "credential".to_string(),
+            key: req.key.clone(),
+            node_id: req.node_id.clone(),
+            needs_link: true,
+        });
+    }
+    for cred in ir.sandbox.env.secret_refs.values() {
+        needs_link.push(PackageLinkRequirement {
+            kind: "sandbox_secret".to_string(),
+            key: cred.clone(),
+            node_id: None,
+            needs_link: true,
+        });
+    }
+    let mut has_shell_or_http = false;
+    let mut node_ids = Vec::new();
+    for node in ir.nodes.iter().chain(ir.finally_nodes.iter()) {
+        node_ids.push(node.id.clone());
+        match &node.kind {
+            flow_protocol::NodeKind::Task { executor }
+                if matches!(
+                    executor.to_ascii_lowercase().as_str(),
+                    "shell" | "bash" | "http" | "http_request"
+                ) =>
+            {
+                has_shell_or_http = true;
+            }
+            flow_protocol::NodeKind::Agent {
+                role_ref: Some(role),
+                ..
+            } => {
+                needs_link.push(PackageLinkRequirement {
+                    kind: "role".to_string(),
+                    key: role.clone(),
+                    node_id: Some(node.id.clone()),
+                    needs_link: true,
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(WorkflowPackageStageReport {
+        manifest: pkg.manifest.clone(),
+        node_count: node_ids.len(),
+        node_ids,
+        needs_link,
+        has_shell_or_http,
+        schedules_paused_by_default: true,
+    })
 }
 
 #[cfg(test)]

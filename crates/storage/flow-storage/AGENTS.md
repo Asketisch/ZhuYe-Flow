@@ -9,13 +9,13 @@ L2 存储，PostgreSQL 唯一持久层：api 与 worker **各自直连同一个�
 ## 装配与导航
 
 - **`PgStorage` 是唯一装配点**：所有仓储经其访问器获取（`users()` … `sandboxes()`），新仓储必须在 `PgStorage` 上加访问器，禁止调用方自行构造 Repo。
-- 仓储模块在 `repos/`（按领域域一文件）；配套导出 `EventBus`（`event_bus.rs`）、`ArtifactBlobStore` / `LocalFsBlobStore`（`blob_store.rs`）与 `StorageConfig`。
+- 仓储模块在 `repos/`（按领域域一文件）；配套导出 `EventBus`（`event_bus.rs` + 多路复用监听中心 `event_bus_hub.rs`）、`ArtifactBlobStore` / `LocalFsBlobStore`（`blob_store.rs`）、预留接口 `ReservedS3BlobStore`（`blob_store_s3.rs`，零外部 DB 接入）与 `StorageConfig`。
 
 ## 本地契约与同步点
 
 - **表结构变更三件同轮**：`migrations/NNN_描述.sql` + `repos/` 新模块 + `PgStorage` 访问器同一轮提交；禁止启动时隐式迁移（根篇红线 3）。
 - **Lease 认领分散在仓储内**：`repos/runs.rs`、`repos/runs_ops.rs`、`repos/sandboxes.rs` 各自实现租约认领与心跳口径，api 与 worker 靠它互不踩踏——改认领条件时三处必须一起核对。
-- **事件先落库再广播**：`PgEventBus` 先写 `run_events`（含脱敏）再 `pg_notify`，三条唤醒通道 `RUN_QUEUED` / `SANDBOX_OPS` / `WORKSPACE_OPS`；新增实时事件必须沿用该次序，否则消费方可能读到空状态。
+- **事件先落库再广播**：`PgEventBus` 先写 `run_events`（含脱敏）再 `pg_notify`，共享多路复用 `PgListenerHub` 转发唤醒通道；新增实时事件必须沿用该次序，否则消费方可能读到空状态。
 - Artifact 默认落 `./data/artifacts`（`LocalFsBlobStore`），路径经各二进制 `--artifacts-dir` / 环境变量覆盖。
 
 ## 禁止事项

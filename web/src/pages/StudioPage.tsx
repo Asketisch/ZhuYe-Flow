@@ -3,6 +3,7 @@ import type { Connection, Node } from "@xyflow/react";
 import { flowApi } from "../api/client";
 import { FlowCanvas } from "../components/FlowCanvas";
 import { ManagerSpecEditor } from "../components/ManagerSpecEditor";
+import { StudioPinDebugPanel } from "../components/studio/StudioPinDebugPanel";
 import { buildSimpleLineDiff, DiffViewer } from "../components/ui/DiffViewer";
 import {
   IconCheck,
@@ -1001,6 +1002,8 @@ export function StudioPage({
           )}
         </div>
       )}
+
+      <StudioPinDebugPanel workflowId={selectedWfId || null} selectedNodeId={rawSelectedNodeId} />
 
       <WorkflowInspectorDrawer
         ir={ir}

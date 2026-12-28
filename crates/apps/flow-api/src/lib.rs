@@ -318,6 +318,22 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/webhooks/{id}/trigger", post(routes::ops::trigger_webhook))
         .route(
+            "/runs/{id}/callbacks/{node_id}",
+            post(routes::callbacks::receive_signed_callback),
+        )
+        .route(
+            "/runs/{id}/callbacks/{node_id}/token",
+            post(routes::callbacks::issue_callback_signature),
+        )
+        .route(
+            "/workflows/{id}/export-package",
+            get(routes::workflow_packages::export_package),
+        )
+        .route(
+            "/projects/{id}/workflows/import-package",
+            post(routes::workflow_packages::import_package),
+        )
+        .route(
             "/projects/{id}/schedules",
             get(routes::ops::list_schedules).post(routes::ops::create_schedule),
         )

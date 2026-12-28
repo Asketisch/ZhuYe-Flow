@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { flowApi } from "../api/client";
 import { flowExtApi } from "../api/clientExt";
 import { BacklinksPanel } from "../components/issues/BacklinksPanel";
+import { IssueCollabPanel } from "../components/issues/IssueCollabPanel";
 import { PmCyclesModulesPanel } from "../components/issues/PmCyclesModulesPanel";
 import { StructuredQuestionCard } from "../components/issues/StructuredQuestionCard";
 import { TriagePanel } from "../components/issues/TriagePanel";
@@ -878,6 +879,7 @@ export function IssuesPage({
                   })}
               </div>
             )}
+            <IssueCollabPanel projectId={activeProjectId} issueId={drawerIssue.id} />
             <BacklinksPanel
               projectId={activeProjectId}
               dstType="issue"

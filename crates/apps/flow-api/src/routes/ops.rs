@@ -68,6 +68,19 @@ pub async fn create_webhook(
     if wf.project_id != Some(project_id) {
         return Err(ApiError::NotFound("工作流不属于当前项目".to_string()));
     }
+    let clean_name = req.name.trim();
+    if clean_name.is_empty() {
+        return Err(ApiError::BadRequest("Webhook 名称不能为空".to_string()));
+    }
+    let existing = state.storage.ops().list_webhooks(project_id).await?;
+    if existing
+        .iter()
+        .any(|w| w.enabled && w.name.eq_ignore_ascii_case(clean_name))
+    {
+        return Err(ApiError::Conflict(format!(
+            "当前项目已存在同名活跃 Webhook `{clean_name}`"
+        )));
+    }
     let secret = format!("zf_whsec_{}", Uuid::new_v4().simple());
     let hash = sha256_hex(secret.as_bytes());
     let row = state

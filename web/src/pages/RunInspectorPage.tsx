@@ -4,6 +4,7 @@ import { flowExtApi } from "../api/clientExt";
 import { FlowCanvas } from "../components/FlowCanvas";
 import { JumpBackModal } from "../components/JumpBackModal";
 import { NodeInteractionPanel } from "../components/NodeInteractionPanel";
+import { RunCheckpointForkPanel } from "../components/run/RunCheckpointForkPanel";
 import { RunMacroProgressView } from "../components/run/RunMacroProgressView";
 import { RunManagerPanel } from "../components/RunManagerPanel";
 import { ToolForgeModal } from "../components/ToolForgeModal";
@@ -1085,6 +1086,7 @@ export function RunInspectorPage({
                 )}
               </div>
             )}
+            <RunCheckpointForkPanel runId={run.id} onForked={onSelectRun} />
           </>
         ) : (
           <div className="zf-card" style={{ color: "var(--text-muted)" }}>暂无运行实例，请从左侧选择或去 Studio 触发运行。</div>

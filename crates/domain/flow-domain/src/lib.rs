@@ -16,6 +16,7 @@ pub mod input_validation;
 pub mod manager_policy;
 pub mod notify;
 pub mod outbound;
+pub mod package;
 pub mod preflight;
 pub mod preflight_topology;
 pub mod preview_truncate;

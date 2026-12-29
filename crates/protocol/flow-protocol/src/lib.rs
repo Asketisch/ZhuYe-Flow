@@ -7,6 +7,7 @@
 
 pub mod assistant;
 pub mod catalog;
+pub mod discussion;
 pub mod eval_runner;
 pub mod event;
 pub mod executor_config;
@@ -41,6 +42,10 @@ pub use assistant::{
 pub use catalog::{
     AgentHookSpec, AgentRoleSpec, CustomHarnessSpec, McpServerSpec, McpTransport, RepositorySpec,
     RuleSpec, SUPPORTED_HARNESSES, SkillSpec, supported_harness_keys,
+};
+pub use discussion::{
+    CapabilityRequestAction, CouncilDecisionKind, CouncilVerdict, DiscussionLeadSpec,
+    DiscussionModeSpec, DiscussionParticipantSpec,
 };
 pub use eval_runner::{
     RunEvalDimension, RunEvalRecommendation, RunEvaluationReport, RunnerRuntimeInfo,

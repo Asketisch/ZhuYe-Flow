@@ -563,7 +563,26 @@ export function StudioPage({
                 policy: {},
                 ui: { x: 80 + idx * 240, y: 120 },
               }
-            : kind === "join"
+            : kind === "discussion"
+              ? {
+                  id,
+                  title: `多子代理评议 ${idx}`,
+                  kind: "discussion",
+                  topic: "评估需求是否需要创建或迭代项目专属工具",
+                  mode: "concurrent",
+                  max_rounds: 3,
+                  consensus_window: 1,
+                  verdict_artifact: "artifacts/council_verdict.json",
+                  output_artifact: "artifacts/discussion_transcript.md",
+                  enabled: true,
+                  config: {},
+                  inject_variables: {},
+                  artifact_outputs: [],
+                  join_rule: "all_success",
+                  policy: {},
+                  ui: { x: 80 + idx * 240, y: 120 },
+                }
+              : kind === "join"
               ? {
                   id,
                   title: `分支汇合 ${idx}`,
@@ -777,6 +796,7 @@ export function StudioPage({
         <button className="zf-btn" style={{ fontSize: "0.77rem", padding: "0.28rem 0.6rem" }} onClick={() => addNode("agent")}><IconPlus size={12} /> Agent</button>
         <button className="zf-btn" style={{ fontSize: "0.77rem", padding: "0.28rem 0.6rem" }} onClick={() => addNode("approval")}><IconPlus size={12} /> Approval</button>
         <button className="zf-btn" style={{ fontSize: "0.77rem", padding: "0.28rem 0.6rem" }} onClick={() => addNode("sub_flow")}><IconPlus size={12} /> SubFlow</button>
+        <button className="zf-btn" style={{ fontSize: "0.77rem", padding: "0.28rem 0.6rem" }} onClick={() => addNode("discussion")}><IconPlus size={12} /> Council</button>
         <button className="zf-btn" style={{ fontSize: "0.77rem", padding: "0.28rem 0.6rem" }} onClick={() => addNode("join")}><IconPlus size={12} /> Join</button>
 
         <div style={{ marginLeft: "auto", display: "flex", gap: "0.4rem", flexWrap: "wrap", alignItems: "center" }}>

@@ -66,6 +66,7 @@ fn node_kind_label(kind: &NodeKind) -> String {
         NodeKind::Agent { .. } => "agent".to_string(),
         NodeKind::Approval { .. } => "approval".to_string(),
         NodeKind::SubFlow { .. } => "sub_flow".to_string(),
+        NodeKind::Discussion { .. } => "discussion".to_string(),
         NodeKind::Join => "join".to_string(),
     }
 }

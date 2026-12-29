@@ -34,6 +34,14 @@ export function ToolHubPanel({ dict, activeProjectId, mode, onOpenRun, onRefresh
 
   const [detailTool, setDetailTool] = useState<ToolHubToolItem | null>(null);
   const [detailVersions, setDetailVersions] = useState<ToolHubVersionItem[]>([]);
+  const [detailMetrics, setDetailMetrics] = useState<{
+    total_invocations: number;
+    success_rate: number;
+    avg_duration_ms: number;
+    failed_invocations: number;
+    recent_failures: Array<{ tool_version: string; error_summary?: string | null; invoked_at: string }>;
+  } | null>(null);
+  const [iterating, setIterating] = useState(false);
   const [policy, setPolicy] = useState<ToolHubGovernancePolicy | null>(null);
   const [policyOpen, setPolicyOpen] = useState(false);
 
@@ -89,11 +97,32 @@ export function ToolHubPanel({ dict, activeProjectId, mode, onOpenRun, onRefresh
 
   async function openToolDetail(tool: ToolHubToolItem) {
     try {
-      const res = await flowExtApi.getToolHubTool(tool.id);
+      const [res, metrics] = await Promise.all([
+        flowExtApi.getToolHubTool(tool.id),
+        flowExtApi.getToolHubMetrics(tool.id).catch(() => null),
+      ]);
       setDetailTool(res.tool);
       setDetailVersions(res.versions);
+      setDetailMetrics(metrics);
     } catch (e) {
       ui.error(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function handleIterateTool(tool: ToolHubToolItem) {
+    setIterating(true);
+    try {
+      const res = await flowExtApi.iterateToolHubTool(tool.id, {
+        problem_statement: `基于运行指标与最近失败证据对工具 ${tool.key} 进行 SemVer 自迭代优化。`,
+      });
+      ui.success(`已发起自迭代研发流 #${res.forge_run.id.slice(0, 8)}`);
+      setDetailTool(null);
+      await loadData();
+      onOpenRun?.(res.forge_run.id);
+    } catch (e) {
+      ui.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setIterating(false);
     }
   }
 
@@ -405,6 +434,22 @@ export function ToolHubPanel({ dict, activeProjectId, mode, onOpenRun, onRefresh
               </button>
             </div>
             <div style={{ fontSize: "0.84rem" }}>{detailTool.description}</div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "0.55rem 0.7rem", borderRadius: 6, background: "var(--bg-subtle)", fontSize: "0.78rem" }}>
+              <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+                <span>调用次数: <strong>{detailMetrics?.total_invocations ?? detailTool.usage_count ?? 0}</strong></span>
+                <span>成功率: <strong>{detailMetrics ? `${Math.round(detailMetrics.success_rate * 100)}%` : "-"}</strong></span>
+                <span>平均耗时: <strong>{detailMetrics ? `${Math.round(detailMetrics.avg_duration_ms)}ms` : "-"}</strong></span>
+                <span>失败: <strong>{detailMetrics?.failed_invocations ?? 0}</strong></span>
+              </div>
+              <button
+                className="zf-btn zf-btn-primary"
+                style={{ fontSize: "0.76rem", padding: "0.24rem 0.65rem" }}
+                disabled={iterating}
+                onClick={() => void handleIterateTool(detailTool)}
+              >
+                {iterating ? "发起中…" : "发起自迭代 (SemVer)"}
+              </button>
+            </div>
             <div style={{ display: "grid", gap: "0.4rem" }}>
               <strong style={{ fontSize: "0.84rem" }}>{dict.toolHubVersions} ({detailVersions.length})</strong>
               {detailVersions.map((ver) => (

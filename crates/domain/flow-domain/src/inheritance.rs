@@ -209,7 +209,10 @@ fn apply_single_override(
                 *runtime_override = ov.clone();
             }
         }
-        NodeKind::Approval { .. } | NodeKind::SubFlow { .. } | NodeKind::Join => {}
+        NodeKind::Approval { .. }
+        | NodeKind::SubFlow { .. }
+        | NodeKind::Discussion { .. }
+        | NodeKind::Join => {}
     }
     Ok(())
 }

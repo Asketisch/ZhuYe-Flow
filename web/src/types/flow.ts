@@ -372,9 +372,29 @@ export interface AgentRuntimeProfileRow {
 export interface NodeSpec {
   id: string;
   title: string;
-  kind: "task" | "agent" | "approval" | "sub_flow" | "join";
+  kind: "task" | "agent" | "approval" | "sub_flow" | "discussion" | "join";
   executor?: string;
   role_ref?: string | null;
+  topic?: string;
+  max_rounds?: number;
+  consensus_window?: number;
+  judge?: boolean;
+  participants?: Array<{
+    role: string;
+    role_ref?: string | null;
+    system_prompt?: string | null;
+    model?: string | null;
+    max_turns?: number | null;
+    allowed_tools?: string[];
+    allowed_skills?: string[];
+  }>;
+  lead?: {
+    role_ref?: string | null;
+    system_prompt?: string | null;
+    model?: string | null;
+  } | null;
+  output_artifact?: string | null;
+  verdict_artifact?: string | null;
   harness?: string | null;
   model?: string | null;
   effort?: string | null;
@@ -404,7 +424,7 @@ export interface NodeSpec {
   workflow_ref?: string;
   version_pin?: number | null;
   input_mapping?: Record<string, string>;
-  mode?: SubFlowExecutionMode;
+  mode?: SubFlowExecutionMode | "concurrent" | "sequential";
   output_mapping?: Record<string, string>;
   on_failure?: SubFlowFailurePolicy;
   sandbox_policy?: SubFlowSandboxPolicy;

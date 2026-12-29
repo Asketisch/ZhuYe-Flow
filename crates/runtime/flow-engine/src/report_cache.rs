@@ -195,6 +195,7 @@ pub async fn build_node_report(
         NodeKind::Agent { .. } => "agent".to_string(),
         NodeKind::Approval { .. } => "approval".to_string(),
         NodeKind::SubFlow { .. } => "sub_flow".to_string(),
+        NodeKind::Discussion { .. } => "discussion".to_string(),
         NodeKind::Join => "join".to_string(),
     };
 

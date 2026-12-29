@@ -838,6 +838,65 @@ export function WorkflowInspectorDrawer({
             </div>
           )}
 
+          {selectedNode.kind === "discussion" && (
+            <div style={{ display: "grid", gap: "0.55rem", padding: "0.65rem", borderRadius: 8, background: "var(--bg-subtle)" }}>
+              <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                <span>评议议题 (topic，支持 Jinja2 变量)</span>
+                <textarea
+                  className="zf-textarea"
+                  rows={3}
+                  value={selectedNode.topic || ""}
+                  onChange={(e) => onPatchNode({ topic: e.target.value })}
+                />
+              </label>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 8 }}>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>模式 (mode)</span>
+                  <select
+                    className="zf-select"
+                    value={selectedNode.mode === "sequential" ? "sequential" : "concurrent"}
+                    onChange={(e) => onPatchNode({ mode: e.target.value as "concurrent" | "sequential" })}
+                  >
+                    <option value="concurrent">concurrent</option>
+                    <option value="sequential">sequential</option>
+                  </select>
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>最大轮数 (max_rounds)</span>
+                  <input
+                    className="zf-input"
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={selectedNode.max_rounds ?? 3}
+                    onChange={(e) => onPatchNode({ max_rounds: Number.parseInt(e.target.value, 10) || 3 })}
+                  />
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>裁决输出路径</span>
+                  <input
+                    className="zf-input"
+                    value={selectedNode.verdict_artifact || "artifacts/council_verdict.json"}
+                    onChange={(e) => onPatchNode({ verdict_artifact: e.target.value })}
+                  />
+                </label>
+              </div>
+              <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                <span>Lead 主裁决角色 (role_ref)</span>
+                <input
+                  className="zf-input"
+                  placeholder="如 tool-council-lead"
+                  value={selectedNode.lead?.role_ref || ""}
+                  onChange={(e) =>
+                    onPatchNode({
+                      lead: { ...(selectedNode.lead || {}), role_ref: e.target.value.trim() || null },
+                    })
+                  }
+                />
+              </label>
+            </div>
+          )}
+
           {selectedNode.kind === "sub_flow" && (
             <div style={{ display: "grid", gap: "0.55rem", padding: "0.65rem", borderRadius: 8, background: "var(--bg-subtle)" }}>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 140px", gap: 8 }}>

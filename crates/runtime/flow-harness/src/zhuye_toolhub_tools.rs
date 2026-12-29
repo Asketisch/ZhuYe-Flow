@@ -246,6 +246,7 @@ impl Tool for RequestCapabilityExtensionTool {
             sample_cases,
             reuse_existing_key,
             mode,
+            ..Default::default()
         };
         self.sink
             .submit(payload.clone())

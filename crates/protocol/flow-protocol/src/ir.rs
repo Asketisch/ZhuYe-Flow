@@ -309,6 +309,26 @@ pub enum NodeKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timeout_secs: Option<u64>,
     },
+    /// 多子代理评议与主代理定论节点（基于上游 `DiscussionOrchestrator`）。
+    Discussion {
+        topic: String,
+        #[serde(default)]
+        mode: crate::discussion::DiscussionModeSpec,
+        #[serde(default = "crate::discussion::default_discussion_max_rounds")]
+        max_rounds: u32,
+        #[serde(default = "crate::discussion::default_discussion_consensus_window")]
+        consensus_window: u32,
+        #[serde(default)]
+        judge: bool,
+        #[serde(default)]
+        participants: Vec<crate::discussion::DiscussionParticipantSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lead: Option<crate::discussion::DiscussionLeadSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_artifact: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verdict_artifact: Option<String>,
+    },
     /// 条件分支显式汇合节点。
     Join,
 }

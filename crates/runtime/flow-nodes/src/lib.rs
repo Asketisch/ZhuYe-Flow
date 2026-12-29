@@ -6,6 +6,7 @@ mod agent_verify;
 pub mod artifact;
 pub(crate) mod cmd_exec;
 pub mod control;
+pub mod discussion;
 pub mod git;
 pub mod git_auth;
 pub mod http;
@@ -130,6 +131,7 @@ impl NodeRegistry {
         reg.register(Arc::new(transform::TransformExecutor));
         reg.register(Arc::new(toolhub::ToolHubExecExecutor));
         reg.register(Arc::new(toolhub_verify::ToolHubVerifyExecutor));
+        reg.register(Arc::new(discussion::DiscussionNodeExecutor));
         reg.register(Arc::new(agent::AgentNodeExecutor));
         reg.register(Arc::new(control::JoinExecutor));
         reg

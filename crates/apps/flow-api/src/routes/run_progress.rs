@@ -80,6 +80,13 @@ fn node_kind_labels(node: &NodeSpec) -> (&'static str, Option<String>) {
         }
         NodeKind::Approval { .. } => ("approval", None),
         NodeKind::SubFlow { workflow_ref, .. } => ("sub_flow", Some(workflow_ref.clone())),
+        NodeKind::Discussion { mode, .. } => (
+            "discussion",
+            Some(match mode {
+                flow_protocol::DiscussionModeSpec::Concurrent => "concurrent".to_string(),
+                flow_protocol::DiscussionModeSpec::Sequential => "sequential".to_string(),
+            }),
+        ),
         NodeKind::Join => ("join", None),
     }
 }

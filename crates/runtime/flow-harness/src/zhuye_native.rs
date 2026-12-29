@@ -218,6 +218,31 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
     }
     crate::zhuye_toolhub_tools::register_toolhub_tools_for_native(&inv, &tools_reg);
     crate::zhuye_subflow_tool::register_subflow_tool_for_native(&inv, &tools_reg);
+    if inv.allow_dynamic_tool_request {
+        tools_reg.register_with_source(
+            zhuye_tools::ToolSource::Runtime,
+            Arc::new(crate::zhuye_discussion::ConveneToolCouncilTool::new(
+                crate::zhuye_discussion::DiscussionRunRequest {
+                    run_id: inv.run_id,
+                    node_id: inv.node_id.clone(),
+                    topic: String::new(),
+                    mode: flow_protocol::DiscussionModeSpec::Concurrent,
+                    max_rounds: 3,
+                    consensus_window: 1,
+                    judge: false,
+                    participants: vec![],
+                    lead: None,
+                    workspace_dir: inv.workspace_dir.clone(),
+                    scratch_dir: inv.scratch_dir.join("council"),
+                    toolhub_catalog: inv.toolhub_catalog.clone(),
+                    env: inv.env.clone(),
+                    model_hint: inv.model.clone(),
+                    event_tx: inv.event_tx.clone(),
+                    cancel: inv.cancel.clone(),
+                },
+            )),
+        );
+    }
 
     let retained_tools = apply_tool_policy_with(
         &agent,

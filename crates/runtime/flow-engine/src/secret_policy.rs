@@ -19,6 +19,7 @@ impl SecretNodePolicy {
             NodeKind::Task { .. } => "task",
             NodeKind::Agent { .. } => "agent",
             NodeKind::Approval { .. } => "approval",
+            NodeKind::Discussion { .. } => "discussion",
             NodeKind::Join => "join",
             NodeKind::SubFlow { .. } => "subflow",
         };

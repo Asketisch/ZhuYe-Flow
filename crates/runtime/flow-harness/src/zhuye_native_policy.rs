@@ -27,6 +27,7 @@ pub(crate) const PROTECTED_RUNTIME_TOOLS: &[&str] = &[
     "toolhub_search",
     "request_capability_extension",
     "invoke_subworkflow",
+    "convene_tool_council",
 ];
 
 /// 装配角色设定、强制规范、只读限制与节点任务正文。

@@ -48,6 +48,7 @@ pub mod shared_schedules;
 pub mod subflow_invocations;
 pub mod tokens_creds;
 pub mod toolhub;
+pub mod toolhub_metrics;
 mod toolhub_policy;
 pub mod triage;
 pub mod users;
@@ -121,6 +122,9 @@ pub use subflow_invocations::{
 pub use tokens_creds::{HostTrustRow, TokensCredsRepo, UserGitCredRow};
 pub use toolhub::{
     ToolHubListFilter, ToolHubRepo, ToolHubToolRow, ToolHubVersionRow, UpsertToolHubParams,
+};
+pub use toolhub_metrics::{
+    RecordToolInvocationParams, ToolHubFailureBrief, ToolHubMetricsRepo, ToolHubMetricsSummary,
 };
 pub use triage::{DecideTriageParams, NewTriageIssueParams, TriageRepo};
 pub use users::{ApiTokenRow, UserRow, UsersRepo};

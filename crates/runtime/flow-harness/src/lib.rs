@@ -14,6 +14,8 @@ mod native_cleanup;
 pub mod native_endpoints;
 pub mod sandbox_agent_exec;
 pub mod toolhub_runtime;
+pub mod zhuye_discussion;
+mod zhuye_discussion_tool;
 pub mod zhuye_native;
 mod zhuye_native_policy;
 pub mod zhuye_subflow_tool;

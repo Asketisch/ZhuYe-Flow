@@ -18,23 +18,34 @@ suggested_runtime = "script"
 expected_output = "结构化 JSON 或组装后的 Markdown 文本"
 auto_publish_on_green = false
 skip_plan_approval = false
+action = "create"
+target_tool_key = ""
+target_tool_version = ""
+failure_evidence = ""
 _is_capability_forge = true
 
 [[nodes]]
 id = "review_requirement"
-title = "1. 需求审核与 ToolHub 查重"
-kind = "agent"
-role_ref = "tool-requirement-reviewer"
-node_prompt = """
-请审核以下动态能力扩展需求：
-- 标题：{{ title }}
-- 期望工具 key：{{ desired_tool_key }}
-- 建议形态：{{ suggested_runtime }}
-- 问题描述：{{ problem_statement }}
-- 期望输出：{{ expected_output }}
+title = "1. 多子代理评议与 ToolHub 查重定论"
+kind = "discussion"
+topic = "评议工具扩展请求（action={{ action }}，期望工具={{ desired_tool_key }}，基线版本={{ target_tool_version }}）：{{ title }}。问题描述：{{ problem_statement }}。失败证据：{{ failure_evidence }}。期望输出：{{ expected_output }}。请综合复用性、安全边界与回归成本给出 build / iterate / reuse_existing / reject 裁决。"
+mode = "concurrent"
+max_rounds = 3
+consensus_window = 1
+judge = false
+output_artifact = "artifacts/discussion_transcript.md"
+verdict_artifact = "artifacts/requirement_review.json"
 
-请先调用 `toolhub_search` 检索 ToolHub 是否已有可复用工具，产出 `artifacts/requirement_review.json`（含 decision: build|reuse_existing|reject、reuse_tool_key、recommended_runtime、security_risk、reason），并通过 `submit_gate_result` 提交路由标签 `["build"]`、`["reuse_existing"]` 或 `["reject"]`。
-"""
+[[nodes.participants]]
+role = "tool_council_architect"
+role_ref = "tool-council-architect"
+
+[[nodes.participants]]
+role = "tool_council_security"
+role_ref = "tool-council-security"
+
+[nodes.lead]
+role_ref = "tool-council-lead"
 
 [[nodes.artifact_outputs]]
 name = "requirement_review"
@@ -42,11 +53,17 @@ path = "artifacts/requirement_review.json"
 media_type = "application/json"
 required = false
 
+[[nodes.artifact_outputs]]
+name = "discussion_transcript"
+path = "artifacts/discussion_transcript.md"
+media_type = "text/markdown"
+required = false
+
 [[nodes]]
 id = "bind_existing_tool"
-title = "复用绑定已有 ToolHub 工具"
+title = "复用加载已有 ToolHub 工具"
 kind = "task"
-executor = "toolhub_bind"
+executor = "toolhub_load_existing"
 
 [[nodes]]
 id = "reject_request"
@@ -60,10 +77,11 @@ title = "2. 工具架构与契约规划"
 kind = "agent"
 role_ref = "tool-architect"
 node_prompt = """
-请为工具 `{{ desired_tool_key }}`（{{ title }}）编写完整工具规划文档 `artifacts/tool_plan.md` 与 `artifacts/tool_plan.json`：
+请为工具 `{{ desired_tool_key }}`（{{ title }}，动作={{ action }}，基线版本={{ target_tool_version }}）编写完整工具规划文档 `artifacts/tool_plan.md` 与 `artifacts/tool_plan.json`：
+- 若为 `iterate` 自迭代，必须说明根因（失败证据：{{ failure_evidence }}）、兼容性影响与严格递增的 SemVer 新版本号；
 - 明确运行时形态（script / http_template / composite / mcp_adapter / wasm）；
 - 定义严格 `input_schema`、`output_schema`、`readonly`、`risk_level`、`allowed_domains`、`required_secrets`；
-- 设计至少 2 条确定性验收测试用例（正常路径 + 边界/异常路径）。
+- 设计至少 2 条确定性验收测试用例（正常路径 + 边界/异常路径），自迭代须保留既有历史回归用例。
 问题描述：{{ problem_statement }}
 """
 

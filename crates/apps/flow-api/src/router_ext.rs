@@ -153,6 +153,14 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
         )
         .route("/toolhub/tools/{id}/rollback", post(toolhub::rollback_tool))
         .route("/toolhub/tools/{id}/install", post(toolhub::install_tool))
+        .route(
+            "/toolhub/tools/{id}/metrics",
+            get(crate::routes::toolhub_iterate::get_tool_metrics),
+        )
+        .route(
+            "/toolhub/tools/{id}/iterate",
+            post(crate::routes::toolhub_iterate::iterate_tool),
+        )
         .route("/toolhub/validate", post(toolhub::validate_tool))
         .route(
             "/projects/{id}/toolhub-policy",

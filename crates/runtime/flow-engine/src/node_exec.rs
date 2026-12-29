@@ -142,7 +142,9 @@ pub async fn run_node_attempt(
             )
             .await;
         }
-        NodeKind::Task { executor } if executor == "toolhub_bind" => {
+        NodeKind::Task { executor }
+            if executor == "toolhub_bind" || executor == "toolhub_load_existing" =>
+        {
             return crate::toolhub_publish::execute_toolhub_bind_node(
                 engine,
                 run,
@@ -159,6 +161,7 @@ pub async fn run_node_attempt(
     let exec_kind = match &node.kind {
         NodeKind::Task { executor } => executor.as_str(),
         NodeKind::Agent { .. } => "agent",
+        NodeKind::Discussion { .. } => "discussion",
         NodeKind::Join => "join",
         NodeKind::Approval { .. } | NodeKind::SubFlow { .. } => unreachable!(),
     };
@@ -451,48 +454,17 @@ pub async fn run_node_attempt(
         .await;
     }
 
-    let status = match out.gate_result.as_ref().map(|g| g.decision) {
-        Some(GateDecision::Fail) => NodeRunStatus::Failed,
-        _ => NodeRunStatus::Succeeded,
-    };
-    let err = if status == NodeRunStatus::Failed {
-        let msg = out.gate_result.as_ref().map(|g| g.reason.clone());
-        if let Some(ref m) = msg {
-            crate::phase_watchdog::record_node_failure_reason(
-                engine.storage(),
-                run.id,
-                &node.id,
-                attempt,
-                m,
-            )
-            .await;
-        }
-        msg
-    } else {
-        None
-    };
-
-    let outputs = if extra_sensitive_fields.is_empty() {
-        out.outputs
-    } else {
-        out.outputs
-            .into_iter()
-            .map(|(k, v)| {
-                (
-                    k,
-                    flow_domain::redact_named_fields(&v, &extra_sensitive_fields),
-                )
-            })
-            .collect()
-    };
-    Ok(SingleNodeOutcome {
-        status,
-        outputs,
-        promoted: scope.promoted_variables,
-        gate_result: out.gate_result,
-        usage: out.usage,
-        error: err,
+    Ok(crate::toolhub_metrics_hook::finalize_node_outcome(
+        engine.storage(),
+        run,
+        &node.id,
+        attempt,
+        exec_kind,
+        out,
+        scope.promoted_variables,
         artifacts_json,
         git_head_sha,
-    })
+        &extra_sensitive_fields,
+    )
+    .await)
 }

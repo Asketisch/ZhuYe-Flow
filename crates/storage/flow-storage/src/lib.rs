@@ -47,18 +47,19 @@ pub use repos::{
     NewInterventionParams, NewSandboxParams, NewSubflowInvocationParams, NewThreadedCommentParams,
     NewTriageIssueParams, NodeRunRow, NodeSteersRepo, NotificationBotRow, NotificationDeliveryRow,
     NotificationsRepo, OpsRepo, PmHandoffRepo, PmViewsRepo, PreviewsMrsRepo, PricingRepo,
-    ProjectJoinRequestRow, ProjectMemberRow, ProjectRow, ProjectsRepo, RepositoriesRepo,
-    RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow, RunCheckpointRow, RunControlFlags,
-    RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow, RunnerRow,
-    RunnerTaskRow, RunnersRepo, RunsRepo, RuntimeProfilesRepo, SandboxConsoleFrameRow,
+    ProjectJoinRequestRow, ProjectMemberRow, ProjectRow, ProjectsRepo, RecordToolInvocationParams,
+    RepositoriesRepo, RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow, RunCheckpointRow,
+    RunControlFlags, RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow,
+    RunnerRow, RunnerTaskRow, RunnersRepo, RunsRepo, RuntimeProfilesRepo, SandboxConsoleFrameRow,
     SandboxConsoleRepo, SandboxConsoleSessionRow, SandboxEventRow, SandboxEventsRepo,
     SandboxProfileRow, SandboxProfilesRepo, SandboxRow, SandboxRuntimeMeta, SandboxesRepo,
     ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo, SharedScheduleTaskRow,
     SharedScheduleVersionRow, SharedSchedulesRepo, SkillRow, SubflowInvocationRow,
-    SubflowInvocationsRepo, TeamRoomRow, TokensCredsRepo, ToolHubListFilter, ToolHubRepo,
-    ToolHubToolRow, ToolHubVersionRow, TriageRepo, UpsertExecutorConfigParams, UpsertToolHubParams,
-    UserGitCredRow, UserRow, UsersRepo, WebhookRow, WorkflowPinRow, WorkflowRevisionRow,
-    WorkflowRow, WorkflowsRepo, WorkspaceHandoffJobRow, WorkspaceOpRow, WorkspaceOpsRepo,
+    SubflowInvocationsRepo, TeamRoomRow, TokensCredsRepo, ToolHubFailureBrief, ToolHubListFilter,
+    ToolHubMetricsRepo, ToolHubMetricsSummary, ToolHubRepo, ToolHubToolRow, ToolHubVersionRow,
+    TriageRepo, UpsertExecutorConfigParams, UpsertToolHubParams, UserGitCredRow, UserRow,
+    UsersRepo, WebhookRow, WorkflowPinRow, WorkflowRevisionRow, WorkflowRow, WorkflowsRepo,
+    WorkspaceHandoffJobRow, WorkspaceOpRow, WorkspaceOpsRepo,
 };
 
 /// 存储层统一错误类型。
@@ -376,6 +377,10 @@ impl PgStorage {
 
     pub fn runtime_profiles(&self) -> RuntimeProfilesRepo {
         RuntimeProfilesRepo::new(self.pool.clone())
+    }
+
+    pub fn toolhub_metrics(&self) -> ToolHubMetricsRepo {
+        ToolHubMetricsRepo::new(self.pool.clone())
     }
 
     pub fn triage(&self) -> TriageRepo {

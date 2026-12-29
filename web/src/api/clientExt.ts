@@ -794,6 +794,36 @@ export const flowExtApi = {
       method: "POST",
       body: JSON.stringify({ project_id, key_override }),
     }),
+  getToolHubMetrics: (id: string) =>
+    apiFetch<{
+      tool_id: string;
+      tool_key: string;
+      total_invocations: number;
+      succeeded_invocations: number;
+      failed_invocations: number;
+      success_rate: number;
+      avg_duration_ms: number;
+      last_invoked_at?: string | null;
+      recent_failures: Array<{
+        tool_version: string;
+        run_id?: string | null;
+        node_id?: string | null;
+        duration_ms: number;
+        error_summary?: string | null;
+        invoked_at: string;
+      }>;
+    }>(`/toolhub/tools/${encodeURIComponent(id)}/metrics`),
+  iterateToolHubTool: (
+    id: string,
+    payload: { title?: string; problem_statement?: string; failure_evidence?: string },
+  ) =>
+    apiFetch<{
+      request: import("../types/flowExt").CapabilityRequestItem;
+      forge_run: RunRecord;
+    }>(`/toolhub/tools/${encodeURIComponent(id)}/iterate`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   validateToolHubSpec: (payload: {
     project_id?: string | null;
     spec?: import("../types/flowExt").ToolHubSpec;

@@ -355,6 +355,97 @@ export interface ScheduleExtItem {
   timeout_minutes: number;
   last_run_at?: string | null;
   next_run_at?: string | null;
+  check_script?: string | null;
+  ends_at?: string | null;
+  ended_at?: string | null;
+  end_reason?: string | null;
+  failure_streak?: number;
+  last_failure_kind?: string | null;
+  backoff_until?: string | null;
+  paused_reason?: string | null;
+}
+
+export interface ScheduleGuardUpdateReq {
+  check_script?: string | null;
+  ends_at?: string | null;
+  resume?: boolean;
+  reset_backoff?: boolean;
+}
+
+export interface ScheduleCompleteResp {
+  already_ended: boolean;
+  schedule: ScheduleExtItem;
+  cancelled_queued_runs: number;
+}
+
+export interface McpGatewayEventItem {
+  id: string;
+  actor_scope_key: string;
+  tool_name: string;
+  is_write: boolean;
+  outcome: string;
+  request_id?: string | null;
+  detail: string;
+  created_at: string;
+}
+
+export interface SuggestedPromptResp {
+  enabled: boolean;
+  suggestion: string | null;
+}
+
+export interface WorkflowPackageManifest {
+  schema_version: number;
+  format_version?: number;
+  min_app_version?: string | null;
+  workflow_key: string;
+  name: string;
+  created_at: string;
+  sha256: string;
+}
+
+export interface WorkflowPackage {
+  manifest: WorkflowPackageManifest;
+  canonical_toml: string;
+}
+
+export interface PackageLinkRequirement {
+  kind: string;
+  key: string;
+  node_id?: string | null;
+  needs_link: boolean;
+}
+
+export interface WorkflowPackageStageReport {
+  manifest: WorkflowPackageManifest;
+  node_count: number;
+  node_ids: string[];
+  needs_link: PackageLinkRequirement[];
+  has_shell_or_http: boolean;
+  schedules_paused_by_default: boolean;
+}
+
+export interface WorkflowPackageImportResp {
+  workflow: { id: string; key: string; name: string };
+  sha256: string;
+  schema_version: number;
+  format_version?: number;
+  schedules_paused_by_default?: boolean;
+}
+
+export interface SchemaCompatReport {
+  unknown_future_versions: string[];
+  pending_migrations: string[];
+  applied_count: number;
+  expected_latest_version: string;
+  safe_mode_required: boolean;
+}
+
+export interface SchemaCompatResp {
+  status: "ok" | "upgrade_required" | "unavailable" | string;
+  safe_mode_required: boolean;
+  report?: SchemaCompatReport;
+  error?: string;
 }
 
 export interface ScheduleExecutionItem {

@@ -2,10 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { flowApi } from "../api/client";
 import { flowExtApi } from "../api/clientExt";
 import { ClaimFunnelCard } from "../components/ops/ClaimFunnelCard";
+import { McpEventsPanel } from "../components/ops/McpEventsPanel";
+import { ScheduleGuardModal } from "../components/ops/ScheduleGuardModal";
 import { DiffViewer } from "../components/ui/DiffViewer";
 import { IconCheck, IconClock, IconCopy, IconPlay, IconPlus, IconTrash } from "../components/ui/Icons";
 import { RichMarkdown } from "../components/ui/RichMarkdown";
 import { useUiFeedback } from "../components/ui/ToastProvider";
+import type { I18nDict } from "../i18n/translations";
 import { parseNaturalSchedule } from "../utils/cronNaturalParser";
 import type { WorkflowRecord } from "../types/flow";
 import type {
@@ -22,13 +25,15 @@ import type {
 } from "../types/flowExt";
 
 interface Props {
+  dict: I18nDict;
   activeProjectId: string | null;
   workflows: WorkflowRecord[];
 }
 
-export function OpsCenterPage({ activeProjectId, workflows }: Props) {
+export function OpsCenterPage({ dict, activeProjectId, workflows }: Props) {
   const ui = useUiFeedback();
-  const [tab, setTab] = useState<"runners" | "bots" | "schedules" | "evolution">("runners");
+  const [tab, setTab] = useState<"runners" | "bots" | "schedules" | "mcp_events" | "evolution">("runners");
+  const [guardSchedule, setGuardSchedule] = useState<ScheduleExtItem | null>(null);
 
   // Runners
   const [runners, setRunners] = useState<RunnerItem[]>([]);
@@ -184,6 +189,9 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
         </button>
         <button className={`zf-btn ${tab === "schedules" ? "zf-btn-primary" : ""}`} onClick={() => setTab("schedules")}>
           AI 定时调度 ({extSchedules.length})
+        </button>
+        <button className={`zf-btn ${tab === "mcp_events" ? "zf-btn-primary" : ""}`} onClick={() => setTab("mcp_events")}>
+          {dict.mcpEventsTab}
         </button>
         <button className={`zf-btn ${tab === "evolution" ? "zf-btn-primary" : ""}`} onClick={() => setTab("evolution")}>
           RSI 自我进化 ({proposals.length})
@@ -717,12 +725,37 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
             <strong>项目扩展定时任务列表 ({extSchedules.length})</strong>
             {extSchedules.map((sc) => (
               <div key={sc.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid var(--border-subtle)", padding: "0.45rem 0", flexWrap: "wrap", gap: 8 }}>
-                <div>
-                  <strong>{sc.name}</strong> <code style={{ fontFamily: "var(--font-mono)" }}>{sc.cron_expr}</code>{" "}
-                  <span className="zf-badge">{sc.task_mode}</span>{" "}
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                  <strong>{sc.name}</strong> <code style={{ fontFamily: "var(--font-mono)" }}>{sc.cron_expr}</code>
+                  <span className="zf-badge">{sc.task_mode}</span>
                   <span className="zf-badge">{sc.enabled ? "启用" : "停用"}</span>
+                  {sc.ended_at && (
+                    <span className="zf-badge" style={{ color: "var(--status-failed)", borderColor: "var(--status-failed)" }}>
+                      {dict.schedEndedBadge}: {sc.end_reason || "ended"}
+                    </span>
+                  )}
+                  {(sc.failure_streak ?? 0) > 0 && (
+                    <span className="zf-badge" style={{ color: "var(--status-warning)", borderColor: "var(--status-warning)" }}>
+                      {dict.schedStreakBadge}: {sc.failure_streak}
+                    </span>
+                  )}
+                  {sc.backoff_until && (
+                    <span className="zf-badge">
+                      {dict.schedBackoffBadge}: {new Date(sc.backoff_until).toLocaleString()}
+                    </span>
+                  )}
+                  {sc.check_script && (
+                    <span className="zf-badge" style={{ fontFamily: "var(--font-mono)" }}>
+                      check:{sc.check_script}
+                    </span>
+                  )}
+                  {sc.ends_at && !sc.ended_at && (
+                    <span style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                      ends_at: {new Date(sc.ends_at).toLocaleString()}
+                    </span>
+                  )}
                   {sc.next_run_at && (
-                    <span style={{ fontSize: "0.74rem", color: "var(--text-muted)", marginLeft: 8 }}>
+                    <span style={{ fontSize: "0.74rem", color: "var(--text-muted)" }}>
                       下次: {new Date(sc.next_run_at).toLocaleString()}
                     </span>
                   )}
@@ -732,6 +765,9 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
                     <>
                       <button className="zf-btn zf-btn-primary" style={{ fontSize: "0.75rem" }} onClick={() => void flowExtApi.runScheduleExtNow(activeProjectId, sc.id).then(() => { setSelectedSchedId(sc.id); ui.success("已立即执行"); return loadAll(); }).catch((e) => ui.error(String(e)))}>
                         <IconPlay size={12} /> 立即执行
+                      </button>
+                      <button className="zf-btn" style={{ fontSize: "0.75rem" }} onClick={() => setGuardSchedule(sc)}>
+                        {dict.schedGuardBtn}
                       </button>
                       <button className="zf-btn" style={{ fontSize: "0.75rem" }} onClick={() => void flowApi.toggleSchedule(activeProjectId, sc.id, !sc.enabled).then(loadAll).catch((e) => ui.error(String(e)))}>
                         {sc.enabled ? "停用" : "启用"}
@@ -767,8 +803,21 @@ export function OpsCenterPage({ activeProjectId, workflows }: Props) {
               </div>
             )}
           </div>
+
+          {guardSchedule && activeProjectId && (
+            <ScheduleGuardModal
+              dict={dict}
+              projectId={activeProjectId}
+              schedule={guardSchedule}
+              onClose={() => setGuardSchedule(null)}
+              onUpdated={() => void loadAll()}
+            />
+          )}
         </div>
       )}
+
+      {/* 3b. MCP GATEWAY AUDIT EVENTS */}
+      {tab === "mcp_events" && <McpEventsPanel dict={dict} />}
 
       {/* 4. RSI SELF-EVOLUTION WORKBENCH */}
       {tab === "evolution" && (

@@ -1,19 +1,14 @@
 #![deny(warnings)]
-//! Worker 后置闭环处理：Run 自动质量评估、企微/飞书/钉钉通知推送与 AI 定时任务执行。
+//! Worker 后置闭环处理：Run 自动质量评估与企微/飞书/钉钉通知推送。
 
-use std::collections::BTreeMap;
-
-use chrono::Utc;
 use flow_domain::{
     NotifyTemplateVars, RunEvalInput, build_channel_payload, compute_run_evaluation,
     hmac_sha256_hex, render_notification_text,
 };
 use flow_engine::{EngineOutcome, WorkflowEngine};
-use flow_harness::{HarnessInvocation, MemoryGateSink};
 use flow_protocol::{CredentialScope, NodeRunStatus, RunStatus};
-use flow_storage::{RunRow, ScheduleExtRow};
+use flow_storage::RunRow;
 use serde_json::json;
-use tokio::sync::mpsc;
 use uuid::Uuid;
 
 /// 在 Run 完成/挂起/失败后自动执行造工具联动唤醒、生成六维度评估报告并推送绑定的通知机器人。
@@ -30,6 +25,31 @@ pub async fn handle_post_run(engine: &WorkflowEngine, run: &RunRow, outcome: &En
     ) && let Err(err) = compute_and_save_run_eval(engine, run.id, run.project_id, outcome).await
     {
         tracing::warn!(run_id = %run.id, error = %err, "计算 Run 自动评估报告失败");
+    }
+
+    if let Some(sched_id) = run
+        .variables
+        .get("_schedule_id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok())
+    {
+        match outcome.status {
+            RunStatus::Succeeded => {
+                crate::schedule_guard::record_schedule_success(engine, sched_id).await;
+            }
+            RunStatus::Failed => {
+                if let Ok(Some(sched)) = engine
+                    .storage()
+                    .schedules_ext()
+                    .get_extended_schedule(sched_id)
+                    .await
+                {
+                    let err_text = outcome.error.as_deref().unwrap_or("工作流定时执行失败");
+                    crate::schedule_guard::record_schedule_failure(engine, &sched, err_text).await;
+                }
+            }
+            _ => {}
+        }
     }
 
     let event_type = match outcome.status {
@@ -321,175 +341,5 @@ async fn dispatch_run_notifications(
                     .await;
             }
         }
-    }
-}
-
-/// 调度到期的扩展定时任务（同时支持 `workflow` 与 `ai_prompt` 免工作流直达模式）。
-pub async fn run_due_schedules_ext(engine: &WorkflowEngine) {
-    let storage = engine.storage();
-    for _ in 0..50 {
-        let claimed = storage
-            .schedules_ext()
-            .claim_next_due_schedule(|expr| {
-                crate::cron::next_cron_occurrence(expr, Utc::now())
-                    .unwrap_or_else(|_| Utc::now() + chrono::Duration::hours(1))
-            })
-            .await;
-        match claimed {
-            Ok(Some(sched)) => execute_single_schedule(engine, &sched).await,
-            Ok(None) => break,
-            Err(err) => {
-                tracing::warn!(error = %err, "原子认领到期定时任务失败");
-                break;
-            }
-        }
-    }
-}
-
-async fn execute_single_schedule(engine: &WorkflowEngine, sched: &ScheduleExtRow) {
-    let storage = engine.storage();
-    if sched.task_mode == "ai_prompt" {
-        let executor_id = sched
-            .assistant_executor
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("mock");
-        let Ok(harness) = engine.config().harnesses.get(executor_id) else {
-            let _ = storage
-                .schedules_ext()
-                .record_execution(
-                    sched.id,
-                    sched.project_id,
-                    None,
-                    "ai_prompt",
-                    "failed",
-                    "执行器未就绪",
-                    "",
-                    "none",
-                )
-                .await;
-            return;
-        };
-        let scratch =
-            std::env::temp_dir().join(format!("zf_sched_{}_{}", sched.id, Uuid::new_v4().simple()));
-        let _ = tokio::fs::create_dir_all(&scratch).await;
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let (tx, _rx) = mpsc::channel(32);
-        let inv = HarnessInvocation {
-            run_id: sched.id,
-            node_id: "ai_schedule".to_string(),
-            role: None,
-            prompt: sched.prompt_template.clone(),
-            model: sched.assistant_model.clone(),
-            effort: None,
-            resume_session_id: None,
-            extra_args: vec![],
-            readonly: true,
-            workspace_dir: scratch.clone(),
-            scratch_dir: scratch.clone(),
-            skills: vec![],
-            rules: vec![],
-            allowed_tools: vec![],
-            denied_tools: vec![],
-            enabled_plugins: vec![],
-            disabled_plugins: vec![],
-            mcp_servers: vec![],
-            toolhub_tools: vec![],
-            toolhub_catalog: vec![],
-            allow_dynamic_tool_request: false,
-            allow_dynamic_subflow: false,
-            allowed_subflows: vec![],
-            artifact_root_dir: None,
-            docker_container: None,
-            env: BTreeMap::new(),
-            workflow_vars: BTreeMap::new(),
-            event_tx: tx,
-            gate_sink: std::sync::Arc::new(MemoryGateSink::new()),
-            capability_sink: None,
-            subflow_sink: None,
-            cancel: cancel.clone(),
-        };
-        let timeout =
-            std::time::Duration::from_secs(sched.timeout_minutes.clamp(1, 1440) as u64 * 60);
-        let exec_res = match tokio::time::timeout(timeout, harness.execute(inv)).await {
-            Ok(res) => res,
-            Err(_) => {
-                cancel.cancel();
-                Err(flow_harness::HarnessError::Execution(format!(
-                    "AI 定时任务执行超时（{} 分钟）",
-                    sched.timeout_minutes.clamp(1, 1440)
-                )))
-            }
-        };
-        let _ = tokio::fs::remove_dir_all(&scratch).await;
-        match exec_res {
-            Ok(out) => {
-                let summary: String = out.final_output.chars().take(160).collect();
-                let _ = storage
-                    .schedules_ext()
-                    .record_execution(
-                        sched.id,
-                        sched.project_id,
-                        None,
-                        "ai_prompt",
-                        "succeeded",
-                        &summary,
-                        &out.final_output,
-                        "none",
-                    )
-                    .await;
-            }
-            Err(err) => {
-                let _ = storage
-                    .schedules_ext()
-                    .record_execution(
-                        sched.id,
-                        sched.project_id,
-                        None,
-                        "ai_prompt",
-                        "failed",
-                        &err.to_string(),
-                        "",
-                        "none",
-                    )
-                    .await;
-            }
-        }
-        return;
-    }
-
-    if let Ok(Some(wf)) = storage.workflows().get_by_id(sched.workflow_id).await
-        && let Ok(run) = flow_storage::run_launch::launch_run(
-            storage,
-            flow_storage::run_launch::LaunchRequest {
-                workflow: wf,
-                inputs: sched.default_inputs.clone(),
-                variables: serde_json::json!({ "_unattended": true }),
-                parent_run_id: None,
-                triggered_by: None,
-                preflight_user: None,
-                available_harnesses: None,
-                repository_id: None,
-                base_branch: None,
-                work_branch: None,
-                issue_id: None,
-                sandbox_overrides: None,
-            },
-        )
-        .await
-    {
-        let _ = storage
-            .schedules_ext()
-            .record_execution(
-                sched.id,
-                sched.project_id,
-                Some(run.id),
-                "workflow",
-                "running",
-                "已派发定时工作流 Run",
-                "",
-                "none",
-            )
-            .await;
     }
 }

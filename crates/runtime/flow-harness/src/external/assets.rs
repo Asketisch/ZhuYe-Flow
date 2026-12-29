@@ -210,6 +210,14 @@ pub fn materialize_cli_assets(
                 }
             }
         }
+        let (lock_hashes, _compat_issues) = crate::external::cli_compat::compute_skill_dir_lock(
+            &isolated_home.join(".agents/skills"),
+        );
+        if !lock_hashes.is_empty()
+            && let Ok(lock_json) = serde_json::to_vec_pretty(&lock_hashes)
+        {
+            let _ = std::fs::write(isolated_home.join(".agents/skills-lock.json"), lock_json);
+        }
     }
 
     let mut sections = Vec::new();

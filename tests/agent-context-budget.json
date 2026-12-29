@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "description": "提示词与工具 Schema 字节预算棘轮上限（CI 阻断无意上下文膨胀；如确需上调请在 PR 说明理由）。",
+  "limits": {
+    "mcp_gateway_rs_bytes": 24000,
+    "mcp_tools_ext_rs_bytes": 28000,
+    "flow_gate_mcp_main_bytes": 20000
+  }
+}

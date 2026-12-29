@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { clearStoredSession, flowApi } from "./api/client";
 import { flowExtApi } from "./api/clientExt";
+import type { SchemaCompatResp } from "./types/flowExt";
 import { subscribeProjectEvents } from "./api/projectEvents";
 import { CommandPalette } from "./components/CommandPalette";
 import { NeedsYouTray } from "./components/NeedsYouTray";
@@ -106,6 +107,8 @@ export function App() {
     nonce: number;
   } | null>(null);
   const [projectEventSeq, setProjectEventSeq] = useState(0);
+  const [schemaCompat, setSchemaCompat] = useState<SchemaCompatResp | null>(null);
+  const [schemaBannerDismissed, setSchemaBannerDismissed] = useState(false);
 
   const dict = getDict(locale);
 
@@ -281,6 +284,22 @@ export function App() {
       void refreshAll(activeProjectId);
     }
   }, [activeProjectId, user]);
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    void flowExtApi
+      .getSchemaCompat()
+      .then((res) => {
+        if (!cancelled) setSchemaCompat(res);
+      })
+      .catch(() => {
+        // 兼容探针异常时不阻塞正常界面初始化
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   // 后台轻轮询：保持审批角标与活跃运行状态实时可见
   useEffect(() => {
@@ -629,6 +648,35 @@ export function App() {
         </header>
 
         <main style={{ padding: "1.05rem", maxWidth: 1520, width: "100%", margin: "0 auto", minWidth: 0 }}>
+          {schemaCompat?.safe_mode_required && !schemaBannerDismissed && (
+            <div
+              className="zf-card"
+              role="alert"
+              style={{
+                marginBottom: "0.9rem",
+                borderColor: "var(--status-failed)",
+                background: "var(--bg-subtle)",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: "0.75rem",
+                flexWrap: "wrap",
+              }}
+            >
+              <div style={{ fontSize: "0.82rem", display: "grid", gap: 4 }}>
+                <strong style={{ color: "var(--status-failed)" }}>{dict.schemaSafeModeTitle}</strong>
+                <span style={{ color: "var(--text-muted)" }}>
+                  {dict.schemaSafeModeDesc}{" "}
+                  <code style={{ fontFamily: "var(--font-mono)" }}>
+                    {(schemaCompat.report?.unknown_future_versions ?? []).join(", ") || "unknown"}
+                  </code>
+                </span>
+              </div>
+              <button className="zf-btn" onClick={() => setSchemaBannerDismissed(true)}>
+                {dict.schemaDismiss}
+              </button>
+            </div>
+          )}
           {tab === "workbench" && (
             <WorkbenchPage
               dict={dict}
@@ -751,7 +799,7 @@ export function App() {
             />
           )}
           {tab === "ops" && (
-            <OpsCenterPage activeProjectId={activeProjectId} workflows={workflows} />
+            <OpsCenterPage dict={dict} activeProjectId={activeProjectId} workflows={workflows} />
           )}
           {tab === "admin" && (
             <CatalogVaultPage

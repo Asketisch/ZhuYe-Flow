@@ -1,4 +1,4 @@
-import { apiFetch } from "./client";
+import { apiFetch, apiFetchAllowStatus } from "./client";
 import type {
   ApprovalRecord,
   JumpTargetCandidate,
@@ -1013,4 +1013,59 @@ export const flowExtApi = {
     apiFetch<import("../types/flow").SandboxRecord>(`/sandboxes/${encodeURIComponent(id)}/detach`, {
       method: "POST",
     }),
+
+  // 定时任务守卫与熔断控制
+  updateScheduleGuard: (
+    projectId: string,
+    scheduleId: string,
+    payload: import("../types/flowExt").ScheduleGuardUpdateReq,
+  ) =>
+    apiFetch<ScheduleExtItem>(`/projects/${projectId}/schedules/${scheduleId}/guard`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  completeSchedule: (projectId: string, scheduleId: string) =>
+    apiFetch<import("../types/flowExt").ScheduleCompleteResp>(
+      `/projects/${projectId}/schedules/${scheduleId}/complete`,
+      { method: "POST" },
+    ),
+
+  // MCP 网关审计事件
+  listMcpEvents: (limit = 100) =>
+    apiFetch<{ items: import("../types/flowExt").McpGatewayEventItem[] }>(
+      `/mcp/events?limit=${encodeURIComponent(String(limit))}`,
+    ),
+
+  // 工作流包导出、只读暂存预检与确认导入
+  exportWorkflowPackage: (workflowId: string) =>
+    apiFetch<import("../types/flowExt").WorkflowPackage>(`/workflows/${workflowId}/export-package`),
+  stageWorkflowPackage: (
+    projectId: string,
+    pkg: import("../types/flowExt").WorkflowPackage,
+  ) =>
+    apiFetch<import("../types/flowExt").WorkflowPackageStageReport>(
+      `/projects/${projectId}/workflows/packages/stage`,
+      { method: "POST", body: JSON.stringify(pkg) },
+    ),
+  importWorkflowPackage: (
+    projectId: string,
+    pkg: import("../types/flowExt").WorkflowPackage,
+  ) =>
+    apiFetch<import("../types/flowExt").WorkflowPackageImportResp>(
+      `/projects/${projectId}/workflows/import-package`,
+      { method: "POST", body: JSON.stringify(pkg) },
+    ),
+
+  // 对话工作台下一步输入建议
+  getSuggestedPrompt: (sessionId: string) =>
+    apiFetch<import("../types/flowExt").SuggestedPromptResp>(
+      `/assistant/sessions/${sessionId}/suggested-prompt`,
+    ),
+
+  // 数据库 Schema 兼容性只读探针（允许 503 安全模式 JSON 响应）
+  getSchemaCompat: () =>
+    apiFetchAllowStatus<import("../types/flowExt").SchemaCompatResp>(
+      "/system/schema-compat",
+      [503],
+    ),
 };

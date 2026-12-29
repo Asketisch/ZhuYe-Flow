@@ -18,6 +18,7 @@ pub mod handoff_jobs;
 pub mod issues;
 pub mod knowledge;
 pub mod manager_interventions;
+pub mod mcp_receipts;
 pub mod node_runs;
 pub mod node_steers;
 pub mod notifications;
@@ -44,6 +45,7 @@ pub mod sandboxes;
 pub mod sandboxes_ext;
 mod sandboxes_tasks;
 pub mod sandboxes_tier;
+pub mod schedule_guards;
 pub mod schedules_ext;
 pub mod shared_schedules;
 pub mod subflow_invocations;
@@ -91,6 +93,7 @@ pub use knowledge::{KnowledgeConnectorRow, KnowledgeRepo, KnowledgeUsageRow};
 pub use manager_interventions::{
     CompleteDecisionParams, ManagerInterventionRow, ManagerInterventionsRepo, NewInterventionParams,
 };
+pub use mcp_receipts::{McpClaimResult, McpGatewayEventRow, McpReceiptRow, McpReceiptsRepo};
 pub use node_runs::{NodeRunRow, RunEventRow};
 pub use node_steers::NodeSteersRepo;
 pub use notifications::{
@@ -118,6 +121,7 @@ pub use sandboxes_ext::SandboxRuntimeMeta;
 pub use sandboxes_tier::{
     SandboxTierCounts, SandboxTierStateRow, SandboxesTierRepo, UpdateSandboxTierParams,
 };
+pub use schedule_guards::ScheduleGuardUpdate;
 pub use schedules_ext::{ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo};
 pub use shared_schedules::{SharedScheduleTaskRow, SharedScheduleVersionRow, SharedSchedulesRepo};
 pub use subflow_invocations::{

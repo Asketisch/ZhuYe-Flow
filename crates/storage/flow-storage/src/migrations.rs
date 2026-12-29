@@ -129,4 +129,8 @@ pub(crate) const MIGRATIONS: &[(&str, &str)] = &[
         "032_sandbox_tiered_snapshots",
         include_str!("../../../../migrations/032_sandbox_tiered_snapshots.sql"),
     ),
+    (
+        "033_schedule_guards_and_mcp_idempotency",
+        include_str!("../../../../migrations/033_schedule_guards_and_mcp_idempotency.sql"),
+    ),
 ];

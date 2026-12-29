@@ -6,6 +6,7 @@
 //! 精准提取 `session_id` / 用量统计，并执行角色 `session_start`/`stop` 钩子与门禁回收。
 
 pub mod assets;
+pub mod cli_compat;
 pub mod custom;
 pub mod parsers;
 pub mod provider_extra;
@@ -116,6 +117,8 @@ where
     if inv.cancel.is_cancelled() {
         return Err(HarnessError::Cancelled);
     }
+
+    cli_compat::ensure_cli_not_blocked(provider_id, bin).await?;
 
     // 执行角色级 session_start 生命周期钩子（失败即阻断启动）
     crate::hook_runner::run_role_hooks(&inv, "session_start", &[]).await?;

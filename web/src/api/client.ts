@@ -197,6 +197,43 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   return resp.json() as Promise<T>;
 }
 
+/** 允许特定非 2xx 状态码（如安全模式探针 503）正常解析 JSON 响应体，统一复用 401 刷新逻辑。 */
+export async function apiFetchAllowStatus<T>(
+  path: string,
+  allowStatuses: number[],
+  init: RequestInit = {},
+): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (!headers.has("Content-Type") && init.body) {
+    headers.set("Content-Type", "application/json");
+  }
+  let resp = await fetch(`/api/v1${path}`, {
+    ...init,
+    headers,
+    credentials: "same-origin",
+  });
+  if (resp.status === 401 && !path.startsWith("/auth/")) {
+    const rResp = await fetch("/api/v1/auth/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({}),
+    });
+    if (rResp.ok) {
+      resp = await fetch(`/api/v1${path}`, {
+        ...init,
+        headers,
+        credentials: "same-origin",
+      });
+    }
+  }
+  if (!resp.ok && !allowStatuses.includes(resp.status)) {
+    const err = await resp.json().catch(() => ({ error: resp.statusText }));
+    throw new Error(err.error || resp.statusText);
+  }
+  return resp.json() as Promise<T>;
+}
+
 /** 复用统一 401 刷新逻辑读取纯文本响应（如产物预览）。 */
 export async function apiFetchText(path: string, init: RequestInit = {}): Promise<string> {
   const resp = await apiFetchRaw(path, init);

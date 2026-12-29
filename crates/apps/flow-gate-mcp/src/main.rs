@@ -138,6 +138,28 @@ fn parse_gate_args(args: &Value) -> Result<GateResult, String> {
     })
 }
 
+/// 若模型声明 `fail` 但理由为空或明显矛盾，要求其在当前回合核对步骤回执后再提交。
+fn validate_fail_reason_not_contradictory(gate: &GateResult) -> Result<(), String> {
+    if gate.decision != GateDecision::Fail {
+        return Ok(());
+    }
+    let reason = gate.reason.trim();
+    if reason.is_empty() {
+        return Err("check-your-reason: decision=fail 必须填写具体失败原因".to_string());
+    }
+    let lower = reason.to_ascii_lowercase();
+    let looks_success = matches!(
+        lower.as_str(),
+        "ok" | "pass" | "passed" | "success" | "succeeded" | "all passed" | "no issues"
+    ) || matches!(reason, "通过" | "全部通过" | "已完成" | "无问题");
+    if looks_success {
+        return Err(
+            "check-your-reason: 你提交了 decision=fail，但 reason 显示任务已通过；请核对真实工具输出后再决定 pass 或补充具体失败证据".to_string(),
+        );
+    }
+    Ok(())
+}
+
 fn tools_list_payload(
     include_manager_tool: bool,
     has_catalog: bool,
@@ -271,9 +293,10 @@ fn handle_jsonrpc_request(
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             match name {
-                "submit_gate_result" => match parse_gate_args(&args)
-                    .and_then(|g| write_json_atomic(output_file, &g).map(|()| g))
-                {
+                "submit_gate_result" => match parse_gate_args(&args).and_then(|g| {
+                    validate_fail_reason_not_contradictory(&g)?;
+                    write_json_atomic(output_file, &g).map(|()| g)
+                }) {
                     Ok(gate) => Ok(json!({
                         "content": [{ "type": "text", "text": serde_json::to_string(&gate).unwrap_or_default() }],
                         "isError": false

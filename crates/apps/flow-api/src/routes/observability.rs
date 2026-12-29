@@ -123,3 +123,38 @@ pub async fn metrics(State(state): State<AppState>) -> Response {
     )
         .into_response()
 }
+
+/// 只读探测数据库 Schema 兼容性（若数据库高于当前二进制认知，返回 503 并提示 `safe_mode_required`）。
+pub async fn schema_compat(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
+    match state.storage.check_schema_compat().await {
+        Ok(report) if report.safe_mode_required => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "status": "upgrade_required",
+                "safe_mode_required": true,
+                "report": report,
+            })),
+        ),
+        Ok(report) => (
+            StatusCode::OK,
+            Json(json!({
+                "status": "ok",
+                "safe_mode_required": false,
+                "report": report,
+            })),
+        ),
+        Err(err) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "status": "unavailable",
+                "safe_mode_required": false,
+                "error": err.to_string(),
+            })),
+        ),
+    }
+}
+
+/// 挂载 Schema 兼容性探针路由到 `/api/v1`。
+pub fn mount_schema_compat_route(router: axum::Router<AppState>) -> axum::Router<AppState> {
+    router.route("/system/schema-compat", axum::routing::get(schema_compat))
+}

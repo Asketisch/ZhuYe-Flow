@@ -28,12 +28,20 @@ pub struct ScheduleExtRow {
     pub source_shared_id: Option<Uuid>,
     pub last_run_at: Option<DateTime<Utc>>,
     pub next_run_at: Option<DateTime<Utc>>,
+    pub check_script: Option<String>,
+    pub ends_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub end_reason: Option<String>,
+    pub failure_streak: i32,
+    pub last_failure_kind: Option<String>,
+    pub backoff_until: Option<DateTime<Utc>>,
+    pub paused_reason: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
 impl ScheduleExtRow {
-    fn from_row(r: &Row) -> Self {
+    pub(crate) fn from_row(r: &Row) -> Self {
         Self {
             id: r.get("id"),
             project_id: r.get("project_id"),
@@ -52,6 +60,14 @@ impl ScheduleExtRow {
             source_shared_id: r.get("source_shared_id"),
             last_run_at: r.get("last_run_at"),
             next_run_at: r.get("next_run_at"),
+            check_script: r.get("check_script"),
+            ends_at: r.get("ends_at"),
+            ended_at: r.get("ended_at"),
+            end_reason: r.get("end_reason"),
+            failure_streak: r.get("failure_streak"),
+            last_failure_kind: r.get("last_failure_kind"),
+            backoff_until: r.get("backoff_until"),
+            paused_reason: r.get("paused_reason"),
             created_at: r.get("created_at"),
             updated_at: r.get("updated_at"),
         }
@@ -81,6 +97,10 @@ pub struct SchedulesExtRepo {
 impl SchedulesExtRepo {
     pub fn new(pool: Pool) -> Self {
         Self { pool }
+    }
+
+    pub(crate) fn pool(&self) -> &Pool {
+        &self.pool
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -302,7 +322,11 @@ impl SchedulesExtRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let rows = client
             .query(
-                "SELECT * FROM schedules WHERE enabled = TRUE AND (next_run_at IS NULL OR next_run_at <= NOW()) ORDER BY next_run_at ASC NULLS FIRST LIMIT 50",
+                "SELECT * FROM schedules \
+                 WHERE enabled = TRUE AND ended_at IS NULL \
+                   AND (backoff_until IS NULL OR backoff_until <= NOW()) \
+                   AND (next_run_at IS NULL OR next_run_at <= NOW()) \
+                 ORDER BY next_run_at ASC NULLS FIRST LIMIT 50",
                 &[],
             )
             .await
@@ -329,7 +353,10 @@ impl SchedulesExtRepo {
             .map_err(|e| StorageError::Backend(e.to_string()))?;
         let pick = tx
             .query_opt(
-                "SELECT * FROM schedules WHERE enabled = TRUE AND (next_run_at IS NULL OR next_run_at <= NOW()) \
+                "SELECT * FROM schedules \
+                 WHERE enabled = TRUE AND ended_at IS NULL \
+                   AND (backoff_until IS NULL OR backoff_until <= NOW()) \
+                   AND (next_run_at IS NULL OR next_run_at <= NOW()) \
                  ORDER BY next_run_at ASC NULLS FIRST LIMIT 1 FOR UPDATE SKIP LOCKED",
                 &[],
             )

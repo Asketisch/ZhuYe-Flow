@@ -1629,6 +1629,7 @@ dependencies = [
  "sanitize",
  "serde",
  "serde_json",
+ "sha2",
  "skills",
  "subagent",
  "tempfile",

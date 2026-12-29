@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "comment": "已知存在协议回归或启动崩溃的外部 Agent CLI 版本黑名单（按 provider id -> 版本前缀或精确版本号列表）。应急放行可设置 ZHUYE_FLOW_ALLOW_BLOCKED_CLI=1。",
+  "blocked": {
+    "claude-code": [],
+    "codex": [],
+    "cursor": [],
+    "opencode": [],
+    "gemini-cli": [],
+    "kimi-code": [],
+    "copilot": [],
+    "acp": []
+  }
+}

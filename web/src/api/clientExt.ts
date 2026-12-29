@@ -973,4 +973,44 @@ export const flowExtApi = {
     apiFetch<{ deleted: boolean }>(`/runtime-profiles/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
+  getSandboxTierStats: (projectId?: string) =>
+    apiFetch<{
+      counts: {
+        hot_count: number;
+        frozen_count: number;
+        snapshot_count: number;
+        detached_count: number;
+        total_snapshot_bytes: number;
+        avg_wake_latency_ms: number;
+      };
+      headroom: {
+        total_ram_mb: number;
+        available_ram_mb: number;
+        used_ratio: number;
+        psi_mem_some_avg10: number;
+        psi_mem_full_avg10: number;
+        zswap_available: boolean;
+        runsc_available: boolean;
+        hot_count: number;
+        frozen_count: number;
+        snapshot_count: number;
+        detached_count: number;
+      };
+    }>(`/sandboxes/tier-stats${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`),
+  freezeSandbox: (id: string) =>
+    apiFetch<import("../types/flow").SandboxRecord>(`/sandboxes/${encodeURIComponent(id)}/freeze`, {
+      method: "POST",
+    }),
+  snapshotSandbox: (id: string) =>
+    apiFetch<import("../types/flow").SandboxRecord>(`/sandboxes/${encodeURIComponent(id)}/snapshot`, {
+      method: "POST",
+    }),
+  wakeSandbox: (id: string) =>
+    apiFetch<import("../types/flow").SandboxRecord>(`/sandboxes/${encodeURIComponent(id)}/wake`, {
+      method: "POST",
+    }),
+  detachSandbox: (id: string) =>
+    apiFetch<import("../types/flow").SandboxRecord>(`/sandboxes/${encodeURIComponent(id)}/detach`, {
+      method: "POST",
+    }),
 };

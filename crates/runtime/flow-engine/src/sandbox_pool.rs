@@ -126,39 +126,40 @@ impl RunSandboxPool {
         )
         .await?;
 
-        let (container_name, resolved_image) = if driver == SandboxDriver::Docker {
-            let run8 = &self.run_id.simple().to_string()[..8];
-            let hash8 = &eff_hash[..eff_hash.len().min(8)];
-            let cname = format!("zf-sbx-n-{run8}-{hash8}");
-            let img = resolve_docker_image(explicit_image).await;
-            ensure_docker_container(
-                &cname,
-                self.base_sandbox.sandbox_id,
-                &img,
-                &self.workspace_base,
-                &self.workspace_dir,
-                &eff_spec,
-            )
-            .await?;
-            self.aux_containers.lock().await.push(cname.clone());
-            emit_flow_event(
-                &self.storage,
-                self.run_id,
-                Some(&node.id),
-                FlowEventCategory::Control,
-                "sandbox.node_slot_provisioned",
-                json!({
-                    "container_name": cname,
-                    "image": img,
-                    "spec_hash": eff_hash,
-                    "driver": driver.as_str(),
-                }),
-            )
-            .await;
-            (Some(cname), Some(img))
-        } else {
-            (None, explicit_image.map(ToString::to_string))
-        };
+        let (container_name, resolved_image) =
+            if matches!(driver, SandboxDriver::Docker | SandboxDriver::Gvisor) {
+                let run8 = &self.run_id.simple().to_string()[..8];
+                let hash8 = &eff_hash[..eff_hash.len().min(8)];
+                let cname = format!("zf-sbx-n-{run8}-{hash8}");
+                let img = resolve_docker_image(explicit_image).await;
+                ensure_docker_container(
+                    &cname,
+                    self.base_sandbox.sandbox_id,
+                    &img,
+                    &self.workspace_base,
+                    &self.workspace_dir,
+                    &eff_spec,
+                )
+                .await?;
+                self.aux_containers.lock().await.push(cname.clone());
+                emit_flow_event(
+                    &self.storage,
+                    self.run_id,
+                    Some(&node.id),
+                    FlowEventCategory::Control,
+                    "sandbox.node_slot_provisioned",
+                    json!({
+                        "container_name": cname,
+                        "image": img,
+                        "spec_hash": eff_hash,
+                        "driver": driver.as_str(),
+                    }),
+                )
+                .await;
+                (Some(cname), Some(img))
+            } else {
+                (None, explicit_image.map(ToString::to_string))
+            };
 
         let slot = ActiveSandbox {
             sandbox_id: self.base_sandbox.sandbox_id,

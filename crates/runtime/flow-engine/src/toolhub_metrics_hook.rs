@@ -31,8 +31,7 @@ pub(crate) async fn persist_council_and_collect_prev_cases(
         .target_tool_key
         .as_deref()
         .and_then(|k| snapshot.toolhub_tools.get(k))
-        .map(|s| json!(s.test_cases))
-        .unwrap_or_else(|| json!([]))
+        .map_or_else(|| json!([]), |s| json!(s.test_cases))
 }
 
 /// 当节点为 `executor = "toolhub"` 时记录一条调用指标流水。

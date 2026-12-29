@@ -20,7 +20,7 @@ pub async fn ensure_driver_runtime(
     workspace_base: &Path,
     explicit_image: Option<&str>,
 ) -> Result<(Option<String>, Option<String>, Option<String>), EngineError> {
-    if driver != SandboxDriver::Docker {
+    if !matches!(driver, SandboxDriver::Docker | SandboxDriver::Gvisor) {
         return Ok((None, None, explicit_image.map(ToString::to_string)));
     }
     let prefix = if row.mode == "persistent" {
@@ -44,4 +44,52 @@ pub async fn ensure_driver_runtime(
     )
     .await?;
     Ok((Some(cname), Some(cid), Some(img)))
+}
+
+/// 在已就绪的沙盒内按序执行初始化命令列表。
+pub async fn execute_init_commands(
+    sandbox: &flow_nodes::ActiveSandbox,
+    commands: &[String],
+    env: &std::collections::BTreeMap<String, String>,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(), EngineError> {
+    if commands.is_empty() {
+        return Ok(());
+    }
+    let scratch_dir = sandbox
+        .workspace_dir
+        .join(".zhuye_flow_scratch")
+        .join("init");
+    for cmd in commands {
+        let trimmed = cmd.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let outcome = flow_nodes::shell::run_sandboxed_shell_in(
+            trimmed,
+            &sandbox.workspace_dir,
+            &scratch_dir,
+            sandbox,
+            env,
+            std::time::Duration::from_secs(300),
+            cancel,
+        )
+        .await
+        .map_err(|e| EngineError::Execution(format!("沙盒初始化命令执行失败: {e}")))?;
+        if outcome.exit_code != 0 {
+            return Err(EngineError::Execution(format!(
+                "沙盒初始化命令 `{trimmed}` 退出码 {}: {}",
+                outcome.exit_code,
+                outcome.stderr.trim()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 清理并移除沙盒工作区目录。
+pub async fn remove_workspace_dir(dir: &Path) {
+    if dir.exists() {
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
 }

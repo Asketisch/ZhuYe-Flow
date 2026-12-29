@@ -41,6 +41,8 @@ pub enum SandboxDriver {
     OsSandbox,
     /// Docker 容器级隔离沙盒（独立容器文件系统与进程/网络隔离）。
     Docker,
+    /// gVisor (`runsc`) 用户态内核容器沙盒（支持内存级 Checkpoint/Restore 与四级快照）。
+    Gvisor,
     /// 写时复制隔离工作区 + OS 沙箱。
     Cow,
     /// 直通工作区（仅目录隔离，不启用 OS/容器强约束）。
@@ -53,6 +55,7 @@ impl SandboxDriver {
             Self::Auto => "auto",
             Self::OsSandbox => "os_sandbox",
             Self::Docker => "docker",
+            Self::Gvisor => "gvisor",
             Self::Cow => "cow",
             Self::Passthrough => "passthrough",
         }
@@ -63,11 +66,131 @@ impl SandboxDriver {
             "" | "auto" => Some(Self::Auto),
             "os_sandbox" => Some(Self::OsSandbox),
             "docker" => Some(Self::Docker),
+            "gvisor" => Some(Self::Gvisor),
             "cow" => Some(Self::Cow),
             "passthrough" => Some(Self::Passthrough),
             _ => None,
         }
     }
+}
+
+/// 沙箱四级生命周期层级（参考 Sandstorm 极限快照分层设计）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxTier {
+    /// 热态：进程运行中，随时响应执行。
+    #[default]
+    Hot,
+    /// 冻结态：进程已 cgroup.freeze / docker pause，内存可被回收但毫秒级解冻。
+    Frozen,
+    /// 快照态：内存状态（gVisor）或容器文件系统温层（Docker）已落盘，零常驻内存。
+    Snapshot,
+    /// 分离态：仅保留工作区卷与元数据，容器已销毁。
+    Detached,
+}
+
+impl SandboxTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hot => "hot",
+            Self::Frozen => "frozen",
+            Self::Snapshot => "snapshot",
+            Self::Detached => "detached",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "hot" => Some(Self::Hot),
+            "frozen" => Some(Self::Frozen),
+            "snapshot" | "snapshotted" => Some(Self::Snapshot),
+            "detached" => Some(Self::Detached),
+            _ => None,
+        }
+    }
+}
+
+/// 快照底层实现类型（诚实标注是否含完整进程内存）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxSnapshotKind {
+    /// gVisor (`runsc`) 进程内存级 Checkpoint/Restore 快照。
+    GvisorMemCheckpoint,
+    /// 无 `runsc` 时透明降级的 Docker 温层 commit 快照（不保留内存进程）。
+    DockerWarmCommit,
+}
+
+impl SandboxSnapshotKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::GvisorMemCheckpoint => "gvisor_mem_checkpoint",
+            Self::DockerWarmCommit => "docker_warm_commit",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "gvisor_mem_checkpoint" => Some(Self::GvisorMemCheckpoint),
+            "docker_warm_commit" => Some(Self::DockerWarmCommit),
+            _ => None,
+        }
+    }
+}
+
+/// 沙箱空闲自动分级降级策略（单位：秒）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxIdleTierPolicy {
+    #[serde(default = "default_true_flag")]
+    pub auto_tiering_enabled: bool,
+    #[serde(default = "default_hot_to_frozen_secs")]
+    pub hot_to_frozen_secs: u64,
+    #[serde(default = "default_frozen_to_snapshot_secs")]
+    pub frozen_to_snapshot_secs: u64,
+    #[serde(default = "default_snapshot_to_detached_secs")]
+    pub snapshot_to_detached_secs: u64,
+    #[serde(default = "default_true_flag")]
+    pub enable_hot_reclaim: bool,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+fn default_hot_to_frozen_secs() -> u64 {
+    60
+}
+fn default_frozen_to_snapshot_secs() -> u64 {
+    300
+}
+fn default_snapshot_to_detached_secs() -> u64 {
+    3600
+}
+
+impl Default for SandboxIdleTierPolicy {
+    fn default() -> Self {
+        Self {
+            auto_tiering_enabled: true,
+            hot_to_frozen_secs: default_hot_to_frozen_secs(),
+            frozen_to_snapshot_secs: default_frozen_to_snapshot_secs(),
+            snapshot_to_detached_secs: default_snapshot_to_detached_secs(),
+            enable_hot_reclaim: true,
+        }
+    }
+}
+
+/// Worker 内存余量与沙箱分层统计快照。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WorkerHeadroomSnapshot {
+    pub total_ram_mb: u64,
+    pub available_ram_mb: u64,
+    pub used_ratio: f64,
+    pub psi_mem_some_avg10: f64,
+    pub psi_mem_full_avg10: f64,
+    pub zswap_available: bool,
+    pub runsc_available: bool,
+    pub hot_count: u64,
+    pub frozen_count: u64,
+    pub snapshot_count: u64,
+    pub detached_count: u64,
 }
 
 /// 沙箱实例运行时状态。
@@ -79,10 +202,17 @@ pub enum SandboxStatus {
     Ready,
     Busy,
     Paused,
+    Frozen,
+    Snapshotted,
+    Detached,
     Stopped,
     StopRequested,
     PauseRequested,
     UnpauseRequested,
+    FreezeRequested,
+    SnapshotRequested,
+    WakeRequested,
+    DetachRequested,
     RestartRequested,
     ResetRequested,
     RecreateRequested,
@@ -98,10 +228,17 @@ impl SandboxStatus {
             Self::Ready => "ready",
             Self::Busy => "busy",
             Self::Paused => "paused",
+            Self::Frozen => "frozen",
+            Self::Snapshotted => "snapshotted",
+            Self::Detached => "detached",
             Self::Stopped => "stopped",
             Self::StopRequested => "stop_requested",
             Self::PauseRequested => "pause_requested",
             Self::UnpauseRequested => "unpause_requested",
+            Self::FreezeRequested => "freeze_requested",
+            Self::SnapshotRequested => "snapshot_requested",
+            Self::WakeRequested => "wake_requested",
+            Self::DetachRequested => "detach_requested",
             Self::RestartRequested => "restart_requested",
             Self::ResetRequested => "reset_requested",
             Self::RecreateRequested => "recreate_requested",
@@ -205,6 +342,9 @@ pub struct SandboxSpec {
     /// 自定义 Docker labels。
     #[serde(default)]
     pub labels: std::collections::BTreeMap<String, String>,
+    /// 可选：四级快照空闲自动降级与热回收策略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_tier_policy: Option<SandboxIdleTierPolicy>,
 }
 
 impl SandboxSpec {

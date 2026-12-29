@@ -367,5 +367,10 @@ pub async fn reconcile_pending_sandboxes(engine: &WorkflowEngine) -> Result<(), 
             _ => {}
         }
     }
+    let _ = crate::sandbox_tiered::reconcile_tier_transitions(
+        engine,
+        crate::sandbox_tiered::shared_admission(),
+    )
+    .await;
     Ok(())
 }

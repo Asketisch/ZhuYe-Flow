@@ -263,6 +263,26 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
         )
         .route("/sandboxes/gc", post(sandbox_console::gc_sandboxes))
         .route(
+            "/sandboxes/tier-stats",
+            get(crate::routes::sandboxes_tier::get_tier_stats),
+        )
+        .route(
+            "/sandboxes/{id}/freeze",
+            post(crate::routes::sandboxes_tier::freeze_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/snapshot",
+            post(crate::routes::sandboxes_tier::snapshot_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/wake",
+            post(crate::routes::sandboxes_tier::wake_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/detach",
+            post(crate::routes::sandboxes_tier::detach_sandbox),
+        )
+        .route(
             "/sandboxes/{id}/config",
             axum::routing::patch(sandbox_console::patch_sandbox),
         )

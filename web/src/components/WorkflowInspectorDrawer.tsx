@@ -232,6 +232,7 @@ export function WorkflowInspectorDrawer({
             >
               <option value="">继承工作流</option>
               <option value="docker">docker</option>
+              <option value="gvisor">gvisor</option>
               <option value="os_sandbox">os_sandbox</option>
               <option value="cow">cow</option>
               <option value="passthrough">passthrough</option>

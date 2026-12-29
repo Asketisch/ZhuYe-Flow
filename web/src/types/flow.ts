@@ -546,6 +546,10 @@ export interface SandboxRecord {
   bound_run_id?: string | null;
   active_run_id?: string | null;
   worker_id?: string | null;
+  tier?: "hot" | "frozen" | "snapshot" | "detached" | string;
+  snapshot_kind?: "gvisor_mem_checkpoint" | "docker_warm_commit" | string | null;
+  snapshot_size_bytes?: number | null;
+  last_wake_latency_ms?: number | null;
   spec_json: SandboxSpec;
   last_error?: string | null;
   last_used_at?: string | null;

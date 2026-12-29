@@ -43,6 +43,7 @@ pub mod sandbox_profiles;
 pub mod sandboxes;
 pub mod sandboxes_ext;
 mod sandboxes_tasks;
+pub mod sandboxes_tier;
 pub mod schedules_ext;
 pub mod shared_schedules;
 pub mod subflow_invocations;
@@ -114,6 +115,9 @@ pub use sandbox_events::{SandboxEventRow, SandboxEventsRepo};
 pub use sandbox_profiles::{SandboxProfileRow, SandboxProfilesRepo};
 pub use sandboxes::{NewSandboxParams, SandboxRow, SandboxesRepo};
 pub use sandboxes_ext::SandboxRuntimeMeta;
+pub use sandboxes_tier::{
+    SandboxTierCounts, SandboxTierStateRow, SandboxesTierRepo, UpdateSandboxTierParams,
+};
 pub use schedules_ext::{ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo};
 pub use shared_schedules::{SharedScheduleTaskRow, SharedScheduleVersionRow, SharedSchedulesRepo};
 pub use subflow_invocations::{

@@ -31,6 +31,13 @@ const STATUS_COLOR: Record<string, string> = {
   stop_requested: "var(--status-warning)",
   reset_requested: "var(--status-warning)",
   destroy_requested: "var(--status-warning)",
+  frozen: "var(--status-warning)",
+  snapshotted: "var(--accent-amber)",
+  detached: "var(--status-muted)",
+  freeze_requested: "var(--status-warning)",
+  snapshot_requested: "var(--status-warning)",
+  wake_requested: "var(--status-running)",
+  detach_requested: "var(--status-warning)",
   stopped: "var(--status-muted)",
   destroyed: "var(--status-muted)",
   error: "var(--status-danger)",
@@ -60,6 +67,7 @@ export function SandboxesPage({
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [runtimeInfo, setRuntimeInfo] = useState<DockerRuntimeInfo | null>(null);
+  const [tierStats, setTierStats] = useState<Awaited<ReturnType<typeof flowExtApi.getSandboxTierStats>> | null>(null);
   const [profiles, setProfiles] = useState<SandboxProfileItem[]>([]);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [gcModalOpen, setGcModalOpen] = useState(false);
@@ -70,6 +78,10 @@ export function SandboxesPage({
 
   const loadMeta = () => {
     void flowExtApi.getSandboxRuntimeInfo().then(setRuntimeInfo).catch(() => setRuntimeInfo(null));
+    void flowExtApi
+      .getSandboxTierStats(activeProjectId ?? undefined)
+      .then(setTierStats)
+      .catch(() => setTierStats(null));
     void flowExtApi
       .listSandboxProfiles(activeProjectId ?? undefined)
       .then((r) => setProfiles(r.items ?? []))
@@ -156,7 +168,7 @@ export function SandboxesPage({
 
   async function handleAction(
     s: SandboxRecord,
-    action: "start" | "stop" | "pause" | "unpause" | "restart" | "recreate" | "clone" | "reset" | "delete",
+    action: "start" | "stop" | "pause" | "unpause" | "freeze" | "snapshot" | "wake" | "detach" | "restart" | "recreate" | "clone" | "reset" | "delete",
   ) {
     if (action === "delete") {
       const ok = await ui.confirm({
@@ -172,6 +184,10 @@ export function SandboxesPage({
       else if (action === "stop") await flowApi.stopSandbox(s.id);
       else if (action === "pause") await flowExtApi.pauseSandbox(s.id);
       else if (action === "unpause") await flowExtApi.unpauseSandbox(s.id);
+      else if (action === "freeze") await flowExtApi.freezeSandbox(s.id);
+      else if (action === "snapshot") await flowExtApi.snapshotSandbox(s.id);
+      else if (action === "wake") await flowExtApi.wakeSandbox(s.id);
+      else if (action === "detach") await flowExtApi.detachSandbox(s.id);
       else if (action === "restart") await flowExtApi.restartSandbox(s.id);
       else if (action === "recreate") await flowExtApi.recreateSandbox(s.id);
       else if (action === "clone") await flowExtApi.cloneSandbox(s.id);
@@ -179,6 +195,7 @@ export function SandboxesPage({
       else await flowApi.deleteSandbox(s.id);
       if (action === "delete" && consoleSbxId === s.id) setConsoleSbxId(null);
       ui.success(`沙盒已提交 ${action} 指令`);
+      loadMeta();
       onRefresh();
     } catch (e) {
       ui.error(e instanceof Error ? e.message : String(e));
@@ -220,6 +237,30 @@ export function SandboxesPage({
         </div>
       </div>
 
+      {tierStats && (
+        <div className="zf-card" style={{ display: "flex", gap: "1rem", alignItems: "center", flexWrap: "wrap", fontSize: "0.79rem" }}>
+          <strong>四级快照水位：</strong>
+          <span className="zf-badge">Hot: {tierStats.counts.hot_count}</span>
+          <span className="zf-badge">Frozen: {tierStats.counts.frozen_count}</span>
+          <span className="zf-badge">Snapshot: {tierStats.counts.snapshot_count}</span>
+          <span className="zf-badge">Detached: {tierStats.counts.detached_count}</span>
+          <span style={{ color: "var(--text-muted)" }}>
+            RAM: {tierStats.headroom.available_ram_mb}/{tierStats.headroom.total_ram_mb} MB ({Math.round(tierStats.headroom.used_ratio * 100)}%)
+          </span>
+          <span className="zf-badge">
+            gVisor/runsc: {tierStats.headroom.runsc_available ? "可用" : "降级 docker_warm_commit"}
+          </span>
+          <span className="zf-badge">
+            zswap: {tierStats.headroom.zswap_available ? "已启用" : "未启用"}
+          </span>
+          {tierStats.counts.avg_wake_latency_ms > 0 && (
+            <span style={{ color: "var(--text-muted)" }}>
+              均唤醒: {Math.round(tierStats.counts.avg_wake_latency_ms)}ms
+            </span>
+          )}
+        </div>
+      )}
+
       <div style={{ display: "grid", gridTemplateColumns: "340px 1fr", gap: "1rem", alignItems: "start" }}>
         {/* 创建常驻沙盒 */}
         <div className="zf-card" style={{ display: "grid", gap: "0.6rem" }}>
@@ -240,6 +281,7 @@ export function SandboxesPage({
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
             <select className="zf-select" value={driver} onChange={(e) => setDriver(e.target.value)}>
               <option value="docker">docker</option>
+              <option value="gvisor">gvisor (runsc / warm commit)</option>
               <option value="auto">auto</option>
               <option value="os_sandbox">os_sandbox</option>
               <option value="cow">cow</option>
@@ -310,16 +352,21 @@ export function SandboxesPage({
                           <IconPlay size={12} /> 启动
                         </button>
                       )}
-                      {s.status === "paused" && (
-                        <button className="zf-btn zf-btn-primary" disabled={busyId === s.id} onClick={() => void handleAction(s, "unpause")}>
-                          {dict.sandboxUnpause}
+                      {(s.status === "paused" || s.status === "frozen" || s.status === "snapshotted" || s.status === "detached") && (
+                        <button className="zf-btn zf-btn-primary" disabled={busyId === s.id} onClick={() => void handleAction(s, s.status === "paused" ? "unpause" : "wake")}>
+                          {s.status === "paused" ? dict.sandboxUnpause : "唤醒"}
                         </button>
                       )}
                       {(s.status === "ready" || s.status === "busy") && (
                         <>
+                          <button className="zf-btn" disabled={busyId === s.id} onClick={() => void handleAction(s, "freeze")}>冻结</button>
+                          <button className="zf-btn" disabled={busyId === s.id} onClick={() => void handleAction(s, "snapshot")}>快照</button>
                           <button className="zf-btn" disabled={busyId === s.id} onClick={() => void handleAction(s, "pause")}>{dict.sandboxPause}</button>
                           <button className="zf-btn" disabled={busyId === s.id} onClick={() => void handleAction(s, "stop")}><IconStop size={12} /> 停止</button>
                         </>
+                      )}
+                      {(s.status === "frozen" || s.status === "snapshotted") && (
+                        <button className="zf-btn" disabled={busyId === s.id} onClick={() => void handleAction(s, "detach")}>分离</button>
                       )}
                       <button className="zf-btn" disabled={busyId === s.id} onClick={() => void handleAction(s, "restart")}>{dict.sandboxRestart}</button>
                       <button className="zf-btn" disabled={busyId === s.id} onClick={() => void handleAction(s, "recreate")}>{dict.sandboxRecreate}</button>

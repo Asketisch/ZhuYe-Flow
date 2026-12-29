@@ -29,6 +29,7 @@ pub mod roadmap_collab;
 pub mod roadmap_runtime;
 pub mod run_eval;
 pub mod sandbox_policy;
+pub mod sandbox_tier;
 pub mod sandbox_validation;
 pub mod sanitize;
 pub mod security;

@@ -125,4 +125,8 @@ pub(crate) const MIGRATIONS: &[(&str, &str)] = &[
         "031_toolhub_metrics_and_council",
         include_str!("../../../../migrations/031_toolhub_metrics_and_council.sql"),
     ),
+    (
+        "032_sandbox_tiered_snapshots",
+        include_str!("../../../../migrations/032_sandbox_tiered_snapshots.sql"),
+    ),
 ];

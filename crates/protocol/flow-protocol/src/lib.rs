@@ -96,7 +96,10 @@ pub use run::{
     WorkflowSnapshot,
 };
 pub use runtime_profile::{AgentNodeRuntimeOverride, AgentRuntimeProfileSpec, AssetMergeMode};
-pub use sandbox::{SandboxDriver, SandboxMode, SandboxSpec, SandboxStatus};
+pub use sandbox::{
+    SandboxDriver, SandboxIdleTierPolicy, SandboxMode, SandboxSnapshotKind, SandboxSpec,
+    SandboxStatus, SandboxTier, WorkerHeadroomSnapshot,
+};
 pub use sandbox_ext::{
     DockerRuntimeInfo, SandboxDriftPolicy, SandboxEnvSpec, SandboxGcItem, SandboxGcReport,
     SandboxLlmRelayMode, SandboxLogChunk, SandboxMountSpec, SandboxNetworkMode,

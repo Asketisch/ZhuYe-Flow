@@ -359,8 +359,7 @@ pub async fn reconcile_completed_subflow_run(
         .await
         .ok()
         .flatten()
-        .map(|r| r.variables)
-        .unwrap_or_else(|| child_run.variables.clone());
+        .map_or_else(|| child_run.variables.clone(), |r| r.variables);
     let summary = json!({
         "child_run_id": child_run.id,
         "child_workflow_key": inv.child_workflow_key,

@@ -13,8 +13,8 @@ L4 持久化调度引擎，执行面核心。**全仓只有执行面二进制（
 | 调度与状态 | `scheduler` `node_exec` `state` `step` | 持久化 DAG 调度、节点执行、状态推进 |
 | 管理 Agent | `report_cache` `manager_agent` `manager_helpers` `manager_actions` | 双态节点汇报 JSONL 缓冲、故障/终态监督激活与决策落地 |
 | 流控 | `resume` `rework` `subflow` | 断点恢复、受控返工环、子流程 |
-| 能力扩展与 ToolHub | `capability_forge` `toolhub_publish` | 动态能力扩展触发、独立造工具编排、`toolhub_publish`/`toolhub_bind` 与热加载唤醒 |
-| 沙箱 | `sandbox` `sandbox_driver` `sandbox_reconcile` | 沙箱生命周期（Docker 驱动 + 对账）；模式见 `flow_protocol::SandboxMode`（常驻 / 即用即销毁） |
+| 能力扩展与 ToolHub | `capability_forge` `toolhub_publish` `toolhub_metrics_hook` | 动态能力扩展触发、独立造工具编排、`toolhub_publish`/`toolhub_bind`、运行指标上报与热加载唤醒 |
+| 沙箱 | `sandbox` `sandbox_driver` `sandbox_pool` `sandbox_gvisor` `sandbox_docker_fallback` `sandbox_reclaim` `sandbox_admission` `sandbox_tiered` `sandbox_reconcile` | 双模式与按需节点槽位池、四级快照（`Hot`/`Frozen`/`Snapshot`/`Detached`）、gVisor `runsc` 与 Docker 温层降级、PSI 回收与准入驱逐 |
 | 工作区 | `workspace_fs` `workspace_git` `workspace_ops` `git_prep` | 工作区文件 / Git 准备与操作 |
 | 归档 | `preview_archive` | Run 预览归档 |
 

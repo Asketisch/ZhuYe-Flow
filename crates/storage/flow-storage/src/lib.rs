@@ -52,13 +52,14 @@ pub use repos::{
     RunControlFlags, RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow,
     RunnerRow, RunnerTaskRow, RunnersRepo, RunsRepo, RuntimeProfilesRepo, SandboxConsoleFrameRow,
     SandboxConsoleRepo, SandboxConsoleSessionRow, SandboxEventRow, SandboxEventsRepo,
-    SandboxProfileRow, SandboxProfilesRepo, SandboxRow, SandboxRuntimeMeta, SandboxesRepo,
-    ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo, SharedScheduleTaskRow,
-    SharedScheduleVersionRow, SharedSchedulesRepo, SkillRow, SubflowInvocationRow,
-    SubflowInvocationsRepo, TeamRoomRow, TokensCredsRepo, ToolHubFailureBrief, ToolHubListFilter,
-    ToolHubMetricsRepo, ToolHubMetricsSummary, ToolHubRepo, ToolHubToolRow, ToolHubVersionRow,
-    TriageRepo, UpsertExecutorConfigParams, UpsertToolHubParams, UserGitCredRow, UserRow,
-    UsersRepo, WebhookRow, WorkflowPinRow, WorkflowRevisionRow, WorkflowRow, WorkflowsRepo,
+    SandboxProfileRow, SandboxProfilesRepo, SandboxRow, SandboxRuntimeMeta, SandboxTierCounts,
+    SandboxTierStateRow, SandboxesRepo, SandboxesTierRepo, ScheduleExecRow, ScheduleExtRow,
+    SchedulesExtRepo, SharedScheduleTaskRow, SharedScheduleVersionRow, SharedSchedulesRepo,
+    SkillRow, SubflowInvocationRow, SubflowInvocationsRepo, TeamRoomRow, TokensCredsRepo,
+    ToolHubFailureBrief, ToolHubListFilter, ToolHubMetricsRepo, ToolHubMetricsSummary, ToolHubRepo,
+    ToolHubToolRow, ToolHubVersionRow, TriageRepo, UpdateSandboxTierParams,
+    UpsertExecutorConfigParams, UpsertToolHubParams, UserGitCredRow, UserRow, UsersRepo,
+    WebhookRow, WorkflowPinRow, WorkflowRevisionRow, WorkflowRow, WorkflowsRepo,
     WorkspaceHandoffJobRow, WorkspaceOpRow, WorkspaceOpsRepo,
 };
 
@@ -381,6 +382,10 @@ impl PgStorage {
 
     pub fn toolhub_metrics(&self) -> ToolHubMetricsRepo {
         ToolHubMetricsRepo::new(self.pool.clone())
+    }
+
+    pub fn sandboxes_tier(&self) -> SandboxesTierRepo {
+        SandboxesTierRepo::new(self.pool.clone())
     }
 
     pub fn triage(&self) -> TriageRepo {

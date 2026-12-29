@@ -83,8 +83,8 @@ pub(crate) fn apply_tool_policy(
     role: Option<&AgentRoleSpec>,
     readonly: bool,
 ) -> Vec<String> {
-    let allow = role.map(|r| r.allowed_tools.as_slice()).unwrap_or(&[]);
-    let deny = role.map(|r| r.denied_tools.as_slice()).unwrap_or(&[]);
+    let allow = role.map_or(&[][..], |r| r.allowed_tools.as_slice());
+    let deny = role.map_or(&[][..], |r| r.denied_tools.as_slice());
     apply_tool_policy_with(agent, role, readonly, allow, deny)
 }
 

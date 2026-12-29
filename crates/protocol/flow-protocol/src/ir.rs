@@ -247,6 +247,10 @@ pub struct NodeUiMeta {
 }
 
 /// 节点种类枚举：区分确定性 Task、AI Agent 与协作控制节点。
+///
+/// 依据：单份工作流通常仅含数十个节点，`Agent` 变体内联扁平 `runtime_override` 可保持
+/// TOML/JSON 契约直观且避免在控制面与测试套件中引入额外间接装箱。
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NodeKind {

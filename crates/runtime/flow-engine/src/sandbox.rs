@@ -83,6 +83,16 @@ pub(crate) async fn setup_physical_sandbox(
     )
     .await?;
 
+    if row.mode == "persistent" {
+        let _ = crate::sandbox_tiered::ensure_sandbox_hot(
+            engine,
+            crate::sandbox_tiered::shared_admission(),
+            row.id,
+            spec,
+        )
+        .await;
+    }
+
     let (container_name, container_id, resolved_image) =
         crate::sandbox_runtime::ensure_driver_runtime(
             driver,

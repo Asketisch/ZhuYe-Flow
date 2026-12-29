@@ -183,7 +183,7 @@ pub async fn create_persistent_sandbox(
     Ok(Json(serde_json::json!(row)))
 }
 
-async fn load_authorized_sandbox(
+pub(crate) async fn load_authorized_sandbox(
     state: &AppState,
     auth: &AuthUser,
     id: Uuid,

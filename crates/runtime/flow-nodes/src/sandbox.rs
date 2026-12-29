@@ -56,9 +56,10 @@ impl ActiveSandbox {
         }
     }
 
-    /// 判定当前沙箱是否应使用 Docker 容器执行。
+    /// 判定当前沙箱是否应使用容器（Docker / gVisor）执行。
     pub fn uses_docker(&self) -> bool {
-        self.driver == SandboxDriver::Docker && self.container_name.is_some()
+        matches!(self.driver, SandboxDriver::Docker | SandboxDriver::Gvisor)
+            && self.container_name.is_some()
     }
 
     /// 将节点级 [`flow_protocol::SandboxOverridePatch`] 合并到当前沙箱上下文与运行期环境变量。

@@ -101,15 +101,16 @@ pub async fn iterate_tool(
     let prev_spec: Option<ToolHubSpec> = serde_json::from_value(tool.spec_json.clone()).ok();
     let prev_cases = prev_spec
         .as_ref()
-        .map(|s| json!(s.test_cases))
-        .unwrap_or_else(|| json!([]));
+        .map_or_else(|| json!([]), |s| json!(s.test_cases));
     let title = req
         .title
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| format!("迭代优化工具 {} ({})", tool.key, baseline_version));
+        .map_or_else(
+            || format!("迭代优化工具 {} ({})", tool.key, baseline_version),
+            ToString::to_string,
+        );
     let evidence = if req.failure_evidence.trim().is_empty() {
         let metrics = state
             .storage

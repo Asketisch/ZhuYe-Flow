@@ -105,11 +105,11 @@ pub fn resolve_agent_runtime(
         .or_else(|| profile.and_then(|p| p.readonly))
         .unwrap_or_else(|| role.is_some_and(|r| r.readonly));
 
-    let role_skills = role.map(|r| r.skills.as_slice()).unwrap_or(&[]);
-    let role_mcps = role.map(|r| r.mcp_servers.as_slice()).unwrap_or(&[]);
-    let role_rules = role.map(|r| r.rules.as_slice()).unwrap_or(&[]);
-    let role_allow = role.map(|r| r.allowed_tools.as_slice()).unwrap_or(&[]);
-    let role_deny = role.map(|r| r.denied_tools.as_slice()).unwrap_or(&[]);
+    let role_skills = role.map_or(&[][..], |r| r.skills.as_slice());
+    let role_mcps = role.map_or(&[][..], |r| r.mcp_servers.as_slice());
+    let role_rules = role.map_or(&[][..], |r| r.rules.as_slice());
+    let role_allow = role.map_or(&[][..], |r| r.allowed_tools.as_slice());
+    let role_deny = role.map_or(&[][..], |r| r.denied_tools.as_slice());
 
     let (skills_p, mcps_p, rules_p, allow_p, deny_p) = if let Some(p) = profile {
         (

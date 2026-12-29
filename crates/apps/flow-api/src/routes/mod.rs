@@ -49,6 +49,7 @@ pub mod runtime_profiles;
 pub mod sandbox_console;
 pub mod sandbox_streams;
 pub mod sandboxes;
+pub mod sandboxes_tier;
 pub mod schedules_ext;
 pub mod studio_debug_ops;
 pub mod subflows;

@@ -850,6 +850,7 @@ export function StudioPage({
           <option value="auto">auto (自动优选)</option>
           <option value="os_sandbox">os_sandbox (Seatbelt/Landlock)</option>
           <option value="docker">docker (容器强隔离)</option>
+          <option value="gvisor">gvisor (runsc 四级快照)</option>
           <option value="cow">cow (写时复制)</option>
           <option value="passthrough">passthrough (直通)</option>
         </select>

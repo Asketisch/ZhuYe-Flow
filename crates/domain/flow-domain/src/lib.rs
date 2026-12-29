@@ -5,6 +5,7 @@
 
 #![deny(warnings)]
 
+pub mod agent_runtime_resolve;
 pub mod approval_evidence;
 pub mod cron;
 pub mod executor_models_codec;
@@ -39,6 +40,7 @@ pub mod toolhub_validation_extra;
 pub mod triage;
 pub mod vault;
 
+pub use agent_runtime_resolve::{ResolvedAgentRuntime, merge_asset_list, resolve_agent_runtime};
 pub use approval_evidence::{
     ApprovalWaitExplanation, approval_allows_actor, build_approval_wait_reason,
 };

@@ -182,6 +182,7 @@ mod tests {
                 toolhub_tools: Vec::new(),
                 capability_policy: None,
                 subflow_policy: None,
+                runtime_override: Default::default(),
             },
             enabled: true,
             config: BTreeMap::new(),

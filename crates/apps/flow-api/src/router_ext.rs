@@ -450,6 +450,16 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/runs/{id}/subflows",
             get(crate::routes::subflows::list_run_subflows),
+        )
+        .route(
+            "/runtime-profiles",
+            get(crate::routes::runtime_profiles::list_runtime_profiles)
+                .post(crate::routes::runtime_profiles::save_runtime_profile),
+        )
+        .route(
+            "/runtime-profiles/{id}",
+            put(crate::routes::runtime_profiles::update_runtime_profile)
+                .delete(crate::routes::runtime_profiles::delete_runtime_profile),
         );
     let router = crate::routes::executor_configs::mount_routes(router);
     crate::router_roadmap::mount_roadmap_routes(router)

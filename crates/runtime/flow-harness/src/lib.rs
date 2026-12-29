@@ -15,6 +15,7 @@ pub mod native_endpoints;
 pub mod sandbox_agent_exec;
 pub mod toolhub_runtime;
 pub mod zhuye_native;
+mod zhuye_native_policy;
 pub mod zhuye_subflow_tool;
 pub mod zhuye_toolhub_tools;
 pub mod zhuye_tools;
@@ -210,6 +211,14 @@ pub struct HarnessInvocation {
     pub role: Option<AgentRoleSpec>,
     /// 是否强制只读模式（覆盖角色默认）。
     pub readonly: bool,
+    /// 解析后的工具白名单（空表示不按白名单裁剪）。
+    pub allowed_tools: Vec<String>,
+    /// 解析后的工具黑名单。
+    pub denied_tools: Vec<String>,
+    /// 节点级显式启用的原生插件列表。
+    pub enabled_plugins: Vec<String>,
+    /// 节点级显式禁用的原生插件列表。
+    pub disabled_plugins: Vec<String>,
     /// 节点关联的技能定义清单（会物化到临时目录并装载）。
     pub skills: Vec<SkillSpec>,
     /// 节点关联的 MCP Server 清单。

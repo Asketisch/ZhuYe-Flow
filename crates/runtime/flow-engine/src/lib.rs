@@ -26,6 +26,7 @@ pub mod sandbox_console_sessions;
 pub mod sandbox_docker_spec;
 pub mod sandbox_driver;
 pub mod sandbox_egress;
+pub mod sandbox_pool;
 pub mod sandbox_reconcile;
 pub mod sandbox_runtime;
 pub mod scheduler;

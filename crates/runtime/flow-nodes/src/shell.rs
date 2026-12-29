@@ -376,6 +376,8 @@ mod tests {
                 mcp_servers: BTreeMap::new(),
                 rules: BTreeMap::new(),
                 toolhub_tools: BTreeMap::new(),
+                runtime_profiles: Default::default(),
+                sandbox_profiles: Default::default(),
                 frozen_at: Utc::now(),
             },
             workspace_dir: ws.to_path_buf(),

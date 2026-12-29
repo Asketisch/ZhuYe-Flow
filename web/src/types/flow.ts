@@ -331,6 +331,44 @@ export interface SubflowInvocationPolicy {
   max_depth?: number;
 }
 
+export type AssetMergeMode = "inherit" | "extend" | "replace";
+
+export interface AgentRuntimeProfileSpec {
+  key: string;
+  name: string;
+  description?: string;
+  harness?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  readonly?: boolean | null;
+  skills?: string[];
+  skills_mode?: AssetMergeMode;
+  mcp_servers?: string[];
+  mcp_mode?: AssetMergeMode;
+  rules?: string[];
+  rules_mode?: AssetMergeMode;
+  allowed_tools?: string[];
+  denied_tools?: string[];
+  tool_policy_mode?: AssetMergeMode;
+  enabled_plugins?: string[];
+  disabled_plugins?: string[];
+  toolhub_tools?: string[];
+  sandbox?: SandboxOverridePatch | null;
+  env?: Record<string, string>;
+}
+
+export interface AgentRuntimeProfileRow {
+  id: string;
+  project_id?: string | null;
+  key: string;
+  name: string;
+  description: string;
+  spec_json: AgentRuntimeProfileSpec;
+  is_builtin: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface NodeSpec {
   id: string;
   title: string;
@@ -346,6 +384,19 @@ export interface NodeSpec {
   toolhub_tools?: string[];
   capability_policy?: import("./flowExt").CapabilityExtensionPolicy | null;
   subflow_policy?: SubflowInvocationPolicy | null;
+  runtime_profile_ref?: string | null;
+  skills?: string[];
+  skills_mode?: AssetMergeMode;
+  mcp_servers?: string[];
+  mcp_mode?: AssetMergeMode;
+  rules?: string[];
+  rules_mode?: AssetMergeMode;
+  allowed_tools?: string[];
+  denied_tools?: string[];
+  tool_policy_mode?: AssetMergeMode;
+  enabled_plugins?: string[];
+  disabled_plugins?: string[];
+  readonly?: boolean | null;
   prompt?: string;
   assignee_roles?: string[];
   assignee_users?: string[];

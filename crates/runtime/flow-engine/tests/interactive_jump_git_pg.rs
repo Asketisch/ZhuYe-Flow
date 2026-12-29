@@ -69,6 +69,8 @@ async fn pause_modes_and_runtime_breakpoints_pg() {
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::new(),
         toolhub_tools: BTreeMap::new(),
+        runtime_profiles: Default::default(),
+        sandbox_profiles: Default::default(),
         frozen_at: chrono::Utc::now(),
     };
     let run = storage
@@ -269,6 +271,8 @@ async fn immediate_pause_and_git_rollback_on_jump_pg() {
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::new(),
         toolhub_tools: BTreeMap::new(),
+        runtime_profiles: Default::default(),
+        sandbox_profiles: Default::default(),
         frozen_at: chrono::Utc::now(),
     };
     let mut run = storage

@@ -42,6 +42,8 @@ async fn create_and_enqueue(
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::new(),
         toolhub_tools: BTreeMap::new(),
+        runtime_profiles: Default::default(),
+        sandbox_profiles: Default::default(),
         frozen_at: chrono::Utc::now(),
     };
     let run = storage
@@ -240,6 +242,7 @@ async fn failure_triggers_manager_retry_with_guidance_and_completes_pg() {
             toolhub_tools: vec![],
             capability_policy: None,
             subflow_policy: None,
+            runtime_override: Default::default(),
         },
         enabled: true,
         config: BTreeMap::new(),

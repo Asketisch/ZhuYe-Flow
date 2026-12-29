@@ -919,4 +919,28 @@ export const flowExtApi = {
     apiFetch<import("../types/flowExt").SubflowInvocationItem[]>(
       `/runs/${encodeURIComponent(runId)}/subflows`,
     ),
+  listRuntimeProfiles: (projectId?: string) =>
+    apiFetch<{ items: import("../types/flow").AgentRuntimeProfileRow[] }>(
+      `/runtime-profiles${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
+    ),
+  saveRuntimeProfile: (
+    projectId: string | null,
+    spec: import("../types/flow").AgentRuntimeProfileSpec,
+  ) =>
+    apiFetch<import("../types/flow").AgentRuntimeProfileRow>("/runtime-profiles", {
+      method: "POST",
+      body: JSON.stringify({ project_id: projectId, spec }),
+    }),
+  updateRuntimeProfile: (
+    id: string,
+    spec: import("../types/flow").AgentRuntimeProfileSpec,
+  ) =>
+    apiFetch<import("../types/flow").AgentRuntimeProfileRow>(
+      `/runtime-profiles/${encodeURIComponent(id)}`,
+      { method: "PUT", body: JSON.stringify({ spec }) },
+    ),
+  deleteRuntimeProfile: (id: string) =>
+    apiFetch<{ deleted: boolean }>(`/runtime-profiles/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
 };

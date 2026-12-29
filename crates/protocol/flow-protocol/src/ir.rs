@@ -277,6 +277,9 @@ pub enum NodeKind {
         /// 可选：节点级动态子工作流调用策略（覆写工作流级默认策略）。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subflow_policy: Option<SubflowInvocationPolicy>,
+        /// 扁平节点级运行时环境、技能、工具、MCP 与插件覆盖。
+        #[serde(flatten, default)]
+        runtime_override: crate::runtime_profile::AgentNodeRuntimeOverride,
     },
     /// 人工审批关口。
     Approval {

@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::WorkflowEngine;
-use crate::manager_helpers::{collect_role_assets, create_failed_row};
+use crate::manager_helpers::{collect_role_assets, create_failed_row, finish_error_fallback};
 use crate::report_cache::RunReportCache;
 use crate::state::{RunRuntimeState, emit_flow_event};
 
@@ -339,6 +339,10 @@ pub async fn invoke_manager_agent(
         skills,
         mcp_servers,
         rules,
+        allowed_tools: vec![],
+        denied_tools: vec![],
+        enabled_plugins: vec![],
+        disabled_plugins: vec![],
         toolhub_tools: params.snapshot.toolhub_tools.values().cloned().collect(),
         toolhub_catalog: vec![],
         allow_dynamic_tool_request: false,
@@ -458,36 +462,16 @@ pub async fn invoke_manager_agent(
             decision: Box::new(decision),
             usage,
         },
-        Err(msg) => finish_error_fallback(engine, run.id, intervention_id, &spec.on_manager_error, msg, &usage).await,
-    }
-}
-
-async fn finish_error_fallback(
-    engine: &WorkflowEngine,
-    run_id: Uuid,
-    intervention_id: Uuid,
-    fallback: &str,
-    msg: String,
-    usage: &TokenUsage,
-) -> ManagerCallOutcome {
-    let usage_json = json!(usage);
-    let _ = engine
-        .storage()
-        .manager_interventions()
-        .mark_terminal(intervention_id, "error", Some(fallback), &msg, &usage_json)
-        .await;
-    emit_flow_event(
-        engine.storage(),
-        run_id,
-        Some(MANAGER_NODE_ID),
-        FlowEventCategory::Control,
-        "manager.error",
-        json!({ "intervention_id": intervention_id, "error": msg }),
-    )
-    .await;
-    ManagerCallOutcome::ErrorFallback {
-        intervention_id,
-        fallback: fallback.to_string(),
-        reason: msg,
+        Err(msg) => {
+            finish_error_fallback(
+                engine,
+                run.id,
+                intervention_id,
+                &spec.on_manager_error,
+                msg,
+                &usage,
+            )
+            .await
+        }
     }
 }

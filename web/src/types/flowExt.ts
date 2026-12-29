@@ -653,6 +653,12 @@ export interface NodeContextReceipt {
   repo_instructions_file?: string | null;
   repo_instructions_sha256?: string | null;
   spec_hash?: string | null;
+  runtime_profile_ref?: string | null;
+  allowed_tools?: string[];
+  denied_tools?: string[];
+  enabled_plugins?: string[];
+  disabled_plugins?: string[];
+  sandbox_slot_container?: string | null;
   [key: string]: unknown;
 }
 

@@ -117,4 +117,8 @@ pub(crate) const MIGRATIONS: &[(&str, &str)] = &[
         "029_subflow_invocations",
         include_str!("../../../../migrations/029_subflow_invocations.sql"),
     ),
+    (
+        "030_agent_runtime_profiles",
+        include_str!("../../../../migrations/030_agent_runtime_profiles.sql"),
+    ),
 ];

@@ -224,6 +224,12 @@ pub struct WorkflowSnapshot {
     /// 冻结（及运行期动态热挂载）的内置 ToolHub 工具快照。
     #[serde(default)]
     pub toolhub_tools: BTreeMap<String, ToolHubSpec>,
+    /// 冻结的 Agent 节点运行时环境配置快照。
+    #[serde(default)]
+    pub runtime_profiles: BTreeMap<String, crate::runtime_profile::AgentRuntimeProfileSpec>,
+    /// 冻结的命名沙箱配置模板快照。
+    #[serde(default)]
+    pub sandbox_profiles: BTreeMap<String, crate::sandbox::SandboxSpec>,
     /// 快照生成时间戳。
     pub frozen_at: DateTime<Utc>,
 }

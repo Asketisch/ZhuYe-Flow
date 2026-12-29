@@ -45,6 +45,7 @@ pub mod run_progress;
 pub mod run_progress_trace;
 pub mod runners;
 pub mod runs;
+pub mod runtime_profiles;
 pub mod sandbox_console;
 pub mod sandbox_streams;
 pub mod sandboxes;

@@ -115,6 +115,14 @@ pub async fn run_scheduler_loop(
     .await;
 
     let node_cancel = cancel.child_token();
+    let sandbox_pool = crate::sandbox_pool::RunSandboxPool::new(
+        run.id,
+        engine.config().workspace_base.clone(),
+        workspace_dir.clone(),
+        sandbox.clone(),
+        ir.sandbox.clone(),
+        engine.storage().clone(),
+    );
 
     while fatal_error.is_none() {
         if let Some(err) = handle_cancelled_or_yield(
@@ -128,6 +136,7 @@ pub async fn run_scheduler_loop(
         )
         .await?
         {
+            sandbox_pool.cleanup_all().await;
             return Ok(err);
         }
         if suspend_status.is_some() {
@@ -234,6 +243,7 @@ pub async fn run_scheduler_loop(
                         if let Some(yield_out) =
                             persist_fenced_runtime_vars(engine, run, &state).await?
                         {
+                            sandbox_pool.cleanup_all().await;
                             return Ok(yield_out);
                         }
                         continue;
@@ -278,6 +288,7 @@ pub async fn run_scheduler_loop(
             &decrypted_env,
             &workspace_dir,
             &sandbox,
+            &sandbox_pool,
             &cancel,
             &node_cancel,
             depth,
@@ -341,6 +352,7 @@ pub async fn run_scheduler_loop(
         )
         .await;
         if let Some(yield_out) = persist_fenced_runtime_vars(engine, run, &state).await? {
+            sandbox_pool.cleanup_all().await;
             return Ok(yield_out);
         }
         if crate::roadmap_ops::after_batch_checkpoint_and_debug_stop(
@@ -359,6 +371,7 @@ pub async fn run_scheduler_loop(
         }
     }
 
+    sandbox_pool.cleanup_all().await;
     finalize_run_outcome(
         engine,
         run,

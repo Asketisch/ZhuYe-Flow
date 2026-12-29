@@ -14,7 +14,7 @@ use flow_engine::capability_forge::reconcile_completed_forge_run;
 use flow_engine::toolhub_publish::reconcile_hot_reuse_wakeup;
 use flow_protocol::{
     CapabilityExtensionMode, CapabilityExtensionPolicy, JoinRule, NodeExecutionPolicy, NodeKind,
-    NodeSpec, RunStatus, SandboxSpec, ToolHubSpec, WorkflowIr, WorkflowSnapshot,
+    NodeSpec, RunStatus, SandboxSpec, ToolHubSpec, WorkflowIr,
 };
 use flow_storage::UpsertToolHubParams;
 use serde_json::json;
@@ -145,6 +145,7 @@ fn build_origin_workflow(wf_key: &str, forge_key: &str, prompt: String) -> Workf
             toolhub_tools: vec![],
             capability_policy: None,
             subflow_policy: None,
+            runtime_override: Default::default(),
         },
         enabled: true,
         config: BTreeMap::new(),
@@ -202,15 +203,8 @@ async fn create_origin_run(
         )
         .await
         .unwrap();
-    let snap = WorkflowSnapshot {
-        workflow: ir,
-        roles: BTreeMap::new(),
-        skills: BTreeMap::new(),
-        mcp_servers: BTreeMap::new(),
-        rules: BTreeMap::new(),
-        toolhub_tools: BTreeMap::new(),
-        frozen_at: chrono::Utc::now(),
-    };
+    let snap =
+        flow_storage::run_launch::assemble_snapshot(ir, Default::default(), chrono::Utc::now());
     storage
         .runs()
         .create_run(
@@ -478,12 +472,26 @@ async fn tool_forge_failure_fallback_and_reuse_hot_wakeup_pg() {
     .await;
     let r1 = claim_and_run(&storage, &engine, run_reuse_id, &worker_id).await;
     assert_eq!(r1.status, RunStatus::WaitingCapability);
-    let req_rows = storage.capability_requests().list_for_origin_run(run_reuse_id).await.unwrap();
+    let req_rows = storage
+        .capability_requests()
+        .list_for_origin_run(run_reuse_id)
+        .await
+        .unwrap();
     assert_eq!(req_rows[0].status, "reused");
     assert!(req_rows[0].forge_run_id.is_none());
 
-    let reuse_run_row = storage.runs().get_by_id(run_reuse_id).await.unwrap().unwrap();
+    let reuse_run_row = storage
+        .runs()
+        .get_by_id(run_reuse_id)
+        .await
+        .unwrap()
+        .unwrap();
     reconcile_hot_reuse_wakeup(&engine, &reuse_run_row).await;
     let r2 = claim_and_run(&storage, &engine, run_reuse_id, &worker_id).await;
-    assert_eq!(r2.status, RunStatus::Succeeded, "reuse r2 err: {:?}", r2.error);
+    assert_eq!(
+        r2.status,
+        RunStatus::Succeeded,
+        "reuse r2 err: {:?}",
+        r2.error
+    );
 }

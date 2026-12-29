@@ -55,6 +55,8 @@ fn make_ctx(
             mcp_servers: BTreeMap::new(),
             rules: BTreeMap::new(),
             toolhub_tools: tools,
+            runtime_profiles: Default::default(),
+            sandbox_profiles: Default::default(),
             frozen_at: Utc::now(),
         },
         workspace_dir: ws,

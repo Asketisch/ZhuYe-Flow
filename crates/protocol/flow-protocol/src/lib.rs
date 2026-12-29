@@ -20,6 +20,7 @@ pub mod observability;
 pub mod p0_collab;
 pub mod roadmap;
 pub mod run;
+pub mod runtime_profile;
 pub mod sandbox;
 pub mod sandbox_ext;
 pub mod subflow;
@@ -89,6 +90,7 @@ pub use run::{
     PreflightIssue, PreflightReport, RouteDecision, RunGitContext, RunStatus, TokenUsage,
     WorkflowSnapshot,
 };
+pub use runtime_profile::{AgentNodeRuntimeOverride, AgentRuntimeProfileSpec, AssetMergeMode};
 pub use sandbox::{SandboxDriver, SandboxMode, SandboxSpec, SandboxStatus};
 pub use sandbox_ext::{
     DockerRuntimeInfo, SandboxDriftPolicy, SandboxEnvSpec, SandboxGcItem, SandboxGcReport,

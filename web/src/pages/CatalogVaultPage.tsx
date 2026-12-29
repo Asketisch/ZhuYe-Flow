@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { flowApi } from "../api/client";
 import { flowExtApi } from "../api/clientExt";
+import { RuntimeProfilesCard } from "../components/RuntimeProfilesCard";
 import { IconCheck, IconCopy, IconSettings, IconTrash } from "../components/ui/Icons";
 import { useUiFeedback } from "../components/ui/ToastProvider";
 import type {
@@ -595,6 +596,8 @@ export function CatalogVaultPage({ activeProjectId, roles, workflows, repositori
               </div>
             )}
           </section>
+
+          <RuntimeProfilesCard activeProjectId={activeProjectId} />
         </div>
       )}
 

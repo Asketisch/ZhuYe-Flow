@@ -47,6 +47,14 @@ pub struct SandboxAgentRequest {
     pub extra_args: Vec<String>,
     pub role: Option<AgentRoleSpec>,
     pub readonly: bool,
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub denied_tools: Vec<String>,
+    #[serde(default)]
+    pub enabled_plugins: Vec<String>,
+    #[serde(default)]
+    pub disabled_plugins: Vec<String>,
     pub skills: Vec<SkillSpec>,
     pub mcp_servers: Vec<McpServerSpec>,
     pub rules: Vec<RuleSpec>,
@@ -164,6 +172,10 @@ pub async fn execute_native_in_docker(
         extra_args: inv.extra_args.clone(),
         role: inv.role.clone(),
         readonly: inv.readonly,
+        allowed_tools: inv.allowed_tools.clone(),
+        denied_tools: inv.denied_tools.clone(),
+        enabled_plugins: inv.enabled_plugins.clone(),
+        disabled_plugins: inv.disabled_plugins.clone(),
         skills: inv.skills.clone(),
         mcp_servers: inv.mcp_servers.clone(),
         rules: inv.rules.clone(),
@@ -469,12 +481,11 @@ pub async fn write_docker_env_file(
     tokio::fs::create_dir_all(scratch_dir).await?;
     let path = scratch_dir.join(format!(".exec_env_{}", Uuid::new_v4().simple()));
     let mut content = String::new();
-    for (k, v) in system_env {
-        if !v.contains('\n') && !v.contains('\r') {
-            content.push_str(&format!("{k}={v}\n"));
-        }
-    }
-    for (k, v) in extra_env {
+    let entries = system_env
+        .iter()
+        .copied()
+        .chain(extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    for (k, v) in entries {
         if !v.contains('\n') && !v.contains('\r') {
             content.push_str(&format!("{k}={v}\n"));
         }

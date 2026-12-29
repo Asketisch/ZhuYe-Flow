@@ -21,7 +21,7 @@ use crate::repos::toolhub::{ToolHubListFilter, ToolHubRepo};
 use crate::repos::workflows::WorkflowRow;
 use crate::{PgStorage, StorageError};
 
-/// 冻结快照所需的目录资产清单（roles/skills/mcp/rules/toolhub 装配中间态）。
+/// 冻结快照所需的目录资产清单（roles/skills/mcp/rules/toolhub/runtime_profiles/sandbox_profiles 装配中间态）。
 #[derive(Default)]
 pub struct CatalogSpecs {
     pub roles: BTreeMap<String, AgentRoleSpec>,
@@ -29,6 +29,8 @@ pub struct CatalogSpecs {
     pub mcp_servers: BTreeMap<String, McpServerSpec>,
     pub rules: BTreeMap<String, RuleSpec>,
     pub toolhub_tools: BTreeMap<String, ToolHubSpec>,
+    pub runtime_profiles: BTreeMap<String, flow_protocol::AgentRuntimeProfileSpec>,
+    pub sandbox_profiles: BTreeMap<String, flow_protocol::SandboxSpec>,
 }
 
 /// 从目录仓储加载项目作用域的资产清单（装配的唯一实现）。
@@ -88,6 +90,24 @@ pub async fn load_catalog_specs(
             }
         }
     }
+    let rt_repo = crate::repos::RuntimeProfilesRepo::new(catalog.pool().clone());
+    if let Ok(profiles) = rt_repo.list_visible(project_id).await {
+        for p in profiles {
+            if let Ok(spec) =
+                serde_json::from_value::<flow_protocol::AgentRuntimeProfileSpec>(p.spec_json)
+            {
+                specs.runtime_profiles.insert(p.key, spec);
+            }
+        }
+    }
+    let sbx_prof_repo = crate::repos::SandboxProfilesRepo::new(catalog.pool().clone());
+    if let Ok(profiles) = sbx_prof_repo.list_for_project(project_id, true).await {
+        for p in profiles {
+            if let Ok(spec) = serde_json::from_value::<flow_protocol::SandboxSpec>(p.spec_json) {
+                specs.sandbox_profiles.insert(p.key, spec);
+            }
+        }
+    }
     Ok(specs)
 }
 
@@ -104,6 +124,8 @@ pub fn assemble_snapshot(
         mcp_servers: specs.mcp_servers,
         rules: specs.rules,
         toolhub_tools: specs.toolhub_tools,
+        runtime_profiles: specs.runtime_profiles,
+        sandbox_profiles: specs.sandbox_profiles,
         frozen_at,
     }
 }

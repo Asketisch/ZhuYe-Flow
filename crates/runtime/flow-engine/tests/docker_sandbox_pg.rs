@@ -152,6 +152,8 @@ async fn docker_container_persistent_and_ephemeral_lifecycle() {
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::new(),
         toolhub_tools: BTreeMap::new(),
+        runtime_profiles: Default::default(),
+        sandbox_profiles: Default::default(),
         frozen_at: chrono::Utc::now(),
     };
     let r1 = storage
@@ -246,6 +248,8 @@ async fn docker_container_persistent_and_ephemeral_lifecycle() {
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::new(),
         toolhub_tools: BTreeMap::new(),
+        runtime_profiles: Default::default(),
+        sandbox_profiles: Default::default(),
         frozen_at: chrono::Utc::now(),
     };
     let r2 = storage

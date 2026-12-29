@@ -67,6 +67,7 @@ fn merge_supports_override_kind_switch_replace_and_append_after() {
         toolhub_tools: vec![],
         capability_policy: None,
         subflow_policy: None,
+        runtime_override: Default::default(),
     };
     let delta = WorkflowDeltaSpec {
         key: "child".to_string(),

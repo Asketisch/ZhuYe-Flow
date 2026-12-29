@@ -506,6 +506,118 @@ export function WorkflowInspectorDrawer({
                   </div>
                 )}
               </div>
+              <details style={{ fontSize: "0.76rem", borderTop: "1px dashed var(--border-subtle)", paddingTop: "0.45rem" }}>
+                <summary style={{ cursor: "pointer", fontWeight: 500, color: "var(--text-secondary)" }}>
+                  节点级运行时与能力覆盖（RuntimeProfile / Skills / MCP / Tools / Plugins）
+                </summary>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: "0.5rem", marginTop: "0.5rem" }}>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>RuntimeProfile 引用</span>
+                    <input
+                      className="zf-input"
+                      placeholder="留空继承角色"
+                      value={selectedNode.runtime_profile_ref || ""}
+                      onChange={(e) => onPatchNode({ runtime_profile_ref: e.target.value.trim() || null })}
+                    />
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>只读覆盖 (readonly)</span>
+                    <select
+                      className="zf-select"
+                      value={selectedNode.readonly === true ? "true" : selectedNode.readonly === false ? "false" : ""}
+                      onChange={(e) => onPatchNode({ readonly: e.target.value === "" ? null : e.target.value === "true" })}
+                    >
+                      <option value="">继承上层</option>
+                      <option value="true">强制只读</option>
+                      <option value="false">允许读写</option>
+                    </select>
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>Skills 覆盖（逗号分隔）</span>
+                    <input
+                      className="zf-input"
+                      value={(selectedNode.skills ?? []).join(", ")}
+                      onChange={(e) => onPatchNode({ skills: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })}
+                    />
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>Skills 合并模式</span>
+                    <select
+                      className="zf-select"
+                      value={selectedNode.skills_mode || "inherit"}
+                      onChange={(e) => onPatchNode({ skills_mode: e.target.value as NodeSpec["skills_mode"] })}
+                    >
+                      <option value="inherit">inherit</option>
+                      <option value="extend">extend</option>
+                      <option value="replace">replace</option>
+                    </select>
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>MCP Servers 覆盖（逗号分隔）</span>
+                    <input
+                      className="zf-input"
+                      value={(selectedNode.mcp_servers ?? []).join(", ")}
+                      onChange={(e) => onPatchNode({ mcp_servers: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })}
+                    />
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>MCP 合并模式</span>
+                    <select
+                      className="zf-select"
+                      value={selectedNode.mcp_mode || "inherit"}
+                      onChange={(e) => onPatchNode({ mcp_mode: e.target.value as NodeSpec["mcp_mode"] })}
+                    >
+                      <option value="inherit">inherit</option>
+                      <option value="extend">extend</option>
+                      <option value="replace">replace</option>
+                    </select>
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>allowed_tools（逗号分隔）</span>
+                    <input
+                      className="zf-input"
+                      value={(selectedNode.allowed_tools ?? []).join(", ")}
+                      onChange={(e) => onPatchNode({ allowed_tools: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })}
+                    />
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>denied_tools（逗号分隔）</span>
+                    <input
+                      className="zf-input"
+                      value={(selectedNode.denied_tools ?? []).join(", ")}
+                      onChange={(e) => onPatchNode({ denied_tools: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })}
+                    />
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>工具策略合并模式</span>
+                    <select
+                      className="zf-select"
+                      value={selectedNode.tool_policy_mode || "inherit"}
+                      onChange={(e) => onPatchNode({ tool_policy_mode: e.target.value as NodeSpec["tool_policy_mode"] })}
+                    >
+                      <option value="inherit">inherit</option>
+                      <option value="extend">extend</option>
+                      <option value="replace">replace</option>
+                    </select>
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>enabled_plugins（逗号分隔）</span>
+                    <input
+                      className="zf-input"
+                      value={(selectedNode.enabled_plugins ?? []).join(", ")}
+                      onChange={(e) => onPatchNode({ enabled_plugins: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })}
+                    />
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>disabled_plugins（逗号分隔）</span>
+                    <input
+                      className="zf-input"
+                      value={(selectedNode.disabled_plugins ?? []).join(", ")}
+                      onChange={(e) => onPatchNode({ disabled_plugins: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })}
+                    />
+                  </label>
+                </div>
+              </details>
               <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                   <span>节点提示词 (node_prompt，支持 Jinja2 {"{{ nodes.id.key }}"})</span>

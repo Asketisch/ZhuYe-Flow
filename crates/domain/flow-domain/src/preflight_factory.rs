@@ -181,6 +181,7 @@ mod tests {
                 self_loop: None,
                 toolhub_tools: Vec::new(),
                 capability_policy: None,
+                subflow_policy: None,
             },
             enabled: true,
             config: BTreeMap::new(),
@@ -210,6 +211,7 @@ mod tests {
             edges,
             finally_nodes: Vec::new(),
             capability_policy: None,
+            subflow_policy: None,
             requirements: Default::default(),
         }
     }

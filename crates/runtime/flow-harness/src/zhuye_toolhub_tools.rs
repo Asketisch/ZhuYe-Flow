@@ -252,13 +252,17 @@ impl Tool for RequestCapabilityExtensionTool {
             .await
             .map_err(|e| ToolError::Execution(e.to_string()))?;
 
+        let stop_turn = mode != Some(CapabilityExtensionMode::Async);
         let serialized = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
         Ok(ToolOutput {
             content: vec![ContentBlock::text(format!(
                 "已登记动态能力扩展请求，引擎将按策略触发独立造工具工作流或热挂载已有工具: {serialized}"
             ))],
             is_error: false,
-            metadata: json!({ "recorded": true }),
+            metadata: json!({
+                "recorded": true,
+                "stop_turn": stop_turn,
+            }),
             elapsed_ms: 0,
         })
     }

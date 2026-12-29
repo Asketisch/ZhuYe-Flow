@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use flow_domain::preview_truncate::{DEFAULT_COMMAND_PREVIEW_BYTES, truncate_preview_utf8};
 use flow_protocol::{
-    AgentRoleSpec, CapabilityRequestPayload, FlowEvent, FlowEventCategory, GateResult,
-    McpServerSpec, RuleSpec, SkillSpec, TokenUsage, ToolHubCatalogEntry, ToolHubSpec,
+    AgentRoleSpec, CapabilityRequestPayload, DynamicSubflowPayload, FlowEvent, FlowEventCategory,
+    GateResult, McpServerSpec, RuleSpec, SkillSpec, TokenUsage, ToolHubCatalogEntry, ToolHubSpec,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -56,6 +56,10 @@ pub struct SandboxAgentRequest {
     pub toolhub_catalog: Vec<ToolHubCatalogEntry>,
     #[serde(default)]
     pub allow_dynamic_tool_request: bool,
+    #[serde(default)]
+    pub allow_dynamic_subflow: bool,
+    #[serde(default)]
+    pub allowed_subflows: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_root_dir: Option<String>,
     pub workflow_vars: BTreeMap<String, serde_json::Value>,
@@ -69,6 +73,7 @@ pub enum SandboxAgentFrame {
     Event { event: FlowEvent },
     Gate { result: GateResult },
     CapabilityRequest { request: CapabilityRequestPayload },
+    SubflowRequest { request: DynamicSubflowPayload },
     Outcome { outcome: HarnessOutcome },
     Error { message: String },
 }
@@ -165,6 +170,8 @@ pub async fn execute_native_in_docker(
         toolhub_tools: inv.toolhub_tools.clone(),
         toolhub_catalog: inv.toolhub_catalog.clone(),
         allow_dynamic_tool_request: inv.allow_dynamic_tool_request,
+        allow_dynamic_subflow: inv.allow_dynamic_subflow,
+        allowed_subflows: inv.allowed_subflows.clone(),
         artifact_root_dir: inv
             .artifact_root_dir
             .as_ref()
@@ -267,6 +274,11 @@ pub async fn execute_native_in_docker(
                                 }
                                 SandboxAgentFrame::CapabilityRequest { request } => {
                                     if let Some(sink) = &inv.capability_sink {
+                                        sink.submit(request).await?;
+                                    }
+                                }
+                                SandboxAgentFrame::SubflowRequest { request } => {
+                                    if let Some(sink) = &inv.subflow_sink {
                                         sink.submit(request).await?;
                                     }
                                 }

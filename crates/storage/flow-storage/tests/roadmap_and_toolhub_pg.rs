@@ -308,6 +308,7 @@ async fn roadmap_and_toolhub_pg_constraints_and_isolation() {
         finally_nodes: vec![],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     };
     let wf = store
         .workflows()

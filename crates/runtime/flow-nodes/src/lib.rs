@@ -2,6 +2,7 @@
 //! 节点执行器注册表、执行上下文与内置共享原语。
 
 pub mod agent;
+mod agent_verify;
 pub mod artifact;
 pub(crate) mod cmd_exec;
 pub mod control;
@@ -24,7 +25,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use flow_harness::HarnessRegistry;
 use flow_protocol::{
-    CapabilityRequestPayload, FlowEvent, GateResult, NodeSpec, TokenUsage, WorkflowSnapshot,
+    CapabilityRequestPayload, DynamicSubflowPayload, FlowEvent, GateResult, NodeSpec, TokenUsage,
+    WorkflowSnapshot,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -91,6 +93,9 @@ pub struct NodeOutput {
     /// 可选：节点执行期间上报的动态能力扩展请求（触发独立造工具工作流）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability_request: Option<CapabilityRequestPayload>,
+    /// 可选：节点执行期间上报的动态子工作流调用请求（挂起父流并唤醒续跑）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subflow_request: Option<DynamicSubflowPayload>,
 }
 
 /// 节点执行器 Trait。

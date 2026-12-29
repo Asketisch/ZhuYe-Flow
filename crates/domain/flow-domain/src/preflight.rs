@@ -362,6 +362,7 @@ mod tests {
             finally_nodes: vec![],
             manager: None,
             capability_policy: None,
+            subflow_policy: None,
         }
     }
 
@@ -420,6 +421,7 @@ mod tests {
                 self_loop: Default::default(),
                 toolhub_tools: vec![],
                 capability_policy: None,
+                subflow_policy: None,
             },
             enabled: true,
             config: BTreeMap::new(),

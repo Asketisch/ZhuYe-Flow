@@ -34,6 +34,7 @@ impl NodeExecutor for JoinExecutor {
             }),
             usage: Default::default(),
             capability_request: None,
+            subflow_request: None,
         })
     }
 }

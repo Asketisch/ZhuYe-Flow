@@ -98,6 +98,7 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
             self_loop: None,
             toolhub_tools: vec![],
             capability_policy: None,
+            subflow_policy: None,
         },
         enabled: true,
         config: BTreeMap::new(),
@@ -139,6 +140,7 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
             self_loop: None,
             toolhub_tools: vec![],
             capability_policy: None,
+            subflow_policy: None,
         },
         enabled: true,
         config: BTreeMap::new(),
@@ -239,6 +241,7 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
         finally_nodes: vec![n_finally],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     };
 
     let wf_row = storage

@@ -16,6 +16,10 @@ tools    = { workspace = true }
 hooks    = { workspace = true }
 sanitize = { workspace = true }
 wasm     = { workspace = true }
+skills   = { workspace = true }
+sandbox  = { workspace = true }
+subagent = { workspace = true }
+discussion = { workspace = true }
 toml     = { workspace = true }
 async-trait = { workspace = true }
 parking_lot = { workspace = true }

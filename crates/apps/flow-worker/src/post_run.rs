@@ -19,6 +19,7 @@ use uuid::Uuid;
 /// 在 Run 完成/挂起/失败后自动执行造工具联动唤醒、生成六维度评估报告并推送绑定的通知机器人。
 pub async fn handle_post_run(engine: &WorkflowEngine, run: &RunRow, outcome: &EngineOutcome) {
     flow_engine::capability_forge::reconcile_completed_forge_run(engine, run, outcome).await;
+    flow_engine::subflow_dispatch::reconcile_completed_subflow_run(engine, run, outcome).await;
     if outcome.status == RunStatus::WaitingCapability {
         flow_engine::toolhub_publish::reconcile_hot_reuse_wakeup(engine, run).await;
     }
@@ -37,6 +38,7 @@ pub async fn handle_post_run(engine: &WorkflowEngine, run: &RunRow, outcome: &En
         RunStatus::WaitingInput => "run.waiting_input",
         RunStatus::WaitingApproval => "run.waiting_approval",
         RunStatus::WaitingCapability => "run.waiting_capability",
+        RunStatus::WaitingSubflow => "run.waiting_subflow",
         _ => return,
     };
     dispatch_run_notifications(engine, run, outcome, event_type).await;
@@ -391,6 +393,8 @@ async fn execute_single_schedule(engine: &WorkflowEngine, sched: &ScheduleExtRow
             toolhub_tools: vec![],
             toolhub_catalog: vec![],
             allow_dynamic_tool_request: false,
+            allow_dynamic_subflow: false,
+            allowed_subflows: vec![],
             artifact_root_dir: None,
             docker_container: None,
             env: BTreeMap::new(),
@@ -398,6 +402,7 @@ async fn execute_single_schedule(engine: &WorkflowEngine, sched: &ScheduleExtRow
             event_tx: tx,
             gate_sink: std::sync::Arc::new(MemoryGateSink::new()),
             capability_sink: None,
+            subflow_sink: None,
             cancel: cancel.clone(),
         };
         let timeout =

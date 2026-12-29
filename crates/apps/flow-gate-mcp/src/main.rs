@@ -4,6 +4,7 @@
 //! 仅通过本地 JSON 文件与父 Worker 交换门禁裁决（`submit_gate_result`）及只读上下文变量
 //! （`workflow_get_var`），绝不反向连接 `flow-api` 或持有数据库凭据。
 
+mod subflow_mcp;
 mod toolhub_mcp;
 
 use std::collections::BTreeMap;
@@ -31,6 +32,8 @@ struct Args {
     manager_decision_file: Option<PathBuf>,
     #[arg(long)]
     capability_request_file: Option<PathBuf>,
+    #[arg(long)]
+    subflow_request_file: Option<PathBuf>,
     #[arg(long)]
     toolhub_catalog_file: Option<PathBuf>,
 }
@@ -139,6 +142,7 @@ fn tools_list_payload(
     include_manager_tool: bool,
     has_catalog: bool,
     has_capability_file: bool,
+    has_subflow_file: bool,
 ) -> Value {
     let mut tools = vec![
         json!({
@@ -216,6 +220,7 @@ fn tools_list_payload(
                     "input_schema": { "type": "array", "items": { "type": "object" } },
                     "next_workflow_key": { "type": "string" },
                     "next_workflow_inputs": { "type": "object" },
+                    "wait_and_resume": { "type": "boolean" },
                     "next_steps": { "type": "array", "items": { "type": "string" } },
                     "capability_request": { "type": "object" }
                 }
@@ -223,6 +228,7 @@ fn tools_list_payload(
         }));
     }
     toolhub_mcp::append_toolhub_tool_defs(&mut tools, has_catalog, has_capability_file);
+    subflow_mcp::append_subflow_tool_def(&mut tools, has_subflow_file);
     json!({ "tools": tools })
 }
 
@@ -231,6 +237,7 @@ fn handle_jsonrpc_request(
     output_file: &Path,
     manager_decision_file: Option<&Path>,
     capability_request_file: Option<&Path>,
+    subflow_request_file: Option<&Path>,
     vars: &BTreeMap<String, Value>,
     toolhub_catalog: &[ToolHubCatalogEntry],
 ) -> Option<Value> {
@@ -255,6 +262,7 @@ fn handle_jsonrpc_request(
             manager_decision_file.is_some(),
             !toolhub_catalog.is_empty(),
             capability_request_file.is_some(),
+            subflow_request_file.is_some(),
         )),
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -332,6 +340,27 @@ fn handle_jsonrpc_request(
                         })),
                     }
                 }
+                "invoke_subworkflow" => {
+                    let Some(sf_file) = subflow_request_file else {
+                        return Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "当前节点未启用动态子工作流调用通道" }
+                        }));
+                    };
+                    match subflow_mcp::parse_subflow_request(args)
+                        .and_then(|r| write_json_atomic(sf_file, &r).map(|()| r))
+                    {
+                        Ok(req) => Ok(json!({
+                            "content": [{ "type": "text", "text": serde_json::to_string(&req).unwrap_or_default() }],
+                            "isError": false
+                        })),
+                        Err(err) => Ok(json!({
+                            "content": [{ "type": "text", "text": err }],
+                            "isError": true
+                        })),
+                    }
+                }
                 other => Err((-32601, format!("未知工具: {other}"))),
             }
         }
@@ -376,6 +405,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &args.output_file,
             args.manager_decision_file.as_deref(),
             args.capability_request_file.as_deref(),
+            args.subflow_request_file.as_deref(),
             &vars,
             &toolhub_catalog,
         ) {

@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 #[cfg(test)]
@@ -11,91 +10,17 @@ use chrono::Utc;
 use flow_domain::render_str_strict;
 use flow_harness::{HarnessInvocation, MemoryGateSink};
 use flow_protocol::{
-    FlowEvent, FlowEventCategory, GateDecision, GateFinding, GateResult, McpServerSpec, NodeKind,
-    NodeSpec, RuleSpec, SkillSpec, TokenUsage,
+    FlowEvent, FlowEventCategory, GateDecision, GateResult, McpServerSpec, NodeKind, NodeSpec,
+    RuleSpec, SkillSpec, TokenUsage,
 };
 
-use crate::shell::run_sandboxed_shell_in;
+use crate::agent_verify::run_verification_gates;
 use crate::{
     NodeError, NodeExecutor, NodeOutput, NodeRunContext, read_route_file, resolve_timeout,
 };
 
 /// AI Agent 协作节点执行器。
 pub struct AgentNodeExecutor;
-
-async fn run_verification_gates(
-    node: &NodeSpec,
-    gates: &[flow_protocol::VerificationGate],
-    ctx: &NodeRunContext,
-    timeout: Duration,
-) -> Result<(bool, Vec<GateFinding>, String), NodeError> {
-    let mut findings = Vec::new();
-    let mut all_ok = true;
-    let mut log_buf = String::new();
-
-    for gate in gates {
-        for cmd in &gate.commands {
-            let rendered_cmd = render_str_strict(cmd, &ctx.workflow_vars)
-                .map_err(|e| NodeError::InvalidConfig(format!("验证门禁模板渲染失败: {e}")))?;
-
-            let gate_started = std::time::Instant::now();
-            let out = run_sandboxed_shell_in(
-                &rendered_cmd,
-                &ctx.workspace_dir,
-                &ctx.scratch_dir,
-                &ctx.sandbox,
-                &ctx.env,
-                timeout,
-                &ctx.cancel,
-            )
-            .await?;
-
-            let passed = out.exit_code == 0;
-            let (out_prev, out_trunc) = flow_domain::truncate_preview_utf8(
-                &out.stdout,
-                flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES,
-            );
-            let (err_prev, err_trunc) = flow_domain::truncate_preview_utf8(
-                &out.stderr,
-                flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES,
-            );
-            let mut ev = FlowEvent::new(
-                ctx.run_id,
-                Some(node.id.clone()),
-                FlowEventCategory::Control,
-                "agent.verification_gate",
-                serde_json::json!({
-                    "gate": gate.name,
-                    "command": rendered_cmd,
-                    "exit_code": out.exit_code,
-                    "passed": passed,
-                    "duration_ms": gate_started.elapsed().as_millis() as u64,
-                    "stdout": out_prev,
-                    "stderr": err_prev,
-                }),
-            );
-            ev.attempt = Some(ctx.attempt);
-            ev.truncated = out_trunc || err_trunc;
-            let _ = ctx.event_tx.send(ev).await;
-
-            log_buf.push_str(&format!(
-                "[gate:{} cmd:`{}` exit={}]\n{}\n{}\n",
-                gate.name, rendered_cmd, out.exit_code, out.stdout, out.stderr
-            ));
-
-            if !passed && gate.required {
-                all_ok = false;
-                findings.push(GateFinding {
-                    severity: Some("error".to_string()),
-                    title: format!("验证门禁 `{}` 失败（exit={}）", gate.name, out.exit_code),
-                    evidence: Some(format!("{}\n{}", out.stdout, out.stderr)),
-                });
-            }
-        }
-    }
-
-    Ok((all_ok, findings, log_buf))
-}
 
 #[async_trait]
 impl NodeExecutor for AgentNodeExecutor {
@@ -114,6 +39,7 @@ impl NodeExecutor for AgentNodeExecutor {
             self_loop,
             toolhub_tools: node_toolhub_selectors,
             capability_policy: node_cap_policy,
+            subflow_policy: node_subflow_policy,
         } = &node.kind
         else {
             return Err(NodeError::InvalidConfig(format!(
@@ -249,6 +175,14 @@ impl NodeExecutor for AgentNodeExecutor {
         let allow_dynamic_tool_request = !is_forge_run
             && (eff_cap_policy.is_some_and(|p| p.enabled)
                 || role.as_ref().is_some_and(|r| r.allow_dynamic_tool_request));
+        let eff_subflow_policy =
+            node_subflow_policy
+                .as_ref()
+                .or(ctx.snapshot.workflow.subflow_policy.as_ref());
+        let allow_dynamic_subflow = eff_subflow_policy.is_some_and(|p| p.enabled);
+        let allowed_subflows = eff_subflow_policy
+            .map(|p| p.allowed_subflows.clone())
+            .unwrap_or_default();
 
         let max_self_loops = match self_loop {
             Some(sl) if sl.enabled => sl.max_iterations.max(1),
@@ -261,6 +195,7 @@ impl NodeExecutor for AgentNodeExecutor {
         let mut last_output = String::new();
         let mut last_gate: Option<GateResult> = None;
         let mut last_cap_req: Option<flow_protocol::CapabilityRequestPayload> = None;
+        let mut last_subflow_req: Option<flow_protocol::DynamicSubflowPayload> = None;
         let mut last_verify_log = String::new();
         let mut last_session_id: Option<String> = None;
 
@@ -271,6 +206,7 @@ impl NodeExecutor for AgentNodeExecutor {
             }
             let sink = Arc::new(MemoryGateSink::new());
             let cap_sink = Arc::new(flow_harness::MemoryCapabilityRequestSink::new());
+            let subflow_sink = Arc::new(flow_harness::MemorySubflowRequestSink::new());
             let iter_scratch = ctx.scratch_dir.join(format!("iter_{iter}"));
             tokio::fs::create_dir_all(&iter_scratch).await?;
             let route_file = iter_scratch.join("route.txt");
@@ -337,12 +273,15 @@ impl NodeExecutor for AgentNodeExecutor {
                 toolhub_tools: bound_toolhub_tools.clone(),
                 toolhub_catalog: toolhub_catalog.clone(),
                 allow_dynamic_tool_request,
+                allow_dynamic_subflow,
+                allowed_subflows: allowed_subflows.clone(),
                 artifact_root_dir: ctx.artifact_root_dir.clone(),
                 docker_container: ctx.sandbox.container_name.clone(),
                 workflow_vars: ctx.workflow_vars.clone(),
                 env,
                 gate_sink: sink.clone(),
                 capability_sink: Some(cap_sink.clone()),
+                subflow_sink: Some(subflow_sink.clone()),
                 event_tx: ctx.event_tx.clone(),
                 cancel: iter_cancel.clone(),
             };
@@ -379,6 +318,11 @@ impl NodeExecutor for AgentNodeExecutor {
             let mut gate = sink.take();
             if let Some(cap_req) = cap_sink.take() {
                 last_cap_req = Some(cap_req);
+                last_gate = gate;
+                break;
+            }
+            if let Some(sf_req) = subflow_sink.take() {
+                last_subflow_req = Some(sf_req);
                 last_gate = gate;
                 break;
             }
@@ -483,6 +427,7 @@ impl NodeExecutor for AgentNodeExecutor {
             gate_result: last_gate,
             usage: total_usage,
             capability_request: last_cap_req,
+            subflow_request: last_subflow_req,
         })
     }
 }

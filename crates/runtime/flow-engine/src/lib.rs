@@ -34,6 +34,8 @@ pub mod secret_policy;
 pub mod state;
 pub mod step;
 pub mod subflow;
+pub mod subflow_dispatch;
+mod subflow_helpers;
 pub mod toolhub_publish;
 pub mod workspace_fs;
 pub mod workspace_git;

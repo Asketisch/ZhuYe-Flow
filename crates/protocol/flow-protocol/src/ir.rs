@@ -274,6 +274,9 @@ pub enum NodeKind {
         /// 可选：节点级动态能力扩展策略（覆写工作流级默认策略）。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         capability_policy: Option<crate::toolhub::CapabilityExtensionPolicy>,
+        /// 可选：节点级动态子工作流调用策略（覆写工作流级默认策略）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subflow_policy: Option<SubflowInvocationPolicy>,
     },
     /// 人工审批关口。
     Approval {
@@ -285,17 +288,32 @@ pub enum NodeKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reject_to: Option<String>,
     },
-    /// 子工作流调用节点。
+    /// 子工作流调用节点（默认挂起父流并释放租约，子流结束后自动唤醒续跑）。
     SubFlow {
         workflow_ref: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version_pin: Option<i32>,
         #[serde(default)]
         input_mapping: BTreeMap<String, String>,
+        #[serde(default)]
+        mode: SubFlowExecutionMode,
+        #[serde(default)]
+        output_mapping: BTreeMap<String, String>,
+        #[serde(default)]
+        on_failure: SubFlowFailurePolicy,
+        #[serde(default)]
+        sandbox_policy: SubFlowSandboxPolicy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_secs: Option<u64>,
     },
     /// 条件分支显式汇合节点。
     Join,
 }
+
+pub use crate::subflow::{
+    DynamicSubflowPayload, SubFlowExecutionMode, SubFlowFailurePolicy, SubFlowSandboxPolicy,
+    SubflowInvocationPolicy,
+};
 
 /// 工作流节点完整定义。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -381,4 +399,7 @@ pub struct WorkflowIr {
     /// 可选：工作流级默认动态能力扩展策略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability_policy: Option<crate::toolhub::CapabilityExtensionPolicy>,
+    /// 可选：工作流级默认动态子工作流调用策略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subflow_policy: Option<SubflowInvocationPolicy>,
 }

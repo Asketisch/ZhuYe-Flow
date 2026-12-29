@@ -207,6 +207,7 @@ mod tests {
                 self_loop: None,
                 toolhub_tools: vec![],
                 capability_policy: None,
+                subflow_policy: None,
             },
             enabled: true,
             config: BTreeMap::new(),
@@ -247,6 +248,7 @@ mod tests {
             finally_nodes: vec![],
             manager: None,
             capability_policy: None,
+            subflow_policy: None,
         };
         let mut issues = Vec::new();
         check_topology_and_template_refs(&ir, &mut issues);

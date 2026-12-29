@@ -431,8 +431,8 @@ impl RunsRepo {
                 r#"
                 UPDATE runs
                 SET cancel_requested = TRUE,
-                    status = CASE WHEN status IN ('queued', 'paused', 'waiting_input', 'waiting_approval', 'waiting_capability') THEN 'cancelled' ELSE status END,
-                    finished_at = CASE WHEN status IN ('queued', 'paused', 'waiting_input', 'waiting_approval', 'waiting_capability') THEN NOW() ELSE finished_at END,
+                    status = CASE WHEN status IN ('queued', 'paused', 'waiting_input', 'waiting_approval', 'waiting_capability', 'waiting_subflow') THEN 'cancelled' ELSE status END,
+                    finished_at = CASE WHEN status IN ('queued', 'paused', 'waiting_input', 'waiting_approval', 'waiting_capability', 'waiting_subflow') THEN NOW() ELSE finished_at END,
                     updated_at = NOW()
                 WHERE id = $1
                 "#,
@@ -472,7 +472,7 @@ impl RunsRepo {
                     pause_requested = FALSE,
                     taken_over_by = NULL,
                     updated_at = NOW()
-                WHERE id = $1 AND status IN ('waiting_input', 'waiting_approval', 'waiting_capability', 'paused', 'failed')
+                WHERE id = $1 AND status IN ('waiting_input', 'waiting_approval', 'waiting_capability', 'waiting_subflow', 'paused', 'failed')
                 "#,
                 &[&run_id, &variables],
             )

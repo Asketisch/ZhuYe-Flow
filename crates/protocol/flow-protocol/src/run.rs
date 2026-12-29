@@ -22,6 +22,8 @@ pub enum RunStatus {
     WaitingApproval,
     /// 等待独立造工具工作流完成并热加载新工具。
     WaitingCapability,
+    /// 等待子工作流 Run 完成并自动唤醒续跑。
+    WaitingSubflow,
     Succeeded,
     Failed,
     Cancelled,
@@ -37,7 +39,11 @@ impl RunStatus {
     pub fn is_suspended(self) -> bool {
         matches!(
             self,
-            Self::Paused | Self::WaitingInput | Self::WaitingApproval | Self::WaitingCapability
+            Self::Paused
+                | Self::WaitingInput
+                | Self::WaitingApproval
+                | Self::WaitingCapability
+                | Self::WaitingSubflow
         )
     }
 
@@ -49,6 +55,7 @@ impl RunStatus {
             Self::WaitingInput => "waiting_input",
             Self::WaitingApproval => "waiting_approval",
             Self::WaitingCapability => "waiting_capability",
+            Self::WaitingSubflow => "waiting_subflow",
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
@@ -67,6 +74,8 @@ pub enum NodeRunStatus {
     WaitingApproval,
     /// 节点触发了动态能力扩展并正在等待独立造工具流完成。
     WaitingCapability,
+    /// 节点触发了子工作流并正在挂起等待子工作流完成。
+    WaitingSubflow,
     Succeeded,
     Failed,
     Skipped,
@@ -83,6 +92,7 @@ impl NodeRunStatus {
             Self::WaitingInput => "waiting_input",
             Self::WaitingApproval => "waiting_approval",
             Self::WaitingCapability => "waiting_capability",
+            Self::WaitingSubflow => "waiting_subflow",
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Skipped => "skipped",

@@ -123,16 +123,21 @@ pub async fn run_sandboxed_shell_in(
     let mut env_with_gate = extra_env.clone();
     env_with_gate.insert("ZHUYE_FLOW_GATE_FILE".to_string(), gate_env_val);
 
-    let (cmd, seatbelt_profile_path) = sandbox.build_exec_command(
-        command,
-        workspace_dir,
-        scratch_dir,
-        &env_with_gate,
-        &route_env_val,
-    )?;
+    let (cmd, seatbelt_profile_path, mut egress_proxy) = sandbox
+        .build_exec_command_with_egress(
+            command,
+            workspace_dir,
+            scratch_dir,
+            &env_with_gate,
+            &route_env_val,
+        )
+        .await?;
 
     let secret_vals: Vec<&str> = extra_env.values().map(String::as_str).collect();
     let res = crate::cmd_exec::run_command_capped(cmd, timeout, cancel, &secret_vals).await;
+    if let Some(proxy) = egress_proxy.as_mut() {
+        proxy.shutdown();
+    }
     cleanup_temp(seatbelt_profile_path.as_deref()).await;
     let (exit_code, stdout, stderr) = res?;
 
@@ -324,6 +329,7 @@ impl NodeExecutor for ShellExecutor {
             gate_result: Some(gate),
             usage: Default::default(),
             capability_request: None,
+            subflow_request: None,
         })
     }
 }
@@ -363,6 +369,7 @@ mod tests {
                     finally_nodes: vec![],
                     manager: None,
                     capability_policy: None,
+                    subflow_policy: None,
                 },
                 roles: BTreeMap::new(),
                 skills: BTreeMap::new(),

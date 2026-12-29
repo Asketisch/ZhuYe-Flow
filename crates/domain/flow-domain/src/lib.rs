@@ -31,6 +31,7 @@ pub mod sandbox_policy;
 pub mod sandbox_validation;
 pub mod sanitize;
 pub mod security;
+pub mod subflow_policy;
 pub mod template;
 pub mod toml_codec;
 pub mod toolhub_validation;
@@ -107,6 +108,11 @@ pub use sanitize::{
 pub use security::{
     MIN_PASSWORD_LEN, constant_time_eq, is_weak_or_placeholder_secret, pat_scope_allows,
     validate_password_strength,
+};
+pub use subflow_policy::{
+    HARD_MAX_SUBFLOW_DEPTH, SUBFLOW_CHAIN_VAR, SUBFLOW_DEPTH_VAR, SubflowGuardInput,
+    SubflowGuardOutcome, build_child_guard_vars, evaluate_subflow_invocation_guard,
+    extract_subflow_chain, extract_subflow_depth, strip_reserved_subflow_vars,
 };
 pub use template::{
     RenderedNodeScope, TemplateError, eval_skip_condition_strict, render_str_strict,

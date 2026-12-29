@@ -47,6 +47,7 @@ async fn pause_modes_and_runtime_breakpoints_pg() {
         finally_nodes: vec![],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     };
     let wf_row = storage
         .workflows()
@@ -246,6 +247,7 @@ async fn immediate_pause_and_git_rollback_on_jump_pg() {
         finally_nodes: vec![],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     };
     let wf_row = storage
         .workflows()

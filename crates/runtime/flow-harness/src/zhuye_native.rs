@@ -99,6 +99,7 @@ pub(crate) fn apply_tool_policy(
         "submit_manager_decision",
         "toolhub_search",
         "request_capability_extension",
+        "invoke_subworkflow",
     ]
     .into_iter()
     .collect();
@@ -228,6 +229,8 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
         .plan_mode(effective_readonly)
         .with_disabled_plugins(disabled_plugins)
         .with_model_registry(registry)
+        .with_isolated_skills(true)
+        .with_isolated_mcp(true)
         .cancel_token(session_cancel.clone())
         .with_rollout_dir(&rollout_dir)
         .with_traces_dir(traces_dir);
@@ -244,7 +247,8 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
         builder = builder.resume(ThreadId(uuid));
     }
     let agent = builder
-        .build()
+        .build_async()
+        .await
         .map_err(|e| HarnessError::Init(e.to_string()))?;
 
     // 将节点级推理强度（low/medium/high/xhigh/max/ultra）透传至原生 AgentConfig。
@@ -289,6 +293,7 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
         }
     }
     crate::zhuye_toolhub_tools::register_toolhub_tools_for_native(&inv, &tools_reg);
+    crate::zhuye_subflow_tool::register_subflow_tool_for_native(&inv, &tools_reg);
 
     let retained_tools = apply_tool_policy(&agent, inv.role.as_ref(), effective_readonly);
     if effective_readonly {

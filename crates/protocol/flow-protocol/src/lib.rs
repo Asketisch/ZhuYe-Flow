@@ -22,6 +22,7 @@ pub mod roadmap;
 pub mod run;
 pub mod sandbox;
 pub mod sandbox_ext;
+pub mod subflow;
 pub mod toolhub;
 pub mod toolhub_governance;
 pub mod workspace;
@@ -63,9 +64,11 @@ pub use interaction::{
     WorkspaceJumpPolicy,
 };
 pub use ir::{
-    AgentSelfLoopPolicy, ArtifactContract, EdgeCondition, EdgeSpec, JoinRule, NodeErrorStrategy,
-    NodeExecutionPolicy, NodeKind, NodeSpec, NodeUiMeta, TracePolicy, VerificationGate, WorkflowIr,
-    WorkflowManagerSpec, WorkflowMetadata, WorkflowRequirement,
+    AgentSelfLoopPolicy, ArtifactContract, DynamicSubflowPayload, EdgeCondition, EdgeSpec,
+    JoinRule, NodeErrorStrategy, NodeExecutionPolicy, NodeKind, NodeSpec, NodeUiMeta,
+    SubFlowExecutionMode, SubFlowFailurePolicy, SubFlowSandboxPolicy, SubflowInvocationPolicy,
+    TracePolicy, VerificationGate, WorkflowIr, WorkflowManagerSpec, WorkflowMetadata,
+    WorkflowRequirement,
 };
 pub use manager::{
     ManagerDecision, ManagerDecisionAction, ManagerInterventionSummary, ManagerTrigger,

@@ -76,7 +76,9 @@ pub async fn metrics(State(state): State<AppState>) -> Response {
             match st.as_str() {
                 "queued" => queued += cnt,
                 "running" => running += cnt,
-                "waiting_input" | "waiting_approval" | "waiting_capability" => waiting += cnt,
+                "waiting_input" | "waiting_approval" | "waiting_capability" | "waiting_subflow" => {
+                    waiting += cnt
+                }
                 _ => {}
             }
         }

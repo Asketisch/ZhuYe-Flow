@@ -251,6 +251,7 @@ impl NodeExecutor for HttpExecutor {
             }),
             usage: Default::default(),
             capability_request: None,
+            subflow_request: None,
         })
     }
 }
@@ -325,6 +326,7 @@ mod tests {
                     finally_nodes: vec![],
                     manager: None,
                     capability_policy: None,
+                    subflow_policy: None,
                 },
                 roles: BTreeMap::new(),
                 skills: BTreeMap::new(),
@@ -392,6 +394,7 @@ mod tests {
                     finally_nodes: vec![],
                     manager: None,
                     capability_policy: None,
+                    subflow_policy: None,
                 },
                 roles: BTreeMap::new(),
                 skills: BTreeMap::new(),

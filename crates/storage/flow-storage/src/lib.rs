@@ -43,17 +43,18 @@ pub use repos::{
     IssueHandoffRuleRow, IssueModuleRow, IssueRelationRow, IssueRow, IssueViewRow, IssueWakeupRow,
     IssuesRepo, KnowledgeConnectorRow, KnowledgeRepo, KnowledgeUsageRow, LocalKnowledgeHit,
     ManagerInterventionRow, ManagerInterventionsRepo, McpServerRow, MrDeliveryRow,
-    NewCapabilityRequestParams, NewInterventionParams, NewSandboxParams, NewThreadedCommentParams,
-    NewTriageIssueParams, NodeRunRow, NodeSteersRepo, NotificationBotRow, NotificationDeliveryRow,
-    NotificationsRepo, OpsRepo, PmHandoffRepo, PmViewsRepo, PreviewsMrsRepo, PricingRepo,
-    ProjectJoinRequestRow, ProjectMemberRow, ProjectRow, ProjectsRepo, RepositoriesRepo,
-    RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow, RunCheckpointRow, RunControlFlags,
-    RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow, RunnerRow,
-    RunnerTaskRow, RunnersRepo, RunsRepo, SandboxConsoleFrameRow, SandboxConsoleRepo,
-    SandboxConsoleSessionRow, SandboxEventRow, SandboxEventsRepo, SandboxProfileRow,
-    SandboxProfilesRepo, SandboxRow, SandboxRuntimeMeta, SandboxesRepo, ScheduleExecRow,
-    ScheduleExtRow, SchedulesExtRepo, SharedScheduleTaskRow, SharedScheduleVersionRow,
-    SharedSchedulesRepo, SkillRow, TeamRoomRow, TokensCredsRepo, ToolHubListFilter, ToolHubRepo,
+    NewCapabilityRequestParams, NewInterventionParams, NewSandboxParams,
+    NewSubflowInvocationParams, NewThreadedCommentParams, NewTriageIssueParams, NodeRunRow,
+    NodeSteersRepo, NotificationBotRow, NotificationDeliveryRow, NotificationsRepo, OpsRepo,
+    PmHandoffRepo, PmViewsRepo, PreviewsMrsRepo, PricingRepo, ProjectJoinRequestRow,
+    ProjectMemberRow, ProjectRow, ProjectsRepo, RepositoriesRepo, RepositoryRow, RoleRevisionRow,
+    RoomMessageRow, RuleRow, RunCheckpointRow, RunControlFlags, RunEvaluationRow, RunEventRow,
+    RunPreviewRow, RunRow, RunnerBindCodeRow, RunnerRow, RunnerTaskRow, RunnersRepo, RunsRepo,
+    SandboxConsoleFrameRow, SandboxConsoleRepo, SandboxConsoleSessionRow, SandboxEventRow,
+    SandboxEventsRepo, SandboxProfileRow, SandboxProfilesRepo, SandboxRow, SandboxRuntimeMeta,
+    SandboxesRepo, ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo, SharedScheduleTaskRow,
+    SharedScheduleVersionRow, SharedSchedulesRepo, SkillRow, SubflowInvocationRow,
+    SubflowInvocationsRepo, TeamRoomRow, TokensCredsRepo, ToolHubListFilter, ToolHubRepo,
     ToolHubToolRow, ToolHubVersionRow, TriageRepo, UpsertExecutorConfigParams, UpsertToolHubParams,
     UserGitCredRow, UserRow, UsersRepo, WebhookRow, WorkflowPinRow, WorkflowRevisionRow,
     WorkflowRow, WorkflowsRepo, WorkspaceHandoffJobRow, WorkspaceOpRow, WorkspaceOpsRepo,
@@ -366,6 +367,10 @@ impl PgStorage {
 
     pub fn capability_requests(&self) -> CapabilityRequestsRepo {
         CapabilityRequestsRepo::new(self.pool.clone())
+    }
+
+    pub fn subflow_invocations(&self) -> SubflowInvocationsRepo {
+        SubflowInvocationsRepo::new(self.pool.clone())
     }
 
     pub fn triage(&self) -> TriageRepo {

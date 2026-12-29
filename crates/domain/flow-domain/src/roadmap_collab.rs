@@ -325,6 +325,7 @@ mod tests {
                 self_loop: None,
                 toolhub_tools: Vec::new(),
                 capability_policy: None,
+                subflow_policy: None,
             },
             enabled: true,
             config: BTreeMap::new(),
@@ -365,6 +366,7 @@ mod tests {
             finally_nodes: Vec::new(),
             manager: None,
             capability_policy: None,
+            subflow_policy: None,
         }
     }
 

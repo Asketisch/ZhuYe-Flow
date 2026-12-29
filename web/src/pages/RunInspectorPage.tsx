@@ -30,6 +30,7 @@ import type {
   RunManagerOverview,
   RunPreviewItem,
   RunProgressOverview,
+  SubflowInvocationItem,
 } from "../types/flowExt";
 
 interface Props {
@@ -74,6 +75,7 @@ export function RunInspectorPage({
   const [events, setEvents] = useState<RunEventRecord[]>([]);
   const [progressOverview, setProgressOverview] = useState<RunProgressOverview | null>(null);
   const [capRequests, setCapRequests] = useState<CapabilityRequestItem[]>([]);
+  const [subflowInvocations, setSubflowInvocations] = useState<SubflowInvocationItem[]>([]);
   const [forgeModalOpen, setForgeModalOpen] = useState(false);
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
 
@@ -141,6 +143,14 @@ export function RunInspectorPage({
         })
         .catch(() => {
           if (activeRunIdRef.current === id) setCapRequests([]);
+        });
+      void flowExtApi
+        .listRunSubflows(id)
+        .then((items) => {
+          if (activeRunIdRef.current === id) setSubflowInvocations(items);
+        })
+        .catch(() => {
+          if (activeRunIdRef.current === id) setSubflowInvocations([]);
         });
       if (d.run.workflow_snapshot?.workflow?.metadata?.preview?.enabled) {
         void flowExtApi
@@ -453,6 +463,7 @@ export function RunInspectorPage({
           <option value="waiting_input">waiting_input</option>
           <option value="waiting_approval">waiting_approval</option>
           <option value="waiting_capability">waiting_capability</option>
+          <option value="waiting_subflow">waiting_subflow</option>
           <option value="succeeded">succeeded</option>
           <option value="failed">failed</option>
           <option value="cancelled">cancelled</option>
@@ -536,6 +547,41 @@ export function RunInspectorPage({
                             {dict.openForgeRunBtn} #{req.forge_run_id.slice(0, 8)} ↗
                           </button>
                         )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(run.status === "waiting_subflow" || subflowInvocations.length > 0) && (
+                <div
+                  style={{
+                    padding: "0.6rem 0.75rem",
+                    borderRadius: 8,
+                    border: "1px solid var(--accent-primary)",
+                    background: "var(--bg-subtle)",
+                    display: "grid",
+                    gap: "0.45rem",
+                    fontSize: "0.82rem",
+                  }}
+                >
+                  <div>
+                    <strong>{dict.waitingSubflowStatus}: </strong>
+                    {dict.waitingSubflowBanner}
+                  </div>
+                  <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
+                    {subflowInvocations.map((sf) => (
+                      <div key={sf.id} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <span className="zf-badge">
+                          {sf.child_workflow_key} ({sf.status} · {sf.source_kind})
+                        </span>
+                        <button
+                          className="zf-btn zf-btn-primary"
+                          style={{ padding: "0.15rem 0.5rem", fontSize: "0.74rem" }}
+                          onClick={() => onSelectRun(sf.child_run_id)}
+                        >
+                          {dict.openChildRunBtn} #{sf.child_run_id.slice(0, 8)} ↗
+                        </button>
                       </div>
                     ))}
                   </div>

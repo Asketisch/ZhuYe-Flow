@@ -48,6 +48,7 @@ fn make_ctx(
                 finally_nodes: vec![],
                 manager: None,
                 capability_policy: None,
+                subflow_policy: None,
             },
             roles: BTreeMap::new(),
             skills: BTreeMap::new(),

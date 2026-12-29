@@ -110,6 +110,7 @@ impl NodeExecutor for ToolHubExecExecutor {
             gate_result: Some(gate),
             usage: TokenUsage::default(),
             capability_request: None,
+            subflow_request: None,
         })
     }
 }

@@ -44,6 +44,7 @@ pub mod sandboxes_ext;
 mod sandboxes_tasks;
 pub mod schedules_ext;
 pub mod shared_schedules;
+pub mod subflow_invocations;
 pub mod tokens_creds;
 pub mod toolhub;
 mod toolhub_policy;
@@ -112,6 +113,9 @@ pub use sandboxes::{NewSandboxParams, SandboxRow, SandboxesRepo};
 pub use sandboxes_ext::SandboxRuntimeMeta;
 pub use schedules_ext::{ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo};
 pub use shared_schedules::{SharedScheduleTaskRow, SharedScheduleVersionRow, SharedSchedulesRepo};
+pub use subflow_invocations::{
+    NewSubflowInvocationParams, SubflowInvocationRow, SubflowInvocationsRepo,
+};
 pub use tokens_creds::{HostTrustRow, TokensCredsRepo, UserGitCredRow};
 pub use toolhub::{
     ToolHubListFilter, ToolHubRepo, ToolHubToolRow, ToolHubVersionRow, UpsertToolHubParams,

@@ -258,6 +258,7 @@ fn build_draft_workflow_toml(
                     self_loop: None,
                     toolhub_tools: Vec::new(),
                     capability_policy: None,
+                    subflow_policy: None,
                 },
                 enabled: true,
                 config: BTreeMap::new(),
@@ -291,6 +292,7 @@ fn build_draft_workflow_toml(
                     }),
                     toolhub_tools: Vec::new(),
                     capability_policy: None,
+                    subflow_policy: None,
                 },
                 enabled: true,
                 config: BTreeMap::new(),
@@ -348,6 +350,7 @@ fn build_draft_workflow_toml(
         finally_nodes: Vec::new(),
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     };
     let toml_text = to_toml_pretty(&ir).ok()?;
     Some((key, clean_name, toml_text))

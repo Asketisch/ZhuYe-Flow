@@ -114,6 +114,36 @@ pub async fn execute_toolhub_publish_node(
             errs.join("; ")
         )));
     }
+    let source_context = [
+        prompt_vars
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        prompt_vars
+            .get("problem_statement")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        prompt_vars
+            .get("desired_tool_key")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        spec.key.as_str(),
+    ]
+    .join(" ");
+    for (field, candidate) in [
+        ("name", spec.name.as_str()),
+        ("description", spec.description.as_str()),
+    ] {
+        if let Some(fam) =
+            zhuye_skills::script_guard::detect_unexpected_script_drift(candidate, &source_context)
+        {
+            return Err(EngineError::Domain(format!(
+                "待发布 ToolHub 工具 `{}` 的 {field} 检测到异常文字体系漂移（{}），已阻断发布",
+                spec.key,
+                fam.as_str()
+            )));
+        }
+    }
 
     let test_report =
         tokio::fs::read_to_string(workspace_dir.join("artifacts/tool_test_report.json"))

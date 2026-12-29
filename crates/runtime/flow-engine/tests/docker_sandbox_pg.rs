@@ -130,6 +130,7 @@ async fn docker_container_persistent_and_ephemeral_lifecycle() {
         finally_nodes: vec![],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     };
     let wf_p = storage
         .workflows()
@@ -223,6 +224,7 @@ async fn docker_container_persistent_and_ephemeral_lifecycle() {
         finally_nodes: vec![],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     };
     let wf_e = storage
         .workflows()

@@ -319,6 +319,18 @@ export interface ArtifactContract {
   required: boolean;
 }
 
+export type SubFlowExecutionMode = "suspend_and_resume" | "inline";
+export type SubFlowFailurePolicy = "fail" | "fallback_approval" | "continue_with_error";
+export type SubFlowSandboxPolicy = "isolate" | "share_parent" | "seed_from_parent";
+
+export interface SubflowInvocationPolicy {
+  enabled: boolean;
+  allowed_subflows?: string[];
+  max_invocations_per_run?: number;
+  default_wait_and_resume?: boolean;
+  max_depth?: number;
+}
+
 export interface NodeSpec {
   id: string;
   title: string;
@@ -333,6 +345,7 @@ export interface NodeSpec {
   self_loop?: AgentSelfLoopPolicy | null;
   toolhub_tools?: string[];
   capability_policy?: import("./flowExt").CapabilityExtensionPolicy | null;
+  subflow_policy?: SubflowInvocationPolicy | null;
   prompt?: string;
   assignee_roles?: string[];
   assignee_users?: string[];
@@ -340,6 +353,11 @@ export interface NodeSpec {
   workflow_ref?: string;
   version_pin?: number | null;
   input_mapping?: Record<string, string>;
+  mode?: SubFlowExecutionMode;
+  output_mapping?: Record<string, string>;
+  on_failure?: SubFlowFailurePolicy;
+  sandbox_policy?: SubFlowSandboxPolicy;
+  timeout_secs?: number | null;
   enabled?: boolean;
   config?: Record<string, unknown>;
   inject_variables?: Record<string, unknown>;
@@ -524,6 +542,7 @@ export interface WorkflowIr {
   finally_nodes: NodeSpec[];
   manager?: WorkflowManagerSpec | null;
   capability_policy?: import("./flowExt").CapabilityExtensionPolicy | null;
+  subflow_policy?: SubflowInvocationPolicy | null;
 }
 
 export interface WorkflowRecord {

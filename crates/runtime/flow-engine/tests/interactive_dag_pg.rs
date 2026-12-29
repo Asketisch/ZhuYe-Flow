@@ -77,6 +77,7 @@ async fn task_pause_before_after_and_structured_input_guide_self_pg() {
             self_loop: None,
             toolhub_tools: vec![],
             capability_policy: None,
+            subflow_policy: None,
         },
         enabled: true,
         config: BTreeMap::new(),
@@ -121,6 +122,7 @@ async fn task_pause_before_after_and_structured_input_guide_self_pg() {
         finally_nodes: vec![],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     };
     let wf_row = storage
         .workflows()

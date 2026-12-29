@@ -342,6 +342,8 @@ pub async fn invoke_manager_agent(
         toolhub_tools: params.snapshot.toolhub_tools.values().cloned().collect(),
         toolhub_catalog: vec![],
         allow_dynamic_tool_request: false,
+        allow_dynamic_subflow: false,
+        allowed_subflows: vec![],
         artifact_root_dir: engine
             .storage()
             .blob_store()
@@ -352,6 +354,7 @@ pub async fn invoke_manager_agent(
         env,
         gate_sink: Arc::new(MemoryGateSink::new()),
         capability_sink: None,
+        subflow_sink: None,
         event_tx: tx,
         cancel: params.cancel.clone(),
     };
@@ -430,6 +433,7 @@ pub async fn invoke_manager_agent(
                     input_schema: vec![],
                     next_workflow_key: None,
                     next_workflow_inputs: BTreeMap::new(),
+                    wait_and_resume: false,
                     next_steps: vec![],
                     capability_request: None,
                 })
@@ -454,17 +458,7 @@ pub async fn invoke_manager_agent(
             decision: Box::new(decision),
             usage,
         },
-        Err(msg) => {
-            finish_error_fallback(
-                engine,
-                run.id,
-                intervention_id,
-                &spec.on_manager_error,
-                msg,
-                &usage,
-            )
-            .await
-        }
+        Err(msg) => finish_error_fallback(engine, run.id, intervention_id, &spec.on_manager_error, msg, &usage).await,
     }
 }
 

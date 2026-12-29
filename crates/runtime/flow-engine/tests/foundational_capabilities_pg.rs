@@ -203,6 +203,7 @@ async fn git_prep_rules_revisions_human_artifacts_workspace_rpc_and_pass_node_pg
                     }),
                     toolhub_tools: vec![],
                     capability_policy: None,
+                    subflow_policy: None,
                 },
                 enabled: true,
                 config: BTreeMap::new(),
@@ -275,6 +276,7 @@ async fn git_prep_rules_revisions_human_artifacts_workspace_rpc_and_pass_node_pg
         finally_nodes: vec![],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     };
 
     let wf_row = storage

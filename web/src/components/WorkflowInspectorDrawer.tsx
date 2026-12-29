@@ -762,6 +762,53 @@ export function WorkflowInspectorDrawer({
                   />
                 </label>
               </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>执行模式 (mode)</span>
+                  <select
+                    className="zf-select"
+                    value={selectedNode.mode || "suspend_and_resume"}
+                    onChange={(e) =>
+                      onPatchNode({ mode: e.target.value as "suspend_and_resume" | "inline" })
+                    }
+                  >
+                    <option value="suspend_and_resume">suspend_and_resume</option>
+                    <option value="inline">inline</option>
+                  </select>
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>失败策略 (on_failure)</span>
+                  <select
+                    className="zf-select"
+                    value={selectedNode.on_failure || "fail"}
+                    onChange={(e) =>
+                      onPatchNode({
+                        on_failure: e.target.value as "fail" | "fallback_approval" | "continue_with_error",
+                      })
+                    }
+                  >
+                    <option value="fail">fail</option>
+                    <option value="fallback_approval">fallback_approval</option>
+                    <option value="continue_with_error">continue_with_error</option>
+                  </select>
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>沙箱策略 (sandbox_policy)</span>
+                  <select
+                    className="zf-select"
+                    value={selectedNode.sandbox_policy || "isolate"}
+                    onChange={(e) =>
+                      onPatchNode({
+                        sandbox_policy: e.target.value as "isolate" | "share_parent" | "seed_from_parent",
+                      })
+                    }
+                  >
+                    <option value="isolate">isolate</option>
+                    <option value="share_parent">share_parent</option>
+                    <option value="seed_from_parent">seed_from_parent</option>
+                  </select>
+                </label>
+              </div>
             </div>
           )}
         </div>

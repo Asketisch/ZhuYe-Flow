@@ -140,6 +140,7 @@ fn apply_single_override(
                     self_loop: None,
                     toolhub_tools: vec![],
                     capability_policy: None,
+                    subflow_policy: None,
                 };
             }
             "approval" if !matches!(node.kind, NodeKind::Approval { .. }) => {
@@ -155,6 +156,11 @@ fn apply_single_override(
                     workflow_ref: String::new(),
                     version_pin: None,
                     input_mapping: BTreeMap::new(),
+                    mode: Default::default(),
+                    output_mapping: BTreeMap::new(),
+                    on_failure: Default::default(),
+                    sandbox_policy: Default::default(),
+                    timeout_secs: None,
                 };
             }
             "join" => node.kind = NodeKind::Join,

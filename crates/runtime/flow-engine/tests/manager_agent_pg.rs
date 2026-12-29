@@ -127,6 +127,7 @@ async fn normal_nodes_cache_only_and_manager_activates_once_on_complete_pg() {
             3,
         )),
         capability_policy: None,
+        subflow_policy: None,
     };
 
     let (_, run_id) = create_and_enqueue(&storage, proj, owner, ir).await;
@@ -193,6 +194,7 @@ async fn static_on_failure_edge_takes_precedence_over_manager_pg() {
             3,
         )),
         capability_policy: None,
+        subflow_policy: None,
     };
 
     let (_, run_id) = create_and_enqueue(&storage, proj, owner, ir).await;
@@ -237,6 +239,7 @@ async fn failure_triggers_manager_retry_with_guidance_and_completes_pg() {
             self_loop: None,
             toolhub_tools: vec![],
             capability_policy: None,
+            subflow_policy: None,
         },
         enabled: true,
         config: BTreeMap::new(),
@@ -275,6 +278,7 @@ async fn failure_triggers_manager_retry_with_guidance_and_completes_pg() {
             3,
         )),
         capability_policy: None,
+        subflow_policy: None,
     };
 
     let (_, run_id) = create_and_enqueue(&storage, proj, owner, ir).await;
@@ -335,6 +339,7 @@ async fn manager_budget_exhausted_and_trigger_downstream_workflow_pg() {
             1,
         )),
         capability_policy: None,
+        subflow_policy: None,
     };
     let (_, fail_run_id) = create_and_enqueue(&storage, proj, owner, fail_ir).await;
     let out_fail = claim_and_run(&storage, &engine, fail_run_id, &wid).await;
@@ -369,6 +374,7 @@ async fn manager_budget_exhausted_and_trigger_downstream_workflow_pg() {
         finally_nodes: vec![],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     };
     let _ = storage
         .workflows()
@@ -410,6 +416,7 @@ async fn manager_budget_exhausted_and_trigger_downstream_workflow_pg() {
         finally_nodes: vec![],
         manager: Some(trig_mgr),
         capability_policy: None,
+        subflow_policy: None,
     };
     let (_, up_run_id) = create_and_enqueue(&storage, proj, owner, upstream_ir).await;
     let out_up = claim_and_run(&storage, &engine, up_run_id, &wid).await;

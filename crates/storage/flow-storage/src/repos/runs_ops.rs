@@ -89,7 +89,7 @@ impl RunsRepo {
                     error = COALESCE(error, '用户手动取消运行'),
                     finished_at = NOW(),
                     updated_at = NOW()
-                WHERE id = $1 AND status IN ('queued', 'waiting_input', 'waiting_approval', 'waiting_capability', 'paused')
+                WHERE id = $1 AND status IN ('queued', 'waiting_input', 'waiting_approval', 'waiting_capability', 'waiting_subflow', 'paused')
                 "#,
                 &[&run_id],
             )
@@ -109,7 +109,7 @@ impl RunsRepo {
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
             tx.execute(
-                "UPDATE node_runs SET status = 'cancelled', finished_at = NOW(), updated_at = NOW() WHERE run_id = $1 AND status IN ('running', 'paused', 'waiting_input', 'waiting_approval', 'waiting_capability', 'pending')",
+                "UPDATE node_runs SET status = 'cancelled', finished_at = NOW(), updated_at = NOW() WHERE run_id = $1 AND status IN ('running', 'paused', 'waiting_input', 'waiting_approval', 'waiting_capability', 'waiting_subflow', 'pending')",
                 &[&run_id],
             )
             .await

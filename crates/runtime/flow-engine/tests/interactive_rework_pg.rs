@@ -78,6 +78,7 @@ async fn dynamic_jump_to_cleans_subgraph_vars_and_bypasses_max_reworks_pg() {
             self_loop: None,
             toolhub_tools: vec![],
             capability_policy: None,
+            subflow_policy: None,
         },
         enabled: true,
         config: BTreeMap::new(),
@@ -132,6 +133,7 @@ async fn dynamic_jump_to_cleans_subgraph_vars_and_bypasses_max_reworks_pg() {
         finally_nodes: vec![],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     };
     let wf_row = storage
         .workflows()

@@ -50,6 +50,7 @@ pub mod sandbox_streams;
 pub mod sandboxes;
 pub mod schedules_ext;
 pub mod studio_debug_ops;
+pub mod subflows;
 pub mod toolhub;
 pub mod triage;
 pub mod workflow_packages;

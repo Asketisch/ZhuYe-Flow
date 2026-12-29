@@ -126,6 +126,7 @@ expect_text_contains = ["ITEMS:a,b"]
         finally_nodes: vec![],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     }
 }
 
@@ -143,6 +144,7 @@ fn build_origin_workflow(wf_key: &str, forge_key: &str, prompt: String) -> Workf
             self_loop: None,
             toolhub_tools: vec![],
             capability_policy: None,
+            subflow_policy: None,
         },
         enabled: true,
         config: BTreeMap::new(),
@@ -177,6 +179,7 @@ fn build_origin_workflow(wf_key: &str, forge_key: &str, prompt: String) -> Workf
             auto_publish_on_green: None,
             skip_plan_approval_for_low_risk: None,
         }),
+        subflow_policy: None,
     }
 }
 
@@ -475,26 +478,12 @@ async fn tool_forge_failure_fallback_and_reuse_hot_wakeup_pg() {
     .await;
     let r1 = claim_and_run(&storage, &engine, run_reuse_id, &worker_id).await;
     assert_eq!(r1.status, RunStatus::WaitingCapability);
-    let req_rows = storage
-        .capability_requests()
-        .list_for_origin_run(run_reuse_id)
-        .await
-        .unwrap();
+    let req_rows = storage.capability_requests().list_for_origin_run(run_reuse_id).await.unwrap();
     assert_eq!(req_rows[0].status, "reused");
     assert!(req_rows[0].forge_run_id.is_none());
 
-    let reuse_run_row = storage
-        .runs()
-        .get_by_id(run_reuse_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let reuse_run_row = storage.runs().get_by_id(run_reuse_id).await.unwrap().unwrap();
     reconcile_hot_reuse_wakeup(&engine, &reuse_run_row).await;
     let r2 = claim_and_run(&storage, &engine, run_reuse_id, &worker_id).await;
-    assert_eq!(
-        r2.status,
-        RunStatus::Succeeded,
-        "reuse r2 err: {:?}",
-        r2.error
-    );
+    assert_eq!(r2.status, RunStatus::Succeeded, "reuse r2 err: {:?}", r2.error);
 }

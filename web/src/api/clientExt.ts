@@ -915,4 +915,8 @@ export const flowExtApi = {
       `/issues/${issueId}/comments/${commentId}/answer`,
       { method: "POST", body: JSON.stringify(payload) },
     ),
+  listRunSubflows: (runId: string) =>
+    apiFetch<import("../types/flowExt").SubflowInvocationItem[]>(
+      `/runs/${encodeURIComponent(runId)}/subflows`,
+    ),
 };

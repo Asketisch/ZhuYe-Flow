@@ -195,6 +195,8 @@ pub async fn run_scheduler_loop(
                 suspend_status = Some(RunStatus::WaitingApproval);
             } else if has_st(NodeRunStatus::WaitingCapability) {
                 suspend_status = Some(RunStatus::WaitingCapability);
+            } else if has_st(NodeRunStatus::WaitingSubflow) {
+                suspend_status = Some(RunStatus::WaitingSubflow);
             } else if has_st(NodeRunStatus::Paused) {
                 suspend_status = Some(RunStatus::Paused);
             } else if let Some(pending_st) = state

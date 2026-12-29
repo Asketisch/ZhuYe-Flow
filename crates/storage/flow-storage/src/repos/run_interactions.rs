@@ -140,7 +140,7 @@ impl RunsRepo {
                         pause_mode = $3,
                         status = CASE WHEN status = 'queued' THEN 'paused' ELSE status END,
                         updated_at = NOW()
-                    WHERE id = $1 AND status IN ('queued', 'running', 'paused', 'waiting_input', 'waiting_approval', 'waiting_capability')
+                    WHERE id = $1 AND status IN ('queued', 'running', 'paused', 'waiting_input', 'waiting_approval', 'waiting_capability', 'waiting_subflow')
                     "#,
                     &[&run_id, &uid, &mode_str],
                 )

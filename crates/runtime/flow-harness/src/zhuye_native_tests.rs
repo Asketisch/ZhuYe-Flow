@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use flow_protocol::{GateDecision, SkillSpec};
+use flow_protocol::{AgentRoleSpec, GateDecision, SkillSpec};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -134,15 +134,22 @@ async fn zhuye_native_executes_offline_with_mock_effort_and_session_metadata() {
         }],
         mcp_servers: vec![],
         rules: vec![],
+        allowed_tools: vec![],
+        denied_tools: vec![],
+        enabled_plugins: vec![],
+        disabled_plugins: vec![],
         toolhub_tools: vec![],
         toolhub_catalog: vec![],
         allow_dynamic_tool_request: false,
+        allow_dynamic_subflow: false,
+        allowed_subflows: vec![],
         artifact_root_dir: None,
         docker_container: None,
         workflow_vars: BTreeMap::from([("branch".to_string(), serde_json::json!("develop"))]),
         env: BTreeMap::new(),
         gate_sink: sink.clone(),
         capability_sink: None,
+        subflow_sink: None,
         event_tx: tx,
         cancel: CancellationToken::new(),
     };

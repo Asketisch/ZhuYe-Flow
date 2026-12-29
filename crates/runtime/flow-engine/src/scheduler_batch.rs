@@ -40,6 +40,7 @@ pub(crate) async fn run_sliding_window(
     decrypted_env: &BTreeMap<String, String>,
     workspace_dir: &std::path::Path,
     sandbox: &flow_nodes::ActiveSandbox,
+    sandbox_pool: &crate::sandbox_pool::RunSandboxPool,
     cancel: &CancellationToken,
     node_cancel: &CancellationToken,
     depth: u8,
@@ -143,24 +144,31 @@ pub(crate) async fn run_sliding_window(
                 let vars_clone = state.variables.clone();
                 let env_clone = decrypted_env.clone();
                 let ws_clone = workspace_dir.to_path_buf();
-                let sbx_clone = sandbox.clone();
+                let pool_clone = sandbox_pool.clone();
+                let _base_sbx = sandbox;
                 let tok = batch_cancel.clone();
 
                 join_set.spawn(async move {
-                    let res = run_node_attempt(
-                        &eng,
-                        &run_clone,
-                        &snap_clone,
-                        &node,
-                        attempt,
-                        &vars_clone,
-                        &env_clone,
-                        &ws_clone,
-                        &sbx_clone,
-                        &tok,
-                        depth,
-                    )
-                    .await;
+                    let sbx_res = pool_clone.acquire_for_node(&node, &snap_clone, &tok).await;
+                    let res = match sbx_res {
+                        Ok((slot_sbx, _hash)) => {
+                            run_node_attempt(
+                                &eng,
+                                &run_clone,
+                                &snap_clone,
+                                &node,
+                                attempt,
+                                &vars_clone,
+                                &env_clone,
+                                &ws_clone,
+                                &slot_sbx,
+                                &tok,
+                                depth,
+                            )
+                            .await
+                        }
+                        Err(err) => Err(err),
+                    };
                     (nid, attempt, res)
                 });
             }

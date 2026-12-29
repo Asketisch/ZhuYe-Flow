@@ -47,6 +47,7 @@ fn test_ir(manager: Option<WorkflowManagerSpec>) -> WorkflowIr {
         finally_nodes: vec![],
         manager,
         capability_policy: None,
+        subflow_policy: None,
     }
 }
 
@@ -116,6 +117,7 @@ fn parse_and_validate_manager_decisions() {
         input_schema: vec![],
         next_workflow_key: Some("other-wf".to_string()),
         next_workflow_inputs: BTreeMap::new(),
+        wait_and_resume: false,
         next_steps: vec![],
         capability_request: None,
     };

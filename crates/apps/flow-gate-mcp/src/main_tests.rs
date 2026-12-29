@@ -16,6 +16,7 @@ fn mcp_submit_gate_manager_decision_get_var_and_toolhub_roundtrip() {
     let out_file = dir.path().join("gate_result.json");
     let dec_file = dir.path().join("manager_decision.json");
     let cap_file = dir.path().join("capability_request.json");
+    let sf_file = dir.path().join("subflow_request.json");
     let vars = BTreeMap::from([("branch".to_string(), json!("develop"))]);
     let catalog = vec![ToolHubCatalogEntry {
         key: "brief-gen".to_string(),
@@ -35,6 +36,7 @@ fn mcp_submit_gate_manager_decision_get_var_and_toolhub_roundtrip() {
         &out_file,
         Some(&dec_file),
         Some(&cap_file),
+        Some(&sf_file),
         &vars,
         &catalog,
     )
@@ -46,12 +48,13 @@ fn mcp_submit_gate_manager_decision_get_var_and_toolhub_roundtrip() {
         &out_file,
         Some(&dec_file),
         Some(&cap_file),
+        Some(&sf_file),
         &vars,
         &catalog,
     )
     .unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 6);
 
     let search = handle_jsonrpc_request(
         &json!({
@@ -63,6 +66,7 @@ fn mcp_submit_gate_manager_decision_get_var_and_toolhub_roundtrip() {
         &out_file,
         Some(&dec_file),
         Some(&cap_file),
+        Some(&sf_file),
         &vars,
         &catalog,
     )
@@ -93,6 +97,7 @@ fn mcp_submit_gate_manager_decision_get_var_and_toolhub_roundtrip() {
         &out_file,
         Some(&dec_file),
         Some(&cap_file),
+        Some(&sf_file),
         &vars,
         &catalog,
     )
@@ -104,6 +109,33 @@ fn mcp_submit_gate_manager_decision_get_var_and_toolhub_roundtrip() {
         persisted_cap.desired_tool_key.as_deref(),
         Some("csv-to-json")
     );
+
+    let sf = handle_jsonrpc_request(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "tools/call",
+            "params": {
+                "name": "invoke_subworkflow",
+                "arguments": {
+                    "workflow_ref": "builtin-tool-forge",
+                    "inputs": { "title": "demo" },
+                    "wait_and_resume": true
+                }
+            }
+        }),
+        &out_file,
+        Some(&dec_file),
+        Some(&cap_file),
+        Some(&sf_file),
+        &vars,
+        &catalog,
+    )
+    .unwrap();
+    assert_eq!(sf["result"]["isError"], false);
+    let persisted_sf: flow_protocol::DynamicSubflowPayload =
+        serde_json::from_str(&std::fs::read_to_string(&sf_file).unwrap()).unwrap();
+    assert_eq!(persisted_sf.workflow_ref, "builtin-tool-forge");
 
     let submit = handle_jsonrpc_request(
         &json!({
@@ -123,6 +155,7 @@ fn mcp_submit_gate_manager_decision_get_var_and_toolhub_roundtrip() {
         &out_file,
         Some(&dec_file),
         Some(&cap_file),
+        Some(&sf_file),
         &vars,
         &catalog,
     )
@@ -149,6 +182,7 @@ fn mcp_submit_gate_manager_decision_get_var_and_toolhub_roundtrip() {
         &out_file,
         Some(&dec_file),
         Some(&cap_file),
+        Some(&sf_file),
         &vars,
         &catalog,
     )

@@ -69,6 +69,7 @@ impl NodeExecutor for TransformExecutor {
             }),
             usage: Default::default(),
             capability_request: None,
+            subflow_request: None,
         })
     }
 }

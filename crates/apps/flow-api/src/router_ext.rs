@@ -153,6 +153,14 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
         )
         .route("/toolhub/tools/{id}/rollback", post(toolhub::rollback_tool))
         .route("/toolhub/tools/{id}/install", post(toolhub::install_tool))
+        .route(
+            "/toolhub/tools/{id}/metrics",
+            get(crate::routes::toolhub_iterate::get_tool_metrics),
+        )
+        .route(
+            "/toolhub/tools/{id}/iterate",
+            post(crate::routes::toolhub_iterate::iterate_tool),
+        )
         .route("/toolhub/validate", post(toolhub::validate_tool))
         .route(
             "/projects/{id}/toolhub-policy",
@@ -254,6 +262,26 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
             get(sandbox_console::get_sandbox_runtime_info),
         )
         .route("/sandboxes/gc", post(sandbox_console::gc_sandboxes))
+        .route(
+            "/sandboxes/tier-stats",
+            get(crate::routes::sandboxes_tier::get_tier_stats),
+        )
+        .route(
+            "/sandboxes/{id}/freeze",
+            post(crate::routes::sandboxes_tier::freeze_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/snapshot",
+            post(crate::routes::sandboxes_tier::snapshot_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/wake",
+            post(crate::routes::sandboxes_tier::wake_sandbox),
+        )
+        .route(
+            "/sandboxes/{id}/detach",
+            post(crate::routes::sandboxes_tier::detach_sandbox),
+        )
         .route(
             "/sandboxes/{id}/config",
             axum::routing::patch(sandbox_console::patch_sandbox),
@@ -446,7 +474,21 @@ pub fn mount_extended_routes(router: Router<AppState>) -> Router<AppState> {
             post(triage::answer_issue_question),
         )
         // 平台能力清单（MCP / OpenAPI 发现）
-        .route("/capabilities", get(mcp_tools_ext::capabilities_manifest));
+        .route("/capabilities", get(mcp_tools_ext::capabilities_manifest))
+        .route(
+            "/runs/{id}/subflows",
+            get(crate::routes::subflows::list_run_subflows),
+        )
+        .route(
+            "/runtime-profiles",
+            get(crate::routes::runtime_profiles::list_runtime_profiles)
+                .post(crate::routes::runtime_profiles::save_runtime_profile),
+        )
+        .route(
+            "/runtime-profiles/{id}",
+            put(crate::routes::runtime_profiles::update_runtime_profile)
+                .delete(crate::routes::runtime_profiles::delete_runtime_profile),
+        );
     let router = crate::routes::executor_configs::mount_routes(router);
     crate::router_roadmap::mount_roadmap_routes(router)
 }

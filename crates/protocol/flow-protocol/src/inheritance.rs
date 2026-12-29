@@ -51,6 +51,9 @@ pub struct NodeOverridePatch {
     /// 覆写节点级沙箱配置补丁。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<crate::sandbox_ext::SandboxOverridePatch>,
+    /// 覆写节点级运行时环境、技能、工具、MCP 与插件配置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_override: Option<crate::runtime_profile::AgentNodeRuntimeOverride>,
 }
 
 /// 基于锚点的插入/替换节点条目。

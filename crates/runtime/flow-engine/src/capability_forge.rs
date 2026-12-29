@@ -251,6 +251,14 @@ pub async fn handle_capability_request(
         })
         .await?;
 
+    let prev_cases = crate::toolhub_metrics_hook::persist_council_and_collect_prev_cases(
+        engine.storage(),
+        cap_row.id,
+        &request,
+        snapshot,
+    )
+    .await;
+
     let auto_publish = policy
         .auto_publish_on_green
         .unwrap_or(governance.auto_publish_on_green);
@@ -258,8 +266,9 @@ pub async fn handle_capability_request(
         || policy.skip_plan_approval_for_low_risk.unwrap_or(false);
 
     let desired_key = request
-        .desired_tool_key
+        .target_tool_key
         .clone()
+        .or_else(|| request.desired_tool_key.clone())
         .unwrap_or_else(|| format!("custom-tool-{}", &cap_row.id.simple().to_string()[..8]));
     let forge_inputs = json!({
         "request_id": cap_row.id,
@@ -268,6 +277,11 @@ pub async fn handle_capability_request(
         "title": request.title,
         "problem_statement": request.problem_statement,
         "desired_tool_key": desired_key,
+        "action": request.action.as_str(),
+        "target_tool_key": request.target_tool_key.unwrap_or_default(),
+        "target_tool_version": request.target_tool_version.unwrap_or_default(),
+        "failure_evidence": request.failure_evidence.unwrap_or_default(),
+        "_previous_test_cases": prev_cases,
         "suggested_runtime": request.suggested_runtime.map_or("script", |r| r.as_str()),
         "input_schema": request.input_schema.unwrap_or_else(|| json!({ "type": "object" })),
         "expected_output": request.expected_output.unwrap_or_default(),

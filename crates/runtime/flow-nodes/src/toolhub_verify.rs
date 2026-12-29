@@ -79,6 +79,22 @@ fn resolve_manifest_path(ctx: &NodeRunContext) -> Result<String, NodeError> {
     ))
 }
 
+/// 比较两段 `major.minor.patch` 语义化版本号（忽略预发布后缀），判断 `candidate > baseline`。
+fn is_semver_greater(candidate: &str, baseline: &str) -> bool {
+    let parse = |raw: &str| -> Option<(u64, u64, u64)> {
+        let core = raw.trim().trim_start_matches('v').split('-').next()?;
+        let mut parts = core.split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next().unwrap_or("0").parse().ok()?;
+        let patch = parts.next().unwrap_or("0").parse().ok()?;
+        Some((major, minor, patch))
+    };
+    match (parse(candidate), parse(baseline)) {
+        (Some(c), Some(b)) => c > b,
+        _ => candidate.trim() != baseline.trim(),
+    }
+}
+
 #[async_trait]
 impl NodeExecutor for ToolHubVerifyExecutor {
     fn kind(&self) -> &'static str {
@@ -160,6 +176,63 @@ impl NodeExecutor for ToolHubVerifyExecutor {
             });
         }
 
+        // 自迭代模式：强制 SemVer 严格递增，并回归既有已发布版本的全部测试用例。
+        let prev_ver = ctx
+            .rendered_config
+            .get("previous_version")
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                ctx.workflow_vars
+                    .get("target_tool_version")
+                    .and_then(|v| v.as_str())
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let is_iterate = ctx
+            .workflow_vars
+            .get("action")
+            .and_then(|v| v.as_str())
+            .is_some_and(|a| a.eq_ignore_ascii_case("iterate"))
+            || prev_ver.is_some();
+        if is_iterate
+            && let Some(old_v) = prev_ver
+            && !is_semver_greater(&spec.version, old_v)
+        {
+            findings.push(GateFinding {
+                severity: Some("error".to_string()),
+                title: "自迭代版本号未递增".to_string(),
+                evidence: Some(format!(
+                    "新版本 `{}` 必须严格高于基线版本 `{old_v}`（SemVer）",
+                    spec.version
+                )),
+            });
+        }
+
+        let mut all_test_cases = spec.test_cases.clone();
+        if is_iterate && let Some(prev_spec) = ctx.snapshot.toolhub_tools.get(&spec.key) {
+            for tc in &prev_spec.test_cases {
+                if !all_test_cases.iter().any(|x| x.name == tc.name) {
+                    let mut reg = tc.clone();
+                    reg.name = format!("[regression] {}", tc.name);
+                    all_test_cases.push(reg);
+                }
+            }
+        }
+        if let Some(extra_prev) = ctx.workflow_vars.get("_previous_test_cases").and_then(|v| {
+            serde_json::from_value::<Vec<flow_protocol::ToolTestCase>>(v.clone()).ok()
+        }) {
+            for tc in extra_prev {
+                if !all_test_cases
+                    .iter()
+                    .any(|x| x.name == tc.name || x.name == format!("[regression] {}", tc.name))
+                {
+                    let mut reg = tc;
+                    reg.name = format!("[regression] {}", reg.name);
+                    all_test_cases.push(reg);
+                }
+            }
+        }
+
         let mut available_tools = ctx.snapshot.toolhub_tools.clone();
         available_tools.insert(spec.key.clone(), spec.clone());
         let th_ctx = ToolHubExecContext {
@@ -174,11 +247,11 @@ impl NodeExecutor for ToolHubVerifyExecutor {
             depth: 0,
         };
 
-        let mut case_results = Vec::with_capacity(spec.test_cases.len());
+        let mut case_results = Vec::with_capacity(all_test_cases.len());
         let mut passed_count = 0usize;
         let mut failed_count = 0usize;
         if findings.is_empty() {
-            for tc in &spec.test_cases {
+            for tc in &all_test_cases {
                 let res = execute_toolhub_spec(&spec, tc.input.clone(), &th_ctx).await;
                 match verify_test_case_expectation(tc, &res) {
                     Ok(()) => {
@@ -286,6 +359,7 @@ impl NodeExecutor for ToolHubVerifyExecutor {
             gate_result: Some(gate),
             usage: TokenUsage::default(),
             capability_request: None,
+            subflow_request: None,
         })
     }
 }

@@ -113,4 +113,20 @@ pub(crate) const MIGRATIONS: &[(&str, &str)] = &[
         "028_executor_model_configs",
         include_str!("../../../../migrations/028_executor_model_configs.sql"),
     ),
+    (
+        "029_subflow_invocations",
+        include_str!("../../../../migrations/029_subflow_invocations.sql"),
+    ),
+    (
+        "030_agent_runtime_profiles",
+        include_str!("../../../../migrations/030_agent_runtime_profiles.sql"),
+    ),
+    (
+        "031_toolhub_metrics_and_council",
+        include_str!("../../../../migrations/031_toolhub_metrics_and_council.sql"),
+    ),
+    (
+        "032_sandbox_tiered_snapshots",
+        include_str!("../../../../migrations/032_sandbox_tiered_snapshots.sql"),
+    ),
 ];

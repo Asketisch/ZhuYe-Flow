@@ -7,8 +7,7 @@ use std::path::Path;
 use flow_domain::MANAGER_NODE_ID;
 use flow_nodes::ActiveSandbox;
 use flow_protocol::{
-    EdgeSpec, FlowEventCategory, InteractionPhase, ManagerDecisionAction, ManagerTrigger,
-    RunStatus, WorkflowSnapshot,
+    EdgeSpec, InteractionPhase, ManagerDecisionAction, ManagerTrigger, RunStatus, WorkflowSnapshot,
 };
 use flow_storage::RunRow;
 use serde_json::json;
@@ -20,11 +19,10 @@ use crate::manager_agent::{
 use crate::manager_helpers::{
     apply_retry_node, apply_vars_patch, create_manager_human_request, execute_manager_jump_back,
     finalize_and_emit_manager_decision, mark_completion_done, maybe_create_fallback_human_request,
-    trigger_downstream_workflow,
 };
 use crate::report_cache::RunReportCache;
 use crate::resume::finalize_resumed_pass;
-use crate::state::{RunRuntimeState, emit_flow_event};
+use crate::state::RunRuntimeState;
 use crate::{EngineError, WorkflowEngine};
 
 /// 管理 Agent 决策处理后，调度主循环应执行的下一步控制流动作。
@@ -349,39 +347,17 @@ pub async fn handle_workflow_completion(
             ManagerLoopDirective::FinishSucceeded
         }
         ManagerDecisionAction::TriggerWorkflow => {
-            let next_key = decision
-                .next_workflow_key
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or_default();
-            match trigger_downstream_workflow(engine, run, next_key, &decision.next_workflow_inputs)
-                .await
-            {
-                Ok(child_id) => {
-                    triggered_run_id = Some(child_id);
-                    state
-                        .variables
-                        .insert("_manager_next_run_id".to_string(), json!(child_id));
-                    emit_flow_event(
-                        engine.storage(),
-                        run.id,
-                        Some(MANAGER_NODE_ID),
-                        FlowEventCategory::Control,
-                        "manager.workflow_triggered",
-                        json!({
-                            "intervention_id": intervention_id,
-                            "next_workflow_key": next_key,
-                            "triggered_run_id": child_id,
-                        }),
-                    )
-                    .await;
-                    mark_completion_done(state);
-                    ManagerLoopDirective::FinishSucceeded
-                }
-                Err(err) => ManagerLoopDirective::Fail(format!(
-                    "管理 Agent 触发下游工作流 `{next_key}` 失败: {err}"
-                )),
-            }
+            let (dir, cid) = crate::subflow_helpers::handle_manager_trigger_workflow(
+                engine,
+                run,
+                snapshot,
+                state,
+                intervention_id,
+                &decision,
+            )
+            .await;
+            triggered_run_id = cid;
+            dir
         }
         ManagerDecisionAction::AskHuman => {
             let prompt = decision

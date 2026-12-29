@@ -7,6 +7,7 @@
 
 pub mod assistant;
 pub mod catalog;
+pub mod discussion;
 pub mod eval_runner;
 pub mod event;
 pub mod executor_config;
@@ -20,8 +21,10 @@ pub mod observability;
 pub mod p0_collab;
 pub mod roadmap;
 pub mod run;
+pub mod runtime_profile;
 pub mod sandbox;
 pub mod sandbox_ext;
+pub mod subflow;
 pub mod toolhub;
 pub mod toolhub_governance;
 pub mod workspace;
@@ -39,6 +42,10 @@ pub use assistant::{
 pub use catalog::{
     AgentHookSpec, AgentRoleSpec, CustomHarnessSpec, McpServerSpec, McpTransport, RepositorySpec,
     RuleSpec, SUPPORTED_HARNESSES, SkillSpec, supported_harness_keys,
+};
+pub use discussion::{
+    CapabilityRequestAction, CouncilDecisionKind, CouncilVerdict, DiscussionLeadSpec,
+    DiscussionModeSpec, DiscussionParticipantSpec,
 };
 pub use eval_runner::{
     RunEvalDimension, RunEvalRecommendation, RunEvaluationReport, RunnerRuntimeInfo,
@@ -63,9 +70,11 @@ pub use interaction::{
     WorkspaceJumpPolicy,
 };
 pub use ir::{
-    AgentSelfLoopPolicy, ArtifactContract, EdgeCondition, EdgeSpec, JoinRule, NodeErrorStrategy,
-    NodeExecutionPolicy, NodeKind, NodeSpec, NodeUiMeta, TracePolicy, VerificationGate, WorkflowIr,
-    WorkflowManagerSpec, WorkflowMetadata, WorkflowRequirement,
+    AgentSelfLoopPolicy, ArtifactContract, DynamicSubflowPayload, EdgeCondition, EdgeSpec,
+    JoinRule, NodeErrorStrategy, NodeExecutionPolicy, NodeKind, NodeSpec, NodeUiMeta,
+    SubFlowExecutionMode, SubFlowFailurePolicy, SubFlowSandboxPolicy, SubflowInvocationPolicy,
+    TracePolicy, VerificationGate, WorkflowIr, WorkflowManagerSpec, WorkflowMetadata,
+    WorkflowRequirement,
 };
 pub use manager::{
     ManagerDecision, ManagerDecisionAction, ManagerInterventionSummary, ManagerTrigger,
@@ -86,7 +95,11 @@ pub use run::{
     PreflightIssue, PreflightReport, RouteDecision, RunGitContext, RunStatus, TokenUsage,
     WorkflowSnapshot,
 };
-pub use sandbox::{SandboxDriver, SandboxMode, SandboxSpec, SandboxStatus};
+pub use runtime_profile::{AgentNodeRuntimeOverride, AgentRuntimeProfileSpec, AssetMergeMode};
+pub use sandbox::{
+    SandboxDriver, SandboxIdleTierPolicy, SandboxMode, SandboxSnapshotKind, SandboxSpec,
+    SandboxStatus, SandboxTier, WorkerHeadroomSnapshot,
+};
 pub use sandbox_ext::{
     DockerRuntimeInfo, SandboxDriftPolicy, SandboxEnvSpec, SandboxGcItem, SandboxGcReport,
     SandboxLlmRelayMode, SandboxLogChunk, SandboxMountSpec, SandboxNetworkMode,

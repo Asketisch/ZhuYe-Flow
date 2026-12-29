@@ -262,6 +262,9 @@ pub struct ManagerDecision {
     /// `trigger_workflow` 时传递的输入参数。
     #[serde(default)]
     pub next_workflow_inputs: BTreeMap<String, serde_json::Value>,
+    /// `trigger_workflow` 时是否挂起当前 Run 等待下游子流完成后唤醒续跑。
+    #[serde(default)]
+    pub wait_and_resume: bool,
     /// 推荐给人类或后续流程的下一步行动清单。
     #[serde(default)]
     pub next_steps: Vec<String>,

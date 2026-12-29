@@ -232,6 +232,7 @@ export function WorkflowInspectorDrawer({
             >
               <option value="">继承工作流</option>
               <option value="docker">docker</option>
+              <option value="gvisor">gvisor</option>
               <option value="os_sandbox">os_sandbox</option>
               <option value="cow">cow</option>
               <option value="passthrough">passthrough</option>
@@ -506,6 +507,118 @@ export function WorkflowInspectorDrawer({
                   </div>
                 )}
               </div>
+              <details style={{ fontSize: "0.76rem", borderTop: "1px dashed var(--border-subtle)", paddingTop: "0.45rem" }}>
+                <summary style={{ cursor: "pointer", fontWeight: 500, color: "var(--text-secondary)" }}>
+                  节点级运行时与能力覆盖（RuntimeProfile / Skills / MCP / Tools / Plugins）
+                </summary>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: "0.5rem", marginTop: "0.5rem" }}>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>RuntimeProfile 引用</span>
+                    <input
+                      className="zf-input"
+                      placeholder="留空继承角色"
+                      value={selectedNode.runtime_profile_ref || ""}
+                      onChange={(e) => onPatchNode({ runtime_profile_ref: e.target.value.trim() || null })}
+                    />
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>只读覆盖 (readonly)</span>
+                    <select
+                      className="zf-select"
+                      value={selectedNode.readonly === true ? "true" : selectedNode.readonly === false ? "false" : ""}
+                      onChange={(e) => onPatchNode({ readonly: e.target.value === "" ? null : e.target.value === "true" })}
+                    >
+                      <option value="">继承上层</option>
+                      <option value="true">强制只读</option>
+                      <option value="false">允许读写</option>
+                    </select>
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>Skills 覆盖（逗号分隔）</span>
+                    <input
+                      className="zf-input"
+                      value={(selectedNode.skills ?? []).join(", ")}
+                      onChange={(e) => onPatchNode({ skills: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })}
+                    />
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>Skills 合并模式</span>
+                    <select
+                      className="zf-select"
+                      value={selectedNode.skills_mode || "inherit"}
+                      onChange={(e) => onPatchNode({ skills_mode: e.target.value as NodeSpec["skills_mode"] })}
+                    >
+                      <option value="inherit">inherit</option>
+                      <option value="extend">extend</option>
+                      <option value="replace">replace</option>
+                    </select>
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>MCP Servers 覆盖（逗号分隔）</span>
+                    <input
+                      className="zf-input"
+                      value={(selectedNode.mcp_servers ?? []).join(", ")}
+                      onChange={(e) => onPatchNode({ mcp_servers: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })}
+                    />
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>MCP 合并模式</span>
+                    <select
+                      className="zf-select"
+                      value={selectedNode.mcp_mode || "inherit"}
+                      onChange={(e) => onPatchNode({ mcp_mode: e.target.value as NodeSpec["mcp_mode"] })}
+                    >
+                      <option value="inherit">inherit</option>
+                      <option value="extend">extend</option>
+                      <option value="replace">replace</option>
+                    </select>
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>allowed_tools（逗号分隔）</span>
+                    <input
+                      className="zf-input"
+                      value={(selectedNode.allowed_tools ?? []).join(", ")}
+                      onChange={(e) => onPatchNode({ allowed_tools: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })}
+                    />
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>denied_tools（逗号分隔）</span>
+                    <input
+                      className="zf-input"
+                      value={(selectedNode.denied_tools ?? []).join(", ")}
+                      onChange={(e) => onPatchNode({ denied_tools: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })}
+                    />
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>工具策略合并模式</span>
+                    <select
+                      className="zf-select"
+                      value={selectedNode.tool_policy_mode || "inherit"}
+                      onChange={(e) => onPatchNode({ tool_policy_mode: e.target.value as NodeSpec["tool_policy_mode"] })}
+                    >
+                      <option value="inherit">inherit</option>
+                      <option value="extend">extend</option>
+                      <option value="replace">replace</option>
+                    </select>
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>enabled_plugins（逗号分隔）</span>
+                    <input
+                      className="zf-input"
+                      value={(selectedNode.enabled_plugins ?? []).join(", ")}
+                      onChange={(e) => onPatchNode({ enabled_plugins: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })}
+                    />
+                  </label>
+                  <label style={{ display: "grid", gap: 3 }}>
+                    <span>disabled_plugins（逗号分隔）</span>
+                    <input
+                      className="zf-input"
+                      value={(selectedNode.disabled_plugins ?? []).join(", ")}
+                      onChange={(e) => onPatchNode({ disabled_plugins: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })}
+                    />
+                  </label>
+                </div>
+              </details>
               <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                   <span>节点提示词 (node_prompt，支持 Jinja2 {"{{ nodes.id.key }}"})</span>
@@ -726,6 +839,65 @@ export function WorkflowInspectorDrawer({
             </div>
           )}
 
+          {selectedNode.kind === "discussion" && (
+            <div style={{ display: "grid", gap: "0.55rem", padding: "0.65rem", borderRadius: 8, background: "var(--bg-subtle)" }}>
+              <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                <span>评议议题 (topic，支持 Jinja2 变量)</span>
+                <textarea
+                  className="zf-textarea"
+                  rows={3}
+                  value={selectedNode.topic || ""}
+                  onChange={(e) => onPatchNode({ topic: e.target.value })}
+                />
+              </label>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 8 }}>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>模式 (mode)</span>
+                  <select
+                    className="zf-select"
+                    value={selectedNode.mode === "sequential" ? "sequential" : "concurrent"}
+                    onChange={(e) => onPatchNode({ mode: e.target.value as "concurrent" | "sequential" })}
+                  >
+                    <option value="concurrent">concurrent</option>
+                    <option value="sequential">sequential</option>
+                  </select>
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>最大轮数 (max_rounds)</span>
+                  <input
+                    className="zf-input"
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={selectedNode.max_rounds ?? 3}
+                    onChange={(e) => onPatchNode({ max_rounds: Number.parseInt(e.target.value, 10) || 3 })}
+                  />
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>裁决输出路径</span>
+                  <input
+                    className="zf-input"
+                    value={selectedNode.verdict_artifact || "artifacts/council_verdict.json"}
+                    onChange={(e) => onPatchNode({ verdict_artifact: e.target.value })}
+                  />
+                </label>
+              </div>
+              <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                <span>Lead 主裁决角色 (role_ref)</span>
+                <input
+                  className="zf-input"
+                  placeholder="如 tool-council-lead"
+                  value={selectedNode.lead?.role_ref || ""}
+                  onChange={(e) =>
+                    onPatchNode({
+                      lead: { ...(selectedNode.lead || {}), role_ref: e.target.value.trim() || null },
+                    })
+                  }
+                />
+              </label>
+            </div>
+          )}
+
           {selectedNode.kind === "sub_flow" && (
             <div style={{ display: "grid", gap: "0.55rem", padding: "0.65rem", borderRadius: 8, background: "var(--bg-subtle)" }}>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 140px", gap: 8 }}>
@@ -760,6 +932,53 @@ export function WorkflowInspectorDrawer({
                       onPatchNode({ version_pin: e.target.value ? Number(e.target.value) : null })
                     }
                   />
+                </label>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>执行模式 (mode)</span>
+                  <select
+                    className="zf-select"
+                    value={selectedNode.mode || "suspend_and_resume"}
+                    onChange={(e) =>
+                      onPatchNode({ mode: e.target.value as "suspend_and_resume" | "inline" })
+                    }
+                  >
+                    <option value="suspend_and_resume">suspend_and_resume</option>
+                    <option value="inline">inline</option>
+                  </select>
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>失败策略 (on_failure)</span>
+                  <select
+                    className="zf-select"
+                    value={selectedNode.on_failure || "fail"}
+                    onChange={(e) =>
+                      onPatchNode({
+                        on_failure: e.target.value as "fail" | "fallback_approval" | "continue_with_error",
+                      })
+                    }
+                  >
+                    <option value="fail">fail</option>
+                    <option value="fallback_approval">fallback_approval</option>
+                    <option value="continue_with_error">continue_with_error</option>
+                  </select>
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: "0.78rem" }}>
+                  <span>沙箱策略 (sandbox_policy)</span>
+                  <select
+                    className="zf-select"
+                    value={selectedNode.sandbox_policy || "isolate"}
+                    onChange={(e) =>
+                      onPatchNode({
+                        sandbox_policy: e.target.value as "isolate" | "share_parent" | "seed_from_parent",
+                      })
+                    }
+                  >
+                    <option value="isolate">isolate</option>
+                    <option value="share_parent">share_parent</option>
+                    <option value="seed_from_parent">seed_from_parent</option>
+                  </select>
                 </label>
               </div>
             </div>

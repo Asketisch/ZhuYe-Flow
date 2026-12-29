@@ -653,6 +653,12 @@ export interface NodeContextReceipt {
   repo_instructions_file?: string | null;
   repo_instructions_sha256?: string | null;
   spec_hash?: string | null;
+  runtime_profile_ref?: string | null;
+  allowed_tools?: string[];
+  denied_tools?: string[];
+  enabled_plugins?: string[];
+  disabled_plugins?: string[];
+  sandbox_slot_container?: string | null;
   [key: string]: unknown;
 }
 
@@ -977,3 +983,26 @@ export interface StructuredQuestionAnswer {
   answers: Record<string, unknown>;
   note?: string | null;
 }
+
+export interface SubflowInvocationItem {
+  id: string;
+  project_id?: string | null;
+  parent_run_id: string;
+  parent_node_id: string;
+  parent_attempt: number;
+  source_kind: "static_node" | "dynamic_agent" | "manager" | string;
+  child_workflow_key: string;
+  child_version_pin?: number | null;
+  child_run_id: string;
+  wait_and_resume: boolean;
+  on_failure: "fail" | "fallback_approval" | "continue_with_error" | string;
+  sandbox_policy: "isolate" | "share_parent" | "seed_from_parent" | string;
+  output_mapping: Record<string, string>;
+  status: "running" | "succeeded" | "failed" | "cancelled" | "fallback_approval" | string;
+  result_summary?: Record<string, unknown> | null;
+  error_message?: string | null;
+  created_at: string;
+  resolved_at?: string | null;
+  updated_at: string;
+}
+

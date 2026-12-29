@@ -13,6 +13,7 @@ flow-storage   = { workspace = true }
 flow-harness   = { workspace = true }
 flow-nodes     = { workspace = true }
 sandbox        = { workspace = true }
+skills         = { workspace = true }
 chrono         = { workspace = true }
 serde          = { workspace = true }
 serde_json     = { workspace = true }

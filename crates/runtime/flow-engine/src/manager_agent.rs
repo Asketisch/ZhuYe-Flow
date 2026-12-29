@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::WorkflowEngine;
-use crate::manager_helpers::{collect_role_assets, create_failed_row};
+use crate::manager_helpers::{collect_role_assets, create_failed_row, finish_error_fallback};
 use crate::report_cache::RunReportCache;
 use crate::state::{RunRuntimeState, emit_flow_event};
 
@@ -339,9 +339,15 @@ pub async fn invoke_manager_agent(
         skills,
         mcp_servers,
         rules,
+        allowed_tools: vec![],
+        denied_tools: vec![],
+        enabled_plugins: vec![],
+        disabled_plugins: vec![],
         toolhub_tools: params.snapshot.toolhub_tools.values().cloned().collect(),
         toolhub_catalog: vec![],
         allow_dynamic_tool_request: false,
+        allow_dynamic_subflow: false,
+        allowed_subflows: vec![],
         artifact_root_dir: engine
             .storage()
             .blob_store()
@@ -352,6 +358,7 @@ pub async fn invoke_manager_agent(
         env,
         gate_sink: Arc::new(MemoryGateSink::new()),
         capability_sink: None,
+        subflow_sink: None,
         event_tx: tx,
         cancel: params.cancel.clone(),
     };
@@ -430,6 +437,7 @@ pub async fn invoke_manager_agent(
                     input_schema: vec![],
                     next_workflow_key: None,
                     next_workflow_inputs: BTreeMap::new(),
+                    wait_and_resume: false,
                     next_steps: vec![],
                     capability_request: None,
                 })
@@ -465,35 +473,5 @@ pub async fn invoke_manager_agent(
             )
             .await
         }
-    }
-}
-
-async fn finish_error_fallback(
-    engine: &WorkflowEngine,
-    run_id: Uuid,
-    intervention_id: Uuid,
-    fallback: &str,
-    msg: String,
-    usage: &TokenUsage,
-) -> ManagerCallOutcome {
-    let usage_json = json!(usage);
-    let _ = engine
-        .storage()
-        .manager_interventions()
-        .mark_terminal(intervention_id, "error", Some(fallback), &msg, &usage_json)
-        .await;
-    emit_flow_event(
-        engine.storage(),
-        run_id,
-        Some(MANAGER_NODE_ID),
-        FlowEventCategory::Control,
-        "manager.error",
-        json!({ "intervention_id": intervention_id, "error": msg }),
-    )
-    .await;
-    ManagerCallOutcome::ErrorFallback {
-        intervention_id,
-        fallback: fallback.to_string(),
-        reason: msg,
     }
 }

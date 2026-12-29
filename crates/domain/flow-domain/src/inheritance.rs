@@ -140,6 +140,8 @@ fn apply_single_override(
                     self_loop: None,
                     toolhub_tools: vec![],
                     capability_policy: None,
+                    subflow_policy: None,
+                    runtime_override: Default::default(),
                 };
             }
             "approval" if !matches!(node.kind, NodeKind::Approval { .. }) => {
@@ -155,6 +157,11 @@ fn apply_single_override(
                     workflow_ref: String::new(),
                     version_pin: None,
                     input_mapping: BTreeMap::new(),
+                    mode: Default::default(),
+                    output_mapping: BTreeMap::new(),
+                    on_failure: Default::default(),
+                    sandbox_policy: Default::default(),
+                    timeout_secs: None,
                 };
             }
             "join" => node.kind = NodeKind::Join,
@@ -180,6 +187,7 @@ fn apply_single_override(
             model,
             effort,
             node_prompt,
+            runtime_override,
             ..
         } => {
             if let Some(v) = &patch.role_ref {
@@ -197,8 +205,14 @@ fn apply_single_override(
             if let Some(v) = &patch.node_prompt {
                 *node_prompt = Some(v.clone());
             }
+            if let Some(ov) = &patch.runtime_override {
+                *runtime_override = ov.clone();
+            }
         }
-        NodeKind::Approval { .. } | NodeKind::SubFlow { .. } | NodeKind::Join => {}
+        NodeKind::Approval { .. }
+        | NodeKind::SubFlow { .. }
+        | NodeKind::Discussion { .. }
+        | NodeKind::Join => {}
     }
     Ok(())
 }

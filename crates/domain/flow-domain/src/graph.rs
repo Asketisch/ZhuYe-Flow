@@ -281,6 +281,7 @@ pub fn evaluate_join_readiness(
                 | NodeRunStatus::WaitingInput
                 | NodeRunStatus::WaitingApproval
                 | NodeRunStatus::WaitingCapability
+                | NodeRunStatus::WaitingSubflow
                 | NodeRunStatus::Reworked
         )
     });
@@ -388,6 +389,7 @@ mod tests {
             finally_nodes,
             manager: None,
             capability_policy: None,
+            subflow_policy: None,
         }
     }
 

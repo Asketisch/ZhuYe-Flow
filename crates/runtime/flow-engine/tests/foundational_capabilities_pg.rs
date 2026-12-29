@@ -203,6 +203,8 @@ async fn git_prep_rules_revisions_human_artifacts_workspace_rpc_and_pass_node_pg
                     }),
                     toolhub_tools: vec![],
                     capability_policy: None,
+                    subflow_policy: None,
+                    runtime_override: Default::default(),
                 },
                 enabled: true,
                 config: BTreeMap::new(),
@@ -275,6 +277,7 @@ async fn git_prep_rules_revisions_human_artifacts_workspace_rpc_and_pass_node_pg
         finally_nodes: vec![],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     };
 
     let wf_row = storage
@@ -305,6 +308,8 @@ async fn git_prep_rules_revisions_human_artifacts_workspace_rpc_and_pass_node_pg
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::from([(rule.key.clone(), rule)]),
         toolhub_tools: BTreeMap::new(),
+        runtime_profiles: Default::default(),
+        sandbox_profiles: Default::default(),
         frozen_at: chrono::Utc::now(),
     };
     let mut run = storage

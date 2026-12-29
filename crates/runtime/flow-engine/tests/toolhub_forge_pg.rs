@@ -14,7 +14,7 @@ use flow_engine::capability_forge::reconcile_completed_forge_run;
 use flow_engine::toolhub_publish::reconcile_hot_reuse_wakeup;
 use flow_protocol::{
     CapabilityExtensionMode, CapabilityExtensionPolicy, JoinRule, NodeExecutionPolicy, NodeKind,
-    NodeSpec, RunStatus, SandboxSpec, ToolHubSpec, WorkflowIr, WorkflowSnapshot,
+    NodeSpec, RunStatus, SandboxSpec, ToolHubSpec, WorkflowIr,
 };
 use flow_storage::UpsertToolHubParams;
 use serde_json::json;
@@ -126,6 +126,7 @@ expect_text_contains = ["ITEMS:a,b"]
         finally_nodes: vec![],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     }
 }
 
@@ -143,6 +144,8 @@ fn build_origin_workflow(wf_key: &str, forge_key: &str, prompt: String) -> Workf
             self_loop: None,
             toolhub_tools: vec![],
             capability_policy: None,
+            subflow_policy: None,
+            runtime_override: Default::default(),
         },
         enabled: true,
         config: BTreeMap::new(),
@@ -177,6 +180,7 @@ fn build_origin_workflow(wf_key: &str, forge_key: &str, prompt: String) -> Workf
             auto_publish_on_green: None,
             skip_plan_approval_for_low_risk: None,
         }),
+        subflow_policy: None,
     }
 }
 
@@ -199,15 +203,8 @@ async fn create_origin_run(
         )
         .await
         .unwrap();
-    let snap = WorkflowSnapshot {
-        workflow: ir,
-        roles: BTreeMap::new(),
-        skills: BTreeMap::new(),
-        mcp_servers: BTreeMap::new(),
-        rules: BTreeMap::new(),
-        toolhub_tools: BTreeMap::new(),
-        frozen_at: chrono::Utc::now(),
-    };
+    let snap =
+        flow_storage::run_launch::assemble_snapshot(ir, Default::default(), chrono::Utc::now());
     storage
         .runs()
         .create_run(

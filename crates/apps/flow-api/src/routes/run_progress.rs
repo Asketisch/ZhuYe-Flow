@@ -38,6 +38,7 @@ fn parse_node_status(raw: &str) -> NodeRunStatus {
         "waiting_input" => NodeRunStatus::WaitingInput,
         "waiting_approval" => NodeRunStatus::WaitingApproval,
         "waiting_capability" => NodeRunStatus::WaitingCapability,
+        "waiting_subflow" => NodeRunStatus::WaitingSubflow,
         "succeeded" => NodeRunStatus::Succeeded,
         "failed" => NodeRunStatus::Failed,
         "skipped" => NodeRunStatus::Skipped,
@@ -54,6 +55,7 @@ fn parse_run_status(raw: &str) -> RunStatus {
         "waiting_input" => RunStatus::WaitingInput,
         "waiting_approval" => RunStatus::WaitingApproval,
         "waiting_capability" => RunStatus::WaitingCapability,
+        "waiting_subflow" => RunStatus::WaitingSubflow,
         "succeeded" => RunStatus::Succeeded,
         "failed" => RunStatus::Failed,
         "cancelled" => RunStatus::Cancelled,
@@ -78,6 +80,13 @@ fn node_kind_labels(node: &NodeSpec) -> (&'static str, Option<String>) {
         }
         NodeKind::Approval { .. } => ("approval", None),
         NodeKind::SubFlow { workflow_ref, .. } => ("sub_flow", Some(workflow_ref.clone())),
+        NodeKind::Discussion { mode, .. } => (
+            "discussion",
+            Some(match mode {
+                flow_protocol::DiscussionModeSpec::Concurrent => "concurrent".to_string(),
+                flow_protocol::DiscussionModeSpec::Sequential => "sequential".to_string(),
+            }),
+        ),
         NodeKind::Join => ("join", None),
     }
 }
@@ -238,6 +247,7 @@ pub async fn get_run_progress(
                     | NodeRunStatus::WaitingInput
                     | NodeRunStatus::WaitingApproval
                     | NodeRunStatus::WaitingCapability
+                    | NodeRunStatus::WaitingSubflow
             )
         })
         .count();
@@ -259,6 +269,7 @@ pub async fn get_run_progress(
                     | NodeRunStatus::WaitingApproval
                     | NodeRunStatus::WaitingInput
                     | NodeRunStatus::WaitingCapability
+                    | NodeRunStatus::WaitingSubflow
                     | NodeRunStatus::Paused
             )
         })

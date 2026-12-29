@@ -14,7 +14,11 @@ mod native_cleanup;
 pub mod native_endpoints;
 pub mod sandbox_agent_exec;
 pub mod toolhub_runtime;
+pub mod zhuye_discussion;
+mod zhuye_discussion_tool;
 pub mod zhuye_native;
+mod zhuye_native_policy;
+pub mod zhuye_subflow_tool;
 pub mod zhuye_toolhub_tools;
 pub mod zhuye_tools;
 
@@ -30,8 +34,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use flow_protocol::{
-    AgentRoleSpec, CapabilityRequestPayload, FlowEvent, GateResult, McpServerSpec, RuleSpec,
-    SkillSpec, TokenUsage, ToolHubCatalogEntry, ToolHubSpec,
+    AgentRoleSpec, CapabilityRequestPayload, DynamicSubflowPayload, FlowEvent, GateResult,
+    McpServerSpec, RuleSpec, SkillSpec, TokenUsage, ToolHubCatalogEntry, ToolHubSpec,
 };
 
 pub use external::{CustomCliHarness, ExternalCliHarness, ExternalProvider};
@@ -139,6 +143,37 @@ impl CapabilityRequestSink for MemoryCapabilityRequestSink {
     }
 }
 
+/// Harness 向外上报动态子工作流调用请求（[`DynamicSubflowPayload`]）的异步接收通道。
+#[async_trait]
+pub trait SubflowRequestSink: Send + Sync {
+    /// 提交动态子工作流调用请求。
+    async fn submit(&self, request: DynamicSubflowPayload) -> Result<(), HarnessError>;
+}
+
+/// 基于内存锁的默认 [`SubflowRequestSink`] 实现。
+#[derive(Default)]
+pub struct MemorySubflowRequestSink {
+    slot: Mutex<Option<DynamicSubflowPayload>>,
+}
+
+impl MemorySubflowRequestSink {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn take(&self) -> Option<DynamicSubflowPayload> {
+        self.slot.lock().take()
+    }
+}
+
+#[async_trait]
+impl SubflowRequestSink for MemorySubflowRequestSink {
+    async fn submit(&self, request: DynamicSubflowPayload) -> Result<(), HarnessError> {
+        *self.slot.lock() = Some(request);
+        Ok(())
+    }
+}
+
 /// Harness 错误枚举。
 #[derive(Debug, thiserror::Error)]
 pub enum HarnessError {
@@ -178,6 +213,14 @@ pub struct HarnessInvocation {
     pub role: Option<AgentRoleSpec>,
     /// 是否强制只读模式（覆盖角色默认）。
     pub readonly: bool,
+    /// 解析后的工具白名单（空表示不按白名单裁剪）。
+    pub allowed_tools: Vec<String>,
+    /// 解析后的工具黑名单。
+    pub denied_tools: Vec<String>,
+    /// 节点级显式启用的原生插件列表。
+    pub enabled_plugins: Vec<String>,
+    /// 节点级显式禁用的原生插件列表。
+    pub disabled_plugins: Vec<String>,
     /// 节点关联的技能定义清单（会物化到临时目录并装载）。
     pub skills: Vec<SkillSpec>,
     /// 节点关联的 MCP Server 清单。
@@ -190,6 +233,10 @@ pub struct HarnessInvocation {
     pub toolhub_catalog: Vec<ToolHubCatalogEntry>,
     /// 是否允许节点通过 `request_capability_extension` 触发独立造工具流。
     pub allow_dynamic_tool_request: bool,
+    /// 是否允许节点通过 `invoke_subworkflow` 动态发起子工作流。
+    pub allow_dynamic_subflow: bool,
+    /// 动态子工作流白名单提示（为空表示不限制，最终由 L1/L4 守卫裁决）。
+    pub allowed_subflows: Vec<String>,
     /// 可选：本地产物卷根目录（用于解析 WASM 工具 `local://` 产物路径）。
     pub artifact_root_dir: Option<PathBuf>,
     /// 可选：若在 Docker 沙箱容器内运行，则指定目标容器名。
@@ -202,6 +249,8 @@ pub struct HarnessInvocation {
     pub gate_sink: Arc<dyn GateResultSink>,
     /// 可选：动态能力扩展请求提交回调。
     pub capability_sink: Option<Arc<dyn CapabilityRequestSink>>,
+    /// 可选：动态子工作流调用请求提交回调。
+    pub subflow_sink: Option<Arc<dyn SubflowRequestSink>>,
     /// 标准事件流发送通道。
     pub event_tx: mpsc::Sender<FlowEvent>,
     /// 协作取消令牌。

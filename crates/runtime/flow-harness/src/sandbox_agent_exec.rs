@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use flow_domain::preview_truncate::{DEFAULT_COMMAND_PREVIEW_BYTES, truncate_preview_utf8};
 use flow_protocol::{
-    AgentRoleSpec, CapabilityRequestPayload, FlowEvent, FlowEventCategory, GateResult,
-    McpServerSpec, RuleSpec, SkillSpec, TokenUsage, ToolHubCatalogEntry, ToolHubSpec,
+    AgentRoleSpec, CapabilityRequestPayload, DynamicSubflowPayload, FlowEvent, FlowEventCategory,
+    GateResult, McpServerSpec, RuleSpec, SkillSpec, TokenUsage, ToolHubCatalogEntry, ToolHubSpec,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -47,6 +47,14 @@ pub struct SandboxAgentRequest {
     pub extra_args: Vec<String>,
     pub role: Option<AgentRoleSpec>,
     pub readonly: bool,
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub denied_tools: Vec<String>,
+    #[serde(default)]
+    pub enabled_plugins: Vec<String>,
+    #[serde(default)]
+    pub disabled_plugins: Vec<String>,
     pub skills: Vec<SkillSpec>,
     pub mcp_servers: Vec<McpServerSpec>,
     pub rules: Vec<RuleSpec>,
@@ -56,6 +64,10 @@ pub struct SandboxAgentRequest {
     pub toolhub_catalog: Vec<ToolHubCatalogEntry>,
     #[serde(default)]
     pub allow_dynamic_tool_request: bool,
+    #[serde(default)]
+    pub allow_dynamic_subflow: bool,
+    #[serde(default)]
+    pub allowed_subflows: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_root_dir: Option<String>,
     pub workflow_vars: BTreeMap<String, serde_json::Value>,
@@ -69,6 +81,7 @@ pub enum SandboxAgentFrame {
     Event { event: FlowEvent },
     Gate { result: GateResult },
     CapabilityRequest { request: CapabilityRequestPayload },
+    SubflowRequest { request: DynamicSubflowPayload },
     Outcome { outcome: HarnessOutcome },
     Error { message: String },
 }
@@ -159,12 +172,18 @@ pub async fn execute_native_in_docker(
         extra_args: inv.extra_args.clone(),
         role: inv.role.clone(),
         readonly: inv.readonly,
+        allowed_tools: inv.allowed_tools.clone(),
+        denied_tools: inv.denied_tools.clone(),
+        enabled_plugins: inv.enabled_plugins.clone(),
+        disabled_plugins: inv.disabled_plugins.clone(),
         skills: inv.skills.clone(),
         mcp_servers: inv.mcp_servers.clone(),
         rules: inv.rules.clone(),
         toolhub_tools: inv.toolhub_tools.clone(),
         toolhub_catalog: inv.toolhub_catalog.clone(),
         allow_dynamic_tool_request: inv.allow_dynamic_tool_request,
+        allow_dynamic_subflow: inv.allow_dynamic_subflow,
+        allowed_subflows: inv.allowed_subflows.clone(),
         artifact_root_dir: inv
             .artifact_root_dir
             .as_ref()
@@ -267,6 +286,11 @@ pub async fn execute_native_in_docker(
                                 }
                                 SandboxAgentFrame::CapabilityRequest { request } => {
                                     if let Some(sink) = &inv.capability_sink {
+                                        sink.submit(request).await?;
+                                    }
+                                }
+                                SandboxAgentFrame::SubflowRequest { request } => {
+                                    if let Some(sink) = &inv.subflow_sink {
                                         sink.submit(request).await?;
                                     }
                                 }
@@ -457,12 +481,11 @@ pub async fn write_docker_env_file(
     tokio::fs::create_dir_all(scratch_dir).await?;
     let path = scratch_dir.join(format!(".exec_env_{}", Uuid::new_v4().simple()));
     let mut content = String::new();
-    for (k, v) in system_env {
-        if !v.contains('\n') && !v.contains('\r') {
-            content.push_str(&format!("{k}={v}\n"));
-        }
-    }
-    for (k, v) in extra_env {
+    let entries = system_env
+        .iter()
+        .copied()
+        .chain(extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    for (k, v) in entries {
         if !v.contains('\n') && !v.contains('\r') {
             content.push_str(&format!("{k}={v}\n"));
         }

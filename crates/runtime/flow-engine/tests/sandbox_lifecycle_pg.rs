@@ -115,6 +115,7 @@ async fn persistent_and_ephemeral_sandboxes_full_lifecycle() {
         finally_nodes: vec![],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     };
 
     let wf_p = storage
@@ -137,6 +138,8 @@ async fn persistent_and_ephemeral_sandboxes_full_lifecycle() {
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::new(),
         toolhub_tools: BTreeMap::new(),
+        runtime_profiles: Default::default(),
+        sandbox_profiles: Default::default(),
         frozen_at: chrono::Utc::now(),
     };
 
@@ -247,6 +250,7 @@ async fn persistent_and_ephemeral_sandboxes_full_lifecycle() {
         finally_nodes: vec![],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     };
 
     let wf_e = storage
@@ -269,6 +273,8 @@ async fn persistent_and_ephemeral_sandboxes_full_lifecycle() {
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::new(),
         toolhub_tools: BTreeMap::new(),
+        runtime_profiles: Default::default(),
+        sandbox_profiles: Default::default(),
         frozen_at: chrono::Utc::now(),
     };
     let r3 = storage

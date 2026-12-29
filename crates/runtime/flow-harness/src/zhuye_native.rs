@@ -5,30 +5,24 @@
 //! 注入 `submit_gate_result` 与 `workflow_get_var` 宿主工具，同时按角色规则裁剪可见工具集合，
 //! 消费 `zhuye-protocol::EventMsg` 流并精确累计单轮 Token 与成本统计。
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use flow_protocol::{AgentRoleSpec, TokenUsage, from_zhuye_event};
+use flow_protocol::{TokenUsage, from_zhuye_event};
 use zhuye::{Submission, Zhuye};
 use zhuye_hooks::builtins::PlanModeGate;
 use zhuye_protocol::{AbortReason, EventMsg, ReasoningEffortMirror, ThreadId};
 use zhuye_sanitize::redact_string;
 
+#[cfg(test)]
+use crate::zhuye_native_policy::apply_tool_policy;
+use crate::zhuye_native_policy::{
+    NON_NODE_DISABLED_PLUGINS, PROTECTED_RUNTIME_TOOLS, apply_tool_policy_with,
+    compose_system_prompt,
+};
 use crate::zhuye_tools::{SubmitGateResultTool, SubmitManagerDecisionTool, WorkflowGetVarTool};
 use crate::{AgentHarness, HarnessCapabilities, HarnessError, HarnessInvocation, HarnessOutcome};
-
-/// 工作流节点执行期间默认禁用的上游交互/自驱后台插件（保留 `plan-mode` 以支撑只读模式拦截）。
-const NON_NODE_DISABLED_PLUGINS: &[&str] = &[
-    "goal-mode",
-    "goal-queue",
-    "workflow-dag",
-    "arena",
-    "btw",
-    "skill-curator",
-    "notes-recall",
-];
 
 /// 基于 `zhuye` crate 的进程内原生 Harness。
 #[derive(Debug, Default)]
@@ -39,106 +33,6 @@ impl ZhuYeNativeHarness {
     pub fn new() -> Self {
         Self
     }
-}
-
-fn compose_system_prompt(inv: &HarnessInvocation) -> String {
-    let mut sections = Vec::new();
-    if let Some(role) = &inv.role
-        && !role.prompt.trim().is_empty()
-    {
-        sections.push(format!(
-            "# 角色设定 ({})\n{}",
-            role.name,
-            role.prompt.trim()
-        ));
-    }
-    if !inv.rules.is_empty() {
-        let mut sorted = inv.rules.clone();
-        sorted.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.key.cmp(&b.key)));
-        let mut rule_blocks = Vec::with_capacity(sorted.len());
-        for rl in &sorted {
-            if rl.content.trim().is_empty() {
-                rule_blocks.push(format!("- {}: {}", rl.name, rl.description));
-            } else {
-                rule_blocks.push(format!(
-                    "## {} ({})\n{}",
-                    rl.name,
-                    rl.key,
-                    rl.content.trim()
-                ));
-            }
-        }
-        sections.push(format!("# 强制工程规范\n{}", rule_blocks.join("\n\n")));
-    } else if let Some(role) = &inv.role
-        && !role.rules.is_empty()
-    {
-        sections.push(format!("# 强制规范\n- {}", role.rules.join("\n- ")));
-    }
-    if inv.readonly {
-        sections.push(
-            "# 权限限制\n当前节点运行在严格只读模式，严禁修改任何工作区文件或执行写入类操作。"
-                .to_string(),
-        );
-    }
-    if sections.is_empty() {
-        inv.prompt.clone()
-    } else {
-        format!("{}\n\n# 节点任务\n{}", sections.join("\n\n"), inv.prompt)
-    }
-}
-
-pub(crate) fn apply_tool_policy(
-    agent: &Zhuye,
-    role: Option<&AgentRoleSpec>,
-    readonly: bool,
-) -> Vec<String> {
-    let tools = agent.thread().tools();
-    let protected: HashSet<&'static str> = [
-        "submit_gate_result",
-        "workflow_get_var",
-        "submit_manager_decision",
-        "toolhub_search",
-        "request_capability_extension",
-    ]
-    .into_iter()
-    .collect();
-    // 只读节点下禁止 Agent 调用 Plan 切换/写入工具，避免自行退出 PlanMode 解除写拦截。
-    let readonly_blocked: HashSet<&'static str> = ["EnterPlanMode", "ExitPlanMode", "PlanWrite"]
-        .into_iter()
-        .collect();
-    let allowed: HashSet<&str> = role
-        .map(|r| r.allowed_tools.iter().map(String::as_str).collect())
-        .unwrap_or_default();
-    let denied: HashSet<&str> = role
-        .map(|r| r.denied_tools.iter().map(String::as_str).collect())
-        .unwrap_or_default();
-    let effective_readonly = readonly || role.is_some_and(|r| r.readonly);
-
-    let names = tools.list();
-    let mut retained = Vec::new();
-    for name in names {
-        if protected.contains(name.as_str()) {
-            retained.push(name);
-            continue;
-        }
-        let mut remove = denied.contains(name.as_str());
-        if !allowed.is_empty() && !allowed.contains(name.as_str()) {
-            remove = true;
-        }
-        if !remove && effective_readonly {
-            let is_ro = !readonly_blocked.contains(name.as_str())
-                && tools.get(&name).is_some_and(|t| t.is_read_only());
-            if !is_ro {
-                remove = true;
-            }
-        }
-        if remove {
-            tools.unregister(&name);
-        } else {
-            retained.push(name);
-        }
-    }
-    retained
 }
 
 #[async_trait]
@@ -216,10 +110,40 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
     // 在 ZhuyeBuilder::build() 前构建模型注册表，避免仅凭 Vault 注入 API Key 时报 NoProvider。
     let registry = crate::native_endpoints::build_native_registry(&model, &inv.env)?;
 
-    let disabled_plugins: Vec<String> = NON_NODE_DISABLED_PLUGINS
+    let mut disabled_plugins: Vec<String> = NON_NODE_DISABLED_PLUGINS
         .iter()
         .map(|s| (*s).to_string())
         .collect();
+    for p in &inv.disabled_plugins {
+        if !disabled_plugins.iter().any(|x| x == p) {
+            disabled_plugins.push(p.clone());
+        }
+    }
+    if !inv.enabled_plugins.is_empty() {
+        disabled_plugins.retain(|p| !inv.enabled_plugins.iter().any(|e| e == p));
+    }
+    let eff_allowed: Vec<String> = if !inv.allowed_tools.is_empty() {
+        inv.allowed_tools.clone()
+    } else {
+        inv.role
+            .as_ref()
+            .map(|r| r.allowed_tools.clone())
+            .unwrap_or_default()
+    };
+    let eff_denied: Vec<String> = if !inv.denied_tools.is_empty() {
+        inv.denied_tools.clone()
+    } else {
+        inv.role
+            .as_ref()
+            .map(|r| r.denied_tools.clone())
+            .unwrap_or_default()
+    };
+    let builder_denied: Vec<String> = eff_denied
+        .iter()
+        .filter(|t| !PROTECTED_RUNTIME_TOOLS.contains(&t.as_str()))
+        .cloned()
+        .collect();
+
     // 使用子取消令牌，防止单节点会话关机时误取消上层 Run 令牌，同时保证退出后及时停掉内部定时器。
     let session_cancel = inv.cancel.child_token();
     let mut builder = Zhuye::builder(model.clone())
@@ -227,7 +151,10 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
         .approvals(false)
         .plan_mode(effective_readonly)
         .with_disabled_plugins(disabled_plugins)
+        .with_disallowed_tools(builder_denied)
         .with_model_registry(registry)
+        .with_isolated_skills(true)
+        .with_isolated_mcp(true)
         .cancel_token(session_cancel.clone())
         .with_rollout_dir(&rollout_dir)
         .with_traces_dir(traces_dir);
@@ -244,7 +171,8 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
         builder = builder.resume(ThreadId(uuid));
     }
     let agent = builder
-        .build()
+        .build_async()
+        .await
         .map_err(|e| HarnessError::Init(e.to_string()))?;
 
     // 将节点级推理强度（low/medium/high/xhigh/max/ultra）透传至原生 AgentConfig。
@@ -289,8 +217,40 @@ pub async fn execute_local_native(inv: HarnessInvocation) -> Result<HarnessOutco
         }
     }
     crate::zhuye_toolhub_tools::register_toolhub_tools_for_native(&inv, &tools_reg);
+    crate::zhuye_subflow_tool::register_subflow_tool_for_native(&inv, &tools_reg);
+    if inv.allow_dynamic_tool_request {
+        tools_reg.register_with_source(
+            zhuye_tools::ToolSource::Runtime,
+            Arc::new(crate::zhuye_discussion::ConveneToolCouncilTool::new(
+                crate::zhuye_discussion::DiscussionRunRequest {
+                    run_id: inv.run_id,
+                    node_id: inv.node_id.clone(),
+                    topic: String::new(),
+                    mode: flow_protocol::DiscussionModeSpec::Concurrent,
+                    max_rounds: 3,
+                    consensus_window: 1,
+                    judge: false,
+                    participants: vec![],
+                    lead: None,
+                    workspace_dir: inv.workspace_dir.clone(),
+                    scratch_dir: inv.scratch_dir.join("council"),
+                    toolhub_catalog: inv.toolhub_catalog.clone(),
+                    env: inv.env.clone(),
+                    model_hint: inv.model.clone(),
+                    event_tx: inv.event_tx.clone(),
+                    cancel: inv.cancel.clone(),
+                },
+            )),
+        );
+    }
 
-    let retained_tools = apply_tool_policy(&agent, inv.role.as_ref(), effective_readonly);
+    let retained_tools = apply_tool_policy_with(
+        &agent,
+        inv.role.as_ref(),
+        effective_readonly,
+        &eff_allowed,
+        &eff_denied,
+    );
     if effective_readonly {
         // 先卸载 plan-mode 插件挂载的默认 PlanModeGate，再替换为包含工作流宿主工具的白名单实例，
         // 避免默认白名单误拦 submit_gate_result / workflow_get_var / submit_manager_decision。

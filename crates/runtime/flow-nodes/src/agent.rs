@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 #[cfg(test)]
@@ -11,91 +10,17 @@ use chrono::Utc;
 use flow_domain::render_str_strict;
 use flow_harness::{HarnessInvocation, MemoryGateSink};
 use flow_protocol::{
-    FlowEvent, FlowEventCategory, GateDecision, GateFinding, GateResult, McpServerSpec, NodeKind,
-    NodeSpec, RuleSpec, SkillSpec, TokenUsage,
+    FlowEvent, FlowEventCategory, GateDecision, GateResult, McpServerSpec, NodeKind, NodeSpec,
+    RuleSpec, SkillSpec, TokenUsage,
 };
 
-use crate::shell::run_sandboxed_shell_in;
+use crate::agent_verify::run_verification_gates;
 use crate::{
     NodeError, NodeExecutor, NodeOutput, NodeRunContext, read_route_file, resolve_timeout,
 };
 
 /// AI Agent 协作节点执行器。
 pub struct AgentNodeExecutor;
-
-async fn run_verification_gates(
-    node: &NodeSpec,
-    gates: &[flow_protocol::VerificationGate],
-    ctx: &NodeRunContext,
-    timeout: Duration,
-) -> Result<(bool, Vec<GateFinding>, String), NodeError> {
-    let mut findings = Vec::new();
-    let mut all_ok = true;
-    let mut log_buf = String::new();
-
-    for gate in gates {
-        for cmd in &gate.commands {
-            let rendered_cmd = render_str_strict(cmd, &ctx.workflow_vars)
-                .map_err(|e| NodeError::InvalidConfig(format!("验证门禁模板渲染失败: {e}")))?;
-
-            let gate_started = std::time::Instant::now();
-            let out = run_sandboxed_shell_in(
-                &rendered_cmd,
-                &ctx.workspace_dir,
-                &ctx.scratch_dir,
-                &ctx.sandbox,
-                &ctx.env,
-                timeout,
-                &ctx.cancel,
-            )
-            .await?;
-
-            let passed = out.exit_code == 0;
-            let (out_prev, out_trunc) = flow_domain::truncate_preview_utf8(
-                &out.stdout,
-                flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES,
-            );
-            let (err_prev, err_trunc) = flow_domain::truncate_preview_utf8(
-                &out.stderr,
-                flow_domain::DEFAULT_COMMAND_PREVIEW_BYTES,
-            );
-            let mut ev = FlowEvent::new(
-                ctx.run_id,
-                Some(node.id.clone()),
-                FlowEventCategory::Control,
-                "agent.verification_gate",
-                serde_json::json!({
-                    "gate": gate.name,
-                    "command": rendered_cmd,
-                    "exit_code": out.exit_code,
-                    "passed": passed,
-                    "duration_ms": gate_started.elapsed().as_millis() as u64,
-                    "stdout": out_prev,
-                    "stderr": err_prev,
-                }),
-            );
-            ev.attempt = Some(ctx.attempt);
-            ev.truncated = out_trunc || err_trunc;
-            let _ = ctx.event_tx.send(ev).await;
-
-            log_buf.push_str(&format!(
-                "[gate:{} cmd:`{}` exit={}]\n{}\n{}\n",
-                gate.name, rendered_cmd, out.exit_code, out.stdout, out.stderr
-            ));
-
-            if !passed && gate.required {
-                all_ok = false;
-                findings.push(GateFinding {
-                    severity: Some("error".to_string()),
-                    title: format!("验证门禁 `{}` 失败（exit={}）", gate.name, out.exit_code),
-                    evidence: Some(format!("{}\n{}", out.stdout, out.stderr)),
-                });
-            }
-        }
-    }
-
-    Ok((all_ok, findings, log_buf))
-}
 
 #[async_trait]
 impl NodeExecutor for AgentNodeExecutor {
@@ -114,6 +39,8 @@ impl NodeExecutor for AgentNodeExecutor {
             self_loop,
             toolhub_tools: node_toolhub_selectors,
             capability_policy: node_cap_policy,
+            subflow_policy: node_subflow_policy,
+            runtime_override,
         } = &node.kind
         else {
             return Err(NodeError::InvalidConfig(format!(
@@ -136,9 +63,35 @@ impl NodeExecutor for AgentNodeExecutor {
             )));
         }
 
-        let harness_id = harness
+        let runtime_profile = runtime_override
+            .runtime_profile_ref
+            .as_ref()
+            .and_then(|key| ctx.snapshot.runtime_profiles.get(key))
+            .cloned();
+        if let Some(key) = &runtime_override.runtime_profile_ref
+            && runtime_profile.is_none()
+        {
+            return Err(NodeError::InvalidConfig(format!(
+                "Agent 节点 {} 引用的运行时配置 `{key}` 未在工作流快照中冻结",
+                node.id
+            )));
+        }
+
+        let resolved_rt = flow_domain::resolve_agent_runtime(
+            role.as_ref(),
+            runtime_profile.as_ref(),
+            runtime_override,
+            harness.as_deref(),
+            model.as_deref(),
+            effort.as_deref(),
+            node_toolhub_selectors,
+            &ctx.snapshot.workflow.sandbox,
+            node.sandbox.as_ref(),
+        );
+
+        let harness_id = resolved_rt
+            .harness
             .clone()
-            .or_else(|| role.as_ref().and_then(|r| r.default_harness.clone()))
             .or_else(|| {
                 ctx.rendered_config
                     .get("harness")
@@ -157,20 +110,19 @@ impl NodeExecutor for AgentNodeExecutor {
                 .filter(|v| !v.is_empty() && *v != "default")
                 .map(ToString::to_string)
         };
-        let resolved_model = pick(model.as_deref())
-            .or_else(|| pick(role.as_ref().and_then(|r| r.default_model.as_deref())))
+        let resolved_model = resolved_rt
+            .model
+            .clone()
             .or_else(|| pick(ctx.rendered_config.get("model").and_then(|v| v.as_str())))
             .or_else(|| pick(ctx.env.get("ZHUYE_FLOW_DEFAULT_MODEL").map(String::as_str)));
 
-        let resolved_effort = effort
-            .clone()
-            .or_else(|| role.as_ref().and_then(|r| r.default_effort.clone()));
+        let resolved_effort = resolved_rt.effort.clone();
 
         let readonly = ctx
             .rendered_config
             .get("readonly")
             .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| role.as_ref().is_some_and(|r| r.readonly));
+            .unwrap_or(resolved_rt.readonly);
 
         // `rendered_config.prompt` 已由调度层单次严格渲染并拼接人工引导/返工反馈，
         // 严禁二次 Jinja 渲染以杜绝 SSTI 与正文含 `{{` 时误报错；仅在直接调用裸 `node_prompt` 时渲染一次。
@@ -188,32 +140,30 @@ impl NodeExecutor for AgentNodeExecutor {
         let mut skills: Vec<SkillSpec> = Vec::new();
         let mut mcp_servers: Vec<McpServerSpec> = Vec::new();
         let mut rules: Vec<RuleSpec> = Vec::new();
-        if let Some(r) = &role {
-            for sk in &r.skills {
-                if let Some(spec) = ctx.snapshot.skills.get(sk) {
-                    skills.push(spec.clone());
-                }
+        for sk in &resolved_rt.skills {
+            if let Some(spec) = ctx.snapshot.skills.get(sk) {
+                skills.push(spec.clone());
             }
-            for mk in &r.mcp_servers {
-                if let Some(spec) = ctx.snapshot.mcp_servers.get(mk) {
-                    mcp_servers.push(spec.clone());
-                }
+        }
+        for mk in &resolved_rt.mcp_servers {
+            if let Some(spec) = ctx.snapshot.mcp_servers.get(mk) {
+                mcp_servers.push(spec.clone());
             }
-            for rk in &r.rules {
-                if let Some(spec) = ctx.snapshot.rules.get(rk) {
-                    rules.push(spec.clone());
-                } else {
-                    rules.push(RuleSpec {
-                        key: rk.clone(),
-                        name: rk.clone(),
-                        content: rk.clone(),
-                        ..Default::default()
-                    });
-                }
+        }
+        for rk in &resolved_rt.rules {
+            if let Some(spec) = ctx.snapshot.rules.get(rk) {
+                rules.push(spec.clone());
+            } else {
+                rules.push(RuleSpec {
+                    key: rk.clone(),
+                    name: rk.clone(),
+                    content: rk.clone(),
+                    ..Default::default()
+                });
             }
         }
 
-        // 合并角色绑定、节点绑定与运行期热加载（`_dynamic_tools[node.id]`）的 ToolHub 工具集合。
+        // 合并角色/运行时配置/节点绑定与运行期热加载（`_dynamic_tools[node.id]`）的 ToolHub 工具集合。
         let dynamic_keys: Vec<String> = ctx
             .workflow_vars
             .get("_dynamic_tools")
@@ -227,8 +177,8 @@ impl NodeExecutor for AgentNodeExecutor {
             .unwrap_or_default();
         let bound_toolhub_tools = flow_domain::resolve_bound_toolhub_specs(
             &ctx.snapshot.toolhub_tools,
-            role.as_ref(),
-            node_toolhub_selectors,
+            None,
+            &resolved_rt.toolhub_tools,
             &dynamic_keys,
         );
         let toolhub_catalog: Vec<flow_protocol::ToolHubCatalogEntry> = ctx
@@ -249,6 +199,14 @@ impl NodeExecutor for AgentNodeExecutor {
         let allow_dynamic_tool_request = !is_forge_run
             && (eff_cap_policy.is_some_and(|p| p.enabled)
                 || role.as_ref().is_some_and(|r| r.allow_dynamic_tool_request));
+        let eff_subflow_policy =
+            node_subflow_policy
+                .as_ref()
+                .or(ctx.snapshot.workflow.subflow_policy.as_ref());
+        let allow_dynamic_subflow = eff_subflow_policy.is_some_and(|p| p.enabled);
+        let allowed_subflows = eff_subflow_policy
+            .map(|p| p.allowed_subflows.clone())
+            .unwrap_or_default();
 
         let max_self_loops = match self_loop {
             Some(sl) if sl.enabled => sl.max_iterations.max(1),
@@ -261,9 +219,15 @@ impl NodeExecutor for AgentNodeExecutor {
         let mut last_output = String::new();
         let mut last_gate: Option<GateResult> = None;
         let mut last_cap_req: Option<flow_protocol::CapabilityRequestPayload> = None;
+        let mut last_subflow_req: Option<flow_protocol::DynamicSubflowPayload> = None;
         let mut last_verify_log = String::new();
         let mut last_session_id: Option<String> = None;
 
+        let node_scratch_root = ctx
+            .scratch_dir
+            .join("nodes")
+            .join(&node.id)
+            .join(format!("attempt_{}", ctx.attempt));
         for iter in 1..=max_self_loops {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
@@ -271,10 +235,14 @@ impl NodeExecutor for AgentNodeExecutor {
             }
             let sink = Arc::new(MemoryGateSink::new());
             let cap_sink = Arc::new(flow_harness::MemoryCapabilityRequestSink::new());
-            let iter_scratch = ctx.scratch_dir.join(format!("iter_{iter}"));
+            let subflow_sink = Arc::new(flow_harness::MemorySubflowRequestSink::new());
+            let iter_scratch = node_scratch_root.join(format!("iter_{iter}"));
             tokio::fs::create_dir_all(&iter_scratch).await?;
             let route_file = iter_scratch.join("route.txt");
             let mut env = ctx.env.clone();
+            for (k, v) in &resolved_rt.env_defaults {
+                env.entry(k.clone()).or_insert_with(|| v.clone());
+            }
             let route_env_val = if ctx.sandbox.uses_docker() {
                 flow_harness::sandbox_agent_exec::map_host_to_container_path(
                     &route_file,
@@ -305,7 +273,13 @@ impl NodeExecutor for AgentNodeExecutor {
                     injected_secret_names: Vec::new(),
                     repo_instructions_file: None,
                     repo_instructions_sha256: None,
-                    spec_hash: None,
+                    spec_hash: Some(resolved_rt.effective_spec_hash.clone()),
+                    runtime_profile_ref: resolved_rt.runtime_profile_ref.clone(),
+                    allowed_tools: resolved_rt.allowed_tools.clone(),
+                    denied_tools: resolved_rt.denied_tools.clone(),
+                    enabled_plugins: resolved_rt.enabled_plugins.clone(),
+                    disabled_plugins: resolved_rt.disabled_plugins.clone(),
+                    sandbox_slot_container: ctx.sandbox.container_name.clone(),
                 };
                 let mut r_ev = FlowEvent::new(
                     ctx.run_id,
@@ -334,15 +308,22 @@ impl NodeExecutor for AgentNodeExecutor {
                 skills: skills.clone(),
                 mcp_servers: mcp_servers.clone(),
                 rules: rules.clone(),
+                allowed_tools: resolved_rt.allowed_tools.clone(),
+                denied_tools: resolved_rt.denied_tools.clone(),
+                enabled_plugins: resolved_rt.enabled_plugins.clone(),
+                disabled_plugins: resolved_rt.disabled_plugins.clone(),
                 toolhub_tools: bound_toolhub_tools.clone(),
                 toolhub_catalog: toolhub_catalog.clone(),
                 allow_dynamic_tool_request,
+                allow_dynamic_subflow,
+                allowed_subflows: allowed_subflows.clone(),
                 artifact_root_dir: ctx.artifact_root_dir.clone(),
                 docker_container: ctx.sandbox.container_name.clone(),
                 workflow_vars: ctx.workflow_vars.clone(),
                 env,
                 gate_sink: sink.clone(),
                 capability_sink: Some(cap_sink.clone()),
+                subflow_sink: Some(subflow_sink.clone()),
                 event_tx: ctx.event_tx.clone(),
                 cancel: iter_cancel.clone(),
             };
@@ -379,6 +360,11 @@ impl NodeExecutor for AgentNodeExecutor {
             let mut gate = sink.take();
             if let Some(cap_req) = cap_sink.take() {
                 last_cap_req = Some(cap_req);
+                last_gate = gate;
+                break;
+            }
+            if let Some(sf_req) = subflow_sink.take() {
+                last_subflow_req = Some(sf_req);
                 last_gate = gate;
                 break;
             }
@@ -483,6 +469,7 @@ impl NodeExecutor for AgentNodeExecutor {
             gate_result: last_gate,
             usage: total_usage,
             capability_request: last_cap_req,
+            subflow_request: last_subflow_req,
         })
     }
 }

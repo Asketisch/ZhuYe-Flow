@@ -31,32 +31,36 @@ pub use event_bus::{
 };
 use migrations::MIGRATIONS;
 pub use repos::{
-    ActivityRefsRepo, AgentRoleRow, AnalyticsRepo, ApiTokenRow, ApplyJumpParams, ApprovalRow,
-    ApprovalsRepo, ArtifactRow, ArtifactsRepo, AssistantGenerationRow, AssistantMessageRow,
-    AssistantRepo, AssistantSessionRow, AuditLogRow, BusinessDomainRow, CapabilityRequestRow,
-    CapabilityRequestsRepo, CatalogRepo, ClaimDecisionRow, ClaimEvoRepo, CompleteDecisionParams,
-    ConcurrencyLimitRow, ConcurrencyTimersRepo, CredentialSecretRow, CredentialSummaryRow,
-    CredentialsRepo, DebugPinsRepo, DecideTriageParams, DomainAssignmentRow, EntityActivityRow,
-    EntityReferenceRow, EvalEvolutionRepo, EvoReplayRow, EvolutionFindingRow, EvolutionProposalRow,
-    ExecutionTimerRow, ExecutorConfigsRepo, ExecutorModelConfigSecretRow, GovernanceRepo,
-    HandoffJobsRepo, HostTrustRow, IssueAttachmentRow, IssueCommentRow, IssueCycleRow,
-    IssueHandoffRuleRow, IssueModuleRow, IssueRelationRow, IssueRow, IssueViewRow, IssueWakeupRow,
-    IssuesRepo, KnowledgeConnectorRow, KnowledgeRepo, KnowledgeUsageRow, LocalKnowledgeHit,
-    ManagerInterventionRow, ManagerInterventionsRepo, McpServerRow, MrDeliveryRow,
-    NewCapabilityRequestParams, NewInterventionParams, NewSandboxParams, NewThreadedCommentParams,
+    ActivityRefsRepo, AgentRoleRow, AgentRuntimeProfileRow, AnalyticsRepo, ApiTokenRow,
+    ApplyJumpParams, ApprovalRow, ApprovalsRepo, ArtifactRow, ArtifactsRepo,
+    AssistantGenerationRow, AssistantMessageRow, AssistantRepo, AssistantSessionRow, AuditLogRow,
+    BusinessDomainRow, CapabilityRequestRow, CapabilityRequestsRepo, CatalogRepo, ClaimDecisionRow,
+    ClaimEvoRepo, CompleteDecisionParams, ConcurrencyLimitRow, ConcurrencyTimersRepo,
+    CredentialSecretRow, CredentialSummaryRow, CredentialsRepo, DebugPinsRepo, DecideTriageParams,
+    DomainAssignmentRow, EntityActivityRow, EntityReferenceRow, EvalEvolutionRepo, EvoReplayRow,
+    EvolutionFindingRow, EvolutionProposalRow, ExecutionTimerRow, ExecutorConfigsRepo,
+    ExecutorModelConfigSecretRow, GovernanceRepo, HandoffJobsRepo, HostTrustRow,
+    IssueAttachmentRow, IssueCommentRow, IssueCycleRow, IssueHandoffRuleRow, IssueModuleRow,
+    IssueRelationRow, IssueRow, IssueViewRow, IssueWakeupRow, IssuesRepo, KnowledgeConnectorRow,
+    KnowledgeRepo, KnowledgeUsageRow, LocalKnowledgeHit, ManagerInterventionRow,
+    ManagerInterventionsRepo, McpServerRow, MrDeliveryRow, NewCapabilityRequestParams,
+    NewInterventionParams, NewSandboxParams, NewSubflowInvocationParams, NewThreadedCommentParams,
     NewTriageIssueParams, NodeRunRow, NodeSteersRepo, NotificationBotRow, NotificationDeliveryRow,
     NotificationsRepo, OpsRepo, PmHandoffRepo, PmViewsRepo, PreviewsMrsRepo, PricingRepo,
-    ProjectJoinRequestRow, ProjectMemberRow, ProjectRow, ProjectsRepo, RepositoriesRepo,
-    RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow, RunCheckpointRow, RunControlFlags,
-    RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow, RunnerRow,
-    RunnerTaskRow, RunnersRepo, RunsRepo, SandboxConsoleFrameRow, SandboxConsoleRepo,
-    SandboxConsoleSessionRow, SandboxEventRow, SandboxEventsRepo, SandboxProfileRow,
-    SandboxProfilesRepo, SandboxRow, SandboxRuntimeMeta, SandboxesRepo, ScheduleExecRow,
-    ScheduleExtRow, SchedulesExtRepo, SharedScheduleTaskRow, SharedScheduleVersionRow,
-    SharedSchedulesRepo, SkillRow, TeamRoomRow, TokensCredsRepo, ToolHubListFilter, ToolHubRepo,
-    ToolHubToolRow, ToolHubVersionRow, TriageRepo, UpsertExecutorConfigParams, UpsertToolHubParams,
-    UserGitCredRow, UserRow, UsersRepo, WebhookRow, WorkflowPinRow, WorkflowRevisionRow,
-    WorkflowRow, WorkflowsRepo, WorkspaceHandoffJobRow, WorkspaceOpRow, WorkspaceOpsRepo,
+    ProjectJoinRequestRow, ProjectMemberRow, ProjectRow, ProjectsRepo, RecordToolInvocationParams,
+    RepositoriesRepo, RepositoryRow, RoleRevisionRow, RoomMessageRow, RuleRow, RunCheckpointRow,
+    RunControlFlags, RunEvaluationRow, RunEventRow, RunPreviewRow, RunRow, RunnerBindCodeRow,
+    RunnerRow, RunnerTaskRow, RunnersRepo, RunsRepo, RuntimeProfilesRepo, SandboxConsoleFrameRow,
+    SandboxConsoleRepo, SandboxConsoleSessionRow, SandboxEventRow, SandboxEventsRepo,
+    SandboxProfileRow, SandboxProfilesRepo, SandboxRow, SandboxRuntimeMeta, SandboxTierCounts,
+    SandboxTierStateRow, SandboxesRepo, SandboxesTierRepo, ScheduleExecRow, ScheduleExtRow,
+    SchedulesExtRepo, SharedScheduleTaskRow, SharedScheduleVersionRow, SharedSchedulesRepo,
+    SkillRow, SubflowInvocationRow, SubflowInvocationsRepo, TeamRoomRow, TokensCredsRepo,
+    ToolHubFailureBrief, ToolHubListFilter, ToolHubMetricsRepo, ToolHubMetricsSummary, ToolHubRepo,
+    ToolHubToolRow, ToolHubVersionRow, TriageRepo, UpdateSandboxTierParams,
+    UpsertExecutorConfigParams, UpsertToolHubParams, UserGitCredRow, UserRow, UsersRepo,
+    WebhookRow, WorkflowPinRow, WorkflowRevisionRow, WorkflowRow, WorkflowsRepo,
+    WorkspaceHandoffJobRow, WorkspaceOpRow, WorkspaceOpsRepo,
 };
 
 /// 存储层统一错误类型。
@@ -366,6 +370,22 @@ impl PgStorage {
 
     pub fn capability_requests(&self) -> CapabilityRequestsRepo {
         CapabilityRequestsRepo::new(self.pool.clone())
+    }
+
+    pub fn subflow_invocations(&self) -> SubflowInvocationsRepo {
+        SubflowInvocationsRepo::new(self.pool.clone())
+    }
+
+    pub fn runtime_profiles(&self) -> RuntimeProfilesRepo {
+        RuntimeProfilesRepo::new(self.pool.clone())
+    }
+
+    pub fn toolhub_metrics(&self) -> ToolHubMetricsRepo {
+        ToolHubMetricsRepo::new(self.pool.clone())
+    }
+
+    pub fn sandboxes_tier(&self) -> SandboxesTierRepo {
+        SandboxesTierRepo::new(self.pool.clone())
     }
 
     pub fn triage(&self) -> TriageRepo {

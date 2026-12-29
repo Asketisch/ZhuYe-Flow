@@ -794,6 +794,36 @@ export const flowExtApi = {
       method: "POST",
       body: JSON.stringify({ project_id, key_override }),
     }),
+  getToolHubMetrics: (id: string) =>
+    apiFetch<{
+      tool_id: string;
+      tool_key: string;
+      total_invocations: number;
+      succeeded_invocations: number;
+      failed_invocations: number;
+      success_rate: number;
+      avg_duration_ms: number;
+      last_invoked_at?: string | null;
+      recent_failures: Array<{
+        tool_version: string;
+        run_id?: string | null;
+        node_id?: string | null;
+        duration_ms: number;
+        error_summary?: string | null;
+        invoked_at: string;
+      }>;
+    }>(`/toolhub/tools/${encodeURIComponent(id)}/metrics`),
+  iterateToolHubTool: (
+    id: string,
+    payload: { title?: string; problem_statement?: string; failure_evidence?: string },
+  ) =>
+    apiFetch<{
+      request: import("../types/flowExt").CapabilityRequestItem;
+      forge_run: RunRecord;
+    }>(`/toolhub/tools/${encodeURIComponent(id)}/iterate`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   validateToolHubSpec: (payload: {
     project_id?: string | null;
     spec?: import("../types/flowExt").ToolHubSpec;
@@ -915,4 +945,72 @@ export const flowExtApi = {
       `/issues/${issueId}/comments/${commentId}/answer`,
       { method: "POST", body: JSON.stringify(payload) },
     ),
+  listRunSubflows: (runId: string) =>
+    apiFetch<import("../types/flowExt").SubflowInvocationItem[]>(
+      `/runs/${encodeURIComponent(runId)}/subflows`,
+    ),
+  listRuntimeProfiles: (projectId?: string) =>
+    apiFetch<{ items: import("../types/flow").AgentRuntimeProfileRow[] }>(
+      `/runtime-profiles${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
+    ),
+  saveRuntimeProfile: (
+    projectId: string | null,
+    spec: import("../types/flow").AgentRuntimeProfileSpec,
+  ) =>
+    apiFetch<import("../types/flow").AgentRuntimeProfileRow>("/runtime-profiles", {
+      method: "POST",
+      body: JSON.stringify({ project_id: projectId, spec }),
+    }),
+  updateRuntimeProfile: (
+    id: string,
+    spec: import("../types/flow").AgentRuntimeProfileSpec,
+  ) =>
+    apiFetch<import("../types/flow").AgentRuntimeProfileRow>(
+      `/runtime-profiles/${encodeURIComponent(id)}`,
+      { method: "PUT", body: JSON.stringify({ spec }) },
+    ),
+  deleteRuntimeProfile: (id: string) =>
+    apiFetch<{ deleted: boolean }>(`/runtime-profiles/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  getSandboxTierStats: (projectId?: string) =>
+    apiFetch<{
+      counts: {
+        hot_count: number;
+        frozen_count: number;
+        snapshot_count: number;
+        detached_count: number;
+        total_snapshot_bytes: number;
+        avg_wake_latency_ms: number;
+      };
+      headroom: {
+        total_ram_mb: number;
+        available_ram_mb: number;
+        used_ratio: number;
+        psi_mem_some_avg10: number;
+        psi_mem_full_avg10: number;
+        zswap_available: boolean;
+        runsc_available: boolean;
+        hot_count: number;
+        frozen_count: number;
+        snapshot_count: number;
+        detached_count: number;
+      };
+    }>(`/sandboxes/tier-stats${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`),
+  freezeSandbox: (id: string) =>
+    apiFetch<import("../types/flow").SandboxRecord>(`/sandboxes/${encodeURIComponent(id)}/freeze`, {
+      method: "POST",
+    }),
+  snapshotSandbox: (id: string) =>
+    apiFetch<import("../types/flow").SandboxRecord>(`/sandboxes/${encodeURIComponent(id)}/snapshot`, {
+      method: "POST",
+    }),
+  wakeSandbox: (id: string) =>
+    apiFetch<import("../types/flow").SandboxRecord>(`/sandboxes/${encodeURIComponent(id)}/wake`, {
+      method: "POST",
+    }),
+  detachSandbox: (id: string) =>
+    apiFetch<import("../types/flow").SandboxRecord>(`/sandboxes/${encodeURIComponent(id)}/detach`, {
+      method: "POST",
+    }),
 };

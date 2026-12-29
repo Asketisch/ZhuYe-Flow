@@ -462,3 +462,34 @@ pub async fn maybe_create_fallback_human_request(
     .await?;
     Ok(Some(status))
 }
+
+/// 将管理 Agent 调用错误终态落库并广播 `manager.error`。
+pub(crate) async fn finish_error_fallback(
+    engine: &WorkflowEngine,
+    run_id: Uuid,
+    intervention_id: Uuid,
+    fallback: &str,
+    msg: String,
+    usage: &TokenUsage,
+) -> crate::manager_agent::ManagerCallOutcome {
+    let usage_json = json!(usage);
+    let _ = engine
+        .storage()
+        .manager_interventions()
+        .mark_terminal(intervention_id, "error", Some(fallback), &msg, &usage_json)
+        .await;
+    emit_flow_event(
+        engine.storage(),
+        run_id,
+        Some(MANAGER_NODE_ID),
+        FlowEventCategory::Control,
+        "manager.error",
+        json!({ "intervention_id": intervention_id, "error": msg }),
+    )
+    .await;
+    crate::manager_agent::ManagerCallOutcome::ErrorFallback {
+        intervention_id,
+        fallback: fallback.to_string(),
+        reason: msg,
+    }
+}

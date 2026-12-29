@@ -247,6 +247,10 @@ pub struct NodeUiMeta {
 }
 
 /// 节点种类枚举：区分确定性 Task、AI Agent 与协作控制节点。
+///
+/// 依据：单份工作流通常仅含数十个节点，`Agent` 变体内联扁平 `runtime_override` 可保持
+/// TOML/JSON 契约直观且避免在控制面与测试套件中引入额外间接装箱。
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NodeKind {
@@ -274,6 +278,12 @@ pub enum NodeKind {
         /// 可选：节点级动态能力扩展策略（覆写工作流级默认策略）。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         capability_policy: Option<crate::toolhub::CapabilityExtensionPolicy>,
+        /// 可选：节点级动态子工作流调用策略（覆写工作流级默认策略）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subflow_policy: Option<SubflowInvocationPolicy>,
+        /// 扁平节点级运行时环境、技能、工具、MCP 与插件覆盖。
+        #[serde(flatten, default)]
+        runtime_override: crate::runtime_profile::AgentNodeRuntimeOverride,
     },
     /// 人工审批关口。
     Approval {
@@ -285,17 +295,52 @@ pub enum NodeKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reject_to: Option<String>,
     },
-    /// 子工作流调用节点。
+    /// 子工作流调用节点（默认挂起父流并释放租约，子流结束后自动唤醒续跑）。
     SubFlow {
         workflow_ref: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version_pin: Option<i32>,
         #[serde(default)]
         input_mapping: BTreeMap<String, String>,
+        #[serde(default)]
+        mode: SubFlowExecutionMode,
+        #[serde(default)]
+        output_mapping: BTreeMap<String, String>,
+        #[serde(default)]
+        on_failure: SubFlowFailurePolicy,
+        #[serde(default)]
+        sandbox_policy: SubFlowSandboxPolicy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_secs: Option<u64>,
+    },
+    /// 多子代理评议与主代理定论节点（基于上游 `DiscussionOrchestrator`）。
+    Discussion {
+        topic: String,
+        #[serde(default)]
+        mode: crate::discussion::DiscussionModeSpec,
+        #[serde(default = "crate::discussion::default_discussion_max_rounds")]
+        max_rounds: u32,
+        #[serde(default = "crate::discussion::default_discussion_consensus_window")]
+        consensus_window: u32,
+        #[serde(default)]
+        judge: bool,
+        #[serde(default)]
+        participants: Vec<crate::discussion::DiscussionParticipantSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lead: Option<crate::discussion::DiscussionLeadSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_artifact: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verdict_artifact: Option<String>,
     },
     /// 条件分支显式汇合节点。
     Join,
 }
+
+pub use crate::subflow::{
+    DynamicSubflowPayload, SubFlowExecutionMode, SubFlowFailurePolicy, SubFlowSandboxPolicy,
+    SubflowInvocationPolicy,
+};
 
 /// 工作流节点完整定义。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -381,4 +426,7 @@ pub struct WorkflowIr {
     /// 可选：工作流级默认动态能力扩展策略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability_policy: Option<crate::toolhub::CapabilityExtensionPolicy>,
+    /// 可选：工作流级默认动态子工作流调用策略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subflow_policy: Option<SubflowInvocationPolicy>,
 }

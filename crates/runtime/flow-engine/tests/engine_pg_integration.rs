@@ -98,6 +98,8 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
             self_loop: None,
             toolhub_tools: vec![],
             capability_policy: None,
+            subflow_policy: None,
+            runtime_override: Default::default(),
         },
         enabled: true,
         config: BTreeMap::new(),
@@ -139,6 +141,8 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
             self_loop: None,
             toolhub_tools: vec![],
             capability_policy: None,
+            subflow_policy: None,
+            runtime_override: Default::default(),
         },
         enabled: true,
         config: BTreeMap::new(),
@@ -239,6 +243,7 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
         finally_nodes: vec![n_finally],
         manager: None,
         capability_policy: None,
+        subflow_policy: None,
     };
 
     let wf_row = storage
@@ -254,6 +259,8 @@ async fn engine_runs_branching_approval_rework_stale_and_finally_end_to_end() {
         mcp_servers: BTreeMap::new(),
         rules: BTreeMap::new(),
         toolhub_tools: BTreeMap::new(),
+        runtime_profiles: Default::default(),
+        sandbox_profiles: Default::default(),
         frozen_at: chrono::Utc::now(),
     };
     let created_run = storage

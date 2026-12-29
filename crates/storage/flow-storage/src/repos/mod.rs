@@ -36,16 +36,20 @@ pub mod run_jumps;
 pub mod runners;
 pub mod runs;
 pub mod runs_ops;
+pub mod runtime_profiles;
 pub mod sandbox_console;
 pub mod sandbox_events;
 pub mod sandbox_profiles;
 pub mod sandboxes;
 pub mod sandboxes_ext;
 mod sandboxes_tasks;
+pub mod sandboxes_tier;
 pub mod schedules_ext;
 pub mod shared_schedules;
+pub mod subflow_invocations;
 pub mod tokens_creds;
 pub mod toolhub;
+pub mod toolhub_metrics;
 mod toolhub_policy;
 pub mod triage;
 pub mod users;
@@ -105,16 +109,26 @@ pub use run_interactions::RunControlFlags;
 pub use run_jumps::ApplyJumpParams;
 pub use runners::{RunnerBindCodeRow, RunnerRow, RunnerTaskRow, RunnersRepo};
 pub use runs::{RunRow, RunsRepo};
+pub use runtime_profiles::{AgentRuntimeProfileRow, RuntimeProfilesRepo};
 pub use sandbox_console::{SandboxConsoleFrameRow, SandboxConsoleRepo, SandboxConsoleSessionRow};
 pub use sandbox_events::{SandboxEventRow, SandboxEventsRepo};
 pub use sandbox_profiles::{SandboxProfileRow, SandboxProfilesRepo};
 pub use sandboxes::{NewSandboxParams, SandboxRow, SandboxesRepo};
 pub use sandboxes_ext::SandboxRuntimeMeta;
+pub use sandboxes_tier::{
+    SandboxTierCounts, SandboxTierStateRow, SandboxesTierRepo, UpdateSandboxTierParams,
+};
 pub use schedules_ext::{ScheduleExecRow, ScheduleExtRow, SchedulesExtRepo};
 pub use shared_schedules::{SharedScheduleTaskRow, SharedScheduleVersionRow, SharedSchedulesRepo};
+pub use subflow_invocations::{
+    NewSubflowInvocationParams, SubflowInvocationRow, SubflowInvocationsRepo,
+};
 pub use tokens_creds::{HostTrustRow, TokensCredsRepo, UserGitCredRow};
 pub use toolhub::{
     ToolHubListFilter, ToolHubRepo, ToolHubToolRow, ToolHubVersionRow, UpsertToolHubParams,
+};
+pub use toolhub_metrics::{
+    RecordToolInvocationParams, ToolHubFailureBrief, ToolHubMetricsRepo, ToolHubMetricsSummary,
 };
 pub use triage::{DecideTriageParams, NewTriageIssueParams, TriageRepo};
 pub use users::{ApiTokenRow, UserRow, UsersRepo};

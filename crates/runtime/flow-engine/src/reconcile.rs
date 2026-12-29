@@ -195,54 +195,30 @@ pub async fn reconcile_waiting_interactions(
                 NodeRunStatus::Paused
                     | NodeRunStatus::WaitingInput
                     | NodeRunStatus::WaitingApproval
+                    | NodeRunStatus::WaitingCapability
+                    | NodeRunStatus::WaitingSubflow
             )
         );
         if !is_waiting {
             continue;
         }
 
-        if matches!(&node.kind, NodeKind::SubFlow { .. })
-            && let Some(child_id) = state
-                .nodes
-                .get(&node.id)
-                .and_then(|t| t.outputs.get("child_run_id"))
-                .and_then(|v| v.as_str())
-                .and_then(|s| uuid::Uuid::parse_str(s).ok())
-            && let Some(child_run) = engine.storage().runs().get_by_id(child_id).await?
-        {
-            if child_run.status == "succeeded" {
-                let extra_out = BTreeMap::from([
-                    ("child_run_id".to_string(), json!(child_run.id)),
-                    ("child_status".to_string(), json!(child_run.status)),
-                    (
-                        "child_variables".to_string(),
-                        redact_json_value(&child_run.variables),
-                    ),
-                ]);
-                finalize_resumed_pass(
-                    engine,
-                    run.id,
-                    &node.id,
-                    edges,
-                    state,
-                    None,
-                    "子工作流通过",
-                    extra_out,
-                    BTreeMap::new(),
-                )
-                .await?;
-                continue;
-            } else if matches!(child_run.status.as_str(), "failed" | "cancelled") {
-                let detail = child_run
-                    .error
-                    .as_deref()
-                    .map(|e| format!(": {e}"))
-                    .unwrap_or_default();
-                return Ok(Some(format!(
-                    "子工作流 `{child_id}` 已终止（{}）{detail}",
-                    child_run.status
-                )));
+        if matches!(&node.kind, NodeKind::SubFlow { .. }) {
+            let (handled, fatal) =
+                crate::subflow_helpers::reconcile_subflow_node(engine, run.id, node, edges, state)
+                    .await?;
+            if let Some(err) = fatal {
+                return Ok(Some(err));
             }
+            if handled {
+                continue;
+            }
+        }
+        if matches!(
+            cur_status,
+            Some(NodeRunStatus::WaitingCapability | NodeRunStatus::WaitingSubflow)
+        ) {
+            continue;
         }
 
         let Some(app) = approvals

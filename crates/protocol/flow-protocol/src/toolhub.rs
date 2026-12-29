@@ -442,6 +442,21 @@ pub struct CapabilityRequestPayload {
     /// 请求方偏好的衔接模式（未填时采用策略默认值）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<CapabilityExtensionMode>,
+    /// 扩展动作：新建（默认）或对既有工具自迭代。
+    #[serde(default)]
+    pub action: crate::discussion::CapabilityRequestAction,
+    /// 自迭代目标工具 key。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_tool_key: Option<String>,
+    /// 自迭代基线版本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_tool_version: Option<String>,
+    /// 触发自迭代的失败证据或痛点摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_evidence: Option<String>,
+    /// 前置多子代理评议结论（可选）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub council_verdict: Option<crate::discussion::CouncilVerdict>,
 }
 
 pub use crate::toolhub_governance::{

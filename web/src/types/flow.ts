@@ -319,12 +319,82 @@ export interface ArtifactContract {
   required: boolean;
 }
 
+export type SubFlowExecutionMode = "suspend_and_resume" | "inline";
+export type SubFlowFailurePolicy = "fail" | "fallback_approval" | "continue_with_error";
+export type SubFlowSandboxPolicy = "isolate" | "share_parent" | "seed_from_parent";
+
+export interface SubflowInvocationPolicy {
+  enabled: boolean;
+  allowed_subflows?: string[];
+  max_invocations_per_run?: number;
+  default_wait_and_resume?: boolean;
+  max_depth?: number;
+}
+
+export type AssetMergeMode = "inherit" | "extend" | "replace";
+
+export interface AgentRuntimeProfileSpec {
+  key: string;
+  name: string;
+  description?: string;
+  harness?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  readonly?: boolean | null;
+  skills?: string[];
+  skills_mode?: AssetMergeMode;
+  mcp_servers?: string[];
+  mcp_mode?: AssetMergeMode;
+  rules?: string[];
+  rules_mode?: AssetMergeMode;
+  allowed_tools?: string[];
+  denied_tools?: string[];
+  tool_policy_mode?: AssetMergeMode;
+  enabled_plugins?: string[];
+  disabled_plugins?: string[];
+  toolhub_tools?: string[];
+  sandbox?: SandboxOverridePatch | null;
+  env?: Record<string, string>;
+}
+
+export interface AgentRuntimeProfileRow {
+  id: string;
+  project_id?: string | null;
+  key: string;
+  name: string;
+  description: string;
+  spec_json: AgentRuntimeProfileSpec;
+  is_builtin: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface NodeSpec {
   id: string;
   title: string;
-  kind: "task" | "agent" | "approval" | "sub_flow" | "join";
+  kind: "task" | "agent" | "approval" | "sub_flow" | "discussion" | "join";
   executor?: string;
   role_ref?: string | null;
+  topic?: string;
+  max_rounds?: number;
+  consensus_window?: number;
+  judge?: boolean;
+  participants?: Array<{
+    role: string;
+    role_ref?: string | null;
+    system_prompt?: string | null;
+    model?: string | null;
+    max_turns?: number | null;
+    allowed_tools?: string[];
+    allowed_skills?: string[];
+  }>;
+  lead?: {
+    role_ref?: string | null;
+    system_prompt?: string | null;
+    model?: string | null;
+  } | null;
+  output_artifact?: string | null;
+  verdict_artifact?: string | null;
   harness?: string | null;
   model?: string | null;
   effort?: string | null;
@@ -333,6 +403,20 @@ export interface NodeSpec {
   self_loop?: AgentSelfLoopPolicy | null;
   toolhub_tools?: string[];
   capability_policy?: import("./flowExt").CapabilityExtensionPolicy | null;
+  subflow_policy?: SubflowInvocationPolicy | null;
+  runtime_profile_ref?: string | null;
+  skills?: string[];
+  skills_mode?: AssetMergeMode;
+  mcp_servers?: string[];
+  mcp_mode?: AssetMergeMode;
+  rules?: string[];
+  rules_mode?: AssetMergeMode;
+  allowed_tools?: string[];
+  denied_tools?: string[];
+  tool_policy_mode?: AssetMergeMode;
+  enabled_plugins?: string[];
+  disabled_plugins?: string[];
+  readonly?: boolean | null;
   prompt?: string;
   assignee_roles?: string[];
   assignee_users?: string[];
@@ -340,6 +424,11 @@ export interface NodeSpec {
   workflow_ref?: string;
   version_pin?: number | null;
   input_mapping?: Record<string, string>;
+  mode?: SubFlowExecutionMode | "concurrent" | "sequential";
+  output_mapping?: Record<string, string>;
+  on_failure?: SubFlowFailurePolicy;
+  sandbox_policy?: SubFlowSandboxPolicy;
+  timeout_secs?: number | null;
   enabled?: boolean;
   config?: Record<string, unknown>;
   inject_variables?: Record<string, unknown>;
@@ -457,6 +546,10 @@ export interface SandboxRecord {
   bound_run_id?: string | null;
   active_run_id?: string | null;
   worker_id?: string | null;
+  tier?: "hot" | "frozen" | "snapshot" | "detached" | string;
+  snapshot_kind?: "gvisor_mem_checkpoint" | "docker_warm_commit" | string | null;
+  snapshot_size_bytes?: number | null;
+  last_wake_latency_ms?: number | null;
   spec_json: SandboxSpec;
   last_error?: string | null;
   last_used_at?: string | null;
@@ -524,6 +617,7 @@ export interface WorkflowIr {
   finally_nodes: NodeSpec[];
   manager?: WorkflowManagerSpec | null;
   capability_policy?: import("./flowExt").CapabilityExtensionPolicy | null;
+  subflow_policy?: SubflowInvocationPolicy | null;
 }
 
 export interface WorkflowRecord {

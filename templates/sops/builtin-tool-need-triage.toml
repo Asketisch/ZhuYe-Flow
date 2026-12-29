@@ -1,0 +1,38 @@
+schema_version = "v1"
+key = "builtin-tool-need-triage"
+name = "内置工具需求多子代理评议分诊（Tool-Need-Triage）"
+description = "供业务工作流通过 invoke_subworkflow 挂起调用：组织架构/安全多子代理讨论并由 Lead 输出 build / iterate / reuse_existing / reject 裁决。"
+
+[metadata]
+metric_category = "capability_evolution"
+sop_lane = "platform"
+tags = ["builtin", "discussion", "toolhub", "triage"]
+
+[defaults]
+title = "待评议工具需求"
+problem_statement = "描述业务场景中遇到的重复工作、复杂度瓶颈或现有工具缺陷"
+desired_tool_key = ""
+failure_evidence = ""
+
+[[nodes]]
+id = "council_triage"
+title = "多子代理评议与主代理定论"
+kind = "discussion"
+topic = "评议需求：{{ title }}（期望工具={{ desired_tool_key }}）。问题：{{ problem_statement }}。失败证据：{{ failure_evidence }}"
+mode = "concurrent"
+max_rounds = 3
+consensus_window = 1
+judge = false
+output_artifact = "artifacts/discussion_transcript.md"
+verdict_artifact = "artifacts/council_verdict.json"
+
+[[nodes.participants]]
+role = "tool_council_architect"
+role_ref = "tool-council-architect"
+
+[[nodes.participants]]
+role = "tool_council_security"
+role_ref = "tool-council-security"
+
+[nodes.lead]
+role_ref = "tool-council-lead"

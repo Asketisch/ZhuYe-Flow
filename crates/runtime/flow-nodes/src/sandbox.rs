@@ -56,9 +56,10 @@ impl ActiveSandbox {
         }
     }
 
-    /// 判定当前沙箱是否应使用 Docker 容器执行。
+    /// 判定当前沙箱是否应使用容器（Docker / gVisor）执行。
     pub fn uses_docker(&self) -> bool {
-        self.driver == SandboxDriver::Docker && self.container_name.is_some()
+        matches!(self.driver, SandboxDriver::Docker | SandboxDriver::Gvisor)
+            && self.container_name.is_some()
     }
 
     /// 将节点级 [`flow_protocol::SandboxOverridePatch`] 合并到当前沙箱上下文与运行期环境变量。
@@ -187,6 +188,110 @@ impl ActiveSandbox {
             .kill_on_drop(true);
 
         Ok((cmd, seatbelt_profile_path))
+    }
+
+    /// 异步构建节点命令：当 OS 沙箱配置了 `allowed_domains` 且未开启放行开关时，
+    /// 自动启动上游 `zhuye_sandbox::EgressProxyHandle` 并注入回环代理环境变量（启动失败 fail-closed）。
+    pub async fn build_exec_command_with_egress(
+        &self,
+        command: &str,
+        workspace_dir: &Path,
+        scratch_dir: &Path,
+        extra_env: &BTreeMap<String, String>,
+        route_file_env: &str,
+    ) -> Result<
+        (
+            Command,
+            Option<PathBuf>,
+            Option<zhuye_sandbox::EgressProxyHandle>,
+        ),
+        NodeError,
+    > {
+        let allow_unfiltered = matches!(
+            std::env::var("ZHUYE_FLOW_ALLOW_UNFILTERED_OS_NETWORK").as_deref(),
+            Ok("1") | Ok("true") | Ok("TRUE")
+        );
+        let needs_proxy = !self.uses_docker()
+            && self.driver != SandboxDriver::Passthrough
+            && !self.allowed_domains.is_empty()
+            && !allow_unfiltered;
+        if !needs_proxy {
+            let (cmd, p) = self.build_exec_command(
+                command,
+                workspace_dir,
+                scratch_dir,
+                extra_env,
+                route_file_env,
+            )?;
+            return Ok((cmd, p, None));
+        }
+
+        let proxy = zhuye_sandbox::EgressProxyHandle::start(zhuye_sandbox::EgressProxyConfig {
+            policy: zhuye_sandbox::EgressPolicy::Allowlist {
+                domains: self.allowed_domains.clone(),
+            },
+            credentials: Vec::new(),
+            max_header_bytes: 64 * 1024,
+        })
+        .await
+        .map_err(|e| NodeError::Execution(format!("启动 OS 沙箱出站白名单代理失败: {e}")))?;
+        let proxy_url = proxy.proxy_url();
+
+        let os_sandbox = OsSandbox::resolve(
+            Some(true),
+            vec![workspace_dir.to_path_buf(), scratch_dir.to_path_buf()],
+            true,
+        );
+        os_sandbox
+            .enforce_or_fail()
+            .map_err(|e| NodeError::Execution(format!("OS 沙箱初始化失败: {e}")))?;
+
+        let mut seatbelt_profile_path = None;
+        let mut cmd = match os_sandbox.status() {
+            OsSandboxStatus::Seatbelt => {
+                let (bin, args) = os_sandbox
+                    .seatbelt_argv(workspace_dir, command)
+                    .map_err(|e| NodeError::Execution(format!("生成 Seatbelt 策略失败: {e}")))?;
+                if args.len() >= 2 && args[0] == "-f" {
+                    seatbelt_profile_path = Some(PathBuf::from(&args[1]));
+                }
+                let mut c = Command::new(bin);
+                c.args(args);
+                c
+            }
+            #[cfg(target_os = "linux")]
+            OsSandboxStatus::Landlock => {
+                let mut c = Command::new("sh");
+                c.args(["-c", command]);
+                let hook = os_sandbox.landlock_pre_exec(workspace_dir.to_path_buf());
+                unsafe {
+                    c.pre_exec(hook);
+                }
+                c
+            }
+            _ => {
+                let mut c = Command::new("sh");
+                c.args(["-c", command]);
+                c
+            }
+        };
+
+        cmd.current_dir(workspace_dir)
+            .env("ZHUYE_FLOW_ROUTE_FILE", route_file_env)
+            .envs(extra_env)
+            .env("HTTP_PROXY", &proxy_url)
+            .env("HTTPS_PROXY", &proxy_url)
+            .env("ALL_PROXY", &proxy_url)
+            .env("http_proxy", &proxy_url)
+            .env("https_proxy", &proxy_url)
+            .env("all_proxy", &proxy_url)
+            .env("NO_PROXY", "")
+            .env("no_proxy", "")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        Ok((cmd, seatbelt_profile_path, Some(proxy)))
     }
 }
 

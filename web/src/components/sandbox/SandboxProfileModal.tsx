@@ -127,6 +127,7 @@ export function SandboxProfileModal({ projectId, profiles, onClose, onChanged }:
           <input className="zf-input" placeholder="镜像名" value={image} onChange={(e) => setImage(e.target.value)} />
           <select className="zf-select" value={driver} onChange={(e) => setDriver(e.target.value)}>
             <option value="docker">docker</option>
+            <option value="gvisor">gvisor (runsc / warm commit)</option>
             <option value="auto">auto</option>
             <option value="os_sandbox">os_sandbox</option>
             <option value="cow">cow</option>

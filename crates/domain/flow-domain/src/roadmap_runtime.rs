@@ -165,6 +165,7 @@ mod tests {
             finally_nodes: Vec::new(),
             manager: None,
             capability_policy: None,
+            subflow_policy: None,
         };
         let pinned = BTreeSet::from(["b".to_string()]);
         let exec = compute_partial_execution_set(&ir, "c", &pinned);

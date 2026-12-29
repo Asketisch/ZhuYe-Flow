@@ -81,7 +81,9 @@ const FlowNodeCard = memo(function FlowNodeCard({
           ? "Approval"
           : spec.kind === "sub_flow"
             ? `SubFlow · ${spec.workflow_ref || ""}`
-            : "Join";
+            : spec.kind === "discussion"
+              ? `Council · ${spec.max_rounds || 3}r`
+              : "Join";
 
   const artifactsCount = spec.artifact_outputs?.length ?? 0;
   const gateCount = spec.verification?.length ?? 0;

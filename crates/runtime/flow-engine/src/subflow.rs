@@ -69,26 +69,83 @@ pub async fn collect_node_artifacts(
     Ok(parsed_json)
 }
 
-/// 触发并内联执行子工作流 Run（保留独立的子 Run / NodeRun / Artifact 记录、版本锁定与子租约续期）。
+/// 触发子工作流 Run（默认 `SuspendAndResume` 释放父租约，亦兼容 `Inline` 同步内联模式）。
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_subflow_node(
     engine: &WorkflowEngine,
     parent_run: &RunRow,
-    _node: &NodeSpec,
+    parent_workflow_key: &str,
+    node: &NodeSpec,
+    attempt: i32,
     workflow_ref: &str,
     version_pin: Option<i32>,
     input_mapping: &BTreeMap<String, String>,
+    mode: flow_protocol::SubFlowExecutionMode,
+    output_mapping: &BTreeMap<String, String>,
+    on_failure: flow_protocol::SubFlowFailurePolicy,
+    sandbox_policy: flow_protocol::SubFlowSandboxPolicy,
     prompt_vars: &BTreeMap<String, Value>,
     promoted: BTreeMap<String, Value>,
     cancel: &CancellationToken,
     depth: u8,
 ) -> Result<SingleNodeOutcome, EngineError> {
-    let mut child_inputs = serde_json::Map::new();
+    let mut child_inputs_map = BTreeMap::new();
     for (k, expr) in input_mapping {
         let rendered = render_value_strict(&Value::String(expr.clone()), prompt_vars)
             .map_err(|e| EngineError::Domain(format!("SubFlow 入参映射失败: {e}")))?;
-        child_inputs.insert(k.clone(), rendered);
+        child_inputs_map.insert(k.clone(), rendered);
     }
+
+    if mode == flow_protocol::SubFlowExecutionMode::SuspendAndResume {
+        let cur_depth = flow_domain::extract_subflow_depth(prompt_vars, depth);
+        if cur_depth >= flow_domain::HARD_MAX_SUBFLOW_DEPTH {
+            return Err(EngineError::MaxSubflowDepth);
+        }
+        let child_run = crate::subflow_dispatch::launch_and_record_subflow(
+            engine,
+            crate::subflow_dispatch::SuspendSubflowParams {
+                parent_run,
+                parent_workflow_key,
+                parent_node_id: &node.id,
+                parent_attempt: attempt,
+                source_kind: "static_node",
+                workflow_ref,
+                version_pin,
+                raw_inputs: child_inputs_map,
+                wait_and_resume: true,
+                on_failure,
+                sandbox_policy,
+                output_mapping: output_mapping.clone(),
+                parent_vars: prompt_vars,
+                parent_depth: cur_depth,
+            },
+        )
+        .await?;
+        let outputs = BTreeMap::from([
+            ("child_run_id".to_string(), json!(child_run.id)),
+            ("child_workflow_key".to_string(), json!(workflow_ref)),
+            ("child_status".to_string(), json!("queued")),
+        ]);
+        return Ok(SingleNodeOutcome {
+            status: NodeRunStatus::WaitingSubflow,
+            outputs,
+            promoted,
+            gate_result: Some(GateResult {
+                decision: GateDecision::Human,
+                reason: format!(
+                    "已派发子工作流 `{workflow_ref}`（Run {}），父工作流已挂起释放租约等待唤醒",
+                    child_run.id
+                ),
+                ..Default::default()
+            }),
+            usage: flow_protocol::TokenUsage::default(),
+            error: None,
+            artifacts_json: BTreeMap::new(),
+            git_head_sha: None,
+        });
+    }
+
+    let child_inputs: serde_json::Map<String, Value> = child_inputs_map.into_iter().collect();
 
     let (wf_id, rev, child_snap) = if let Some(pin) = version_pin {
         let wf = engine
@@ -196,6 +253,7 @@ pub async fn execute_subflow_node(
         RunStatus::Succeeded => NodeRunStatus::Succeeded,
         RunStatus::WaitingInput => NodeRunStatus::WaitingInput,
         RunStatus::WaitingCapability => NodeRunStatus::WaitingCapability,
+        RunStatus::WaitingSubflow => NodeRunStatus::WaitingSubflow,
         RunStatus::WaitingApproval | RunStatus::Paused => NodeRunStatus::WaitingApproval,
         RunStatus::Cancelled => NodeRunStatus::Cancelled,
         _ => NodeRunStatus::Failed,
@@ -210,7 +268,8 @@ pub async fn execute_subflow_node(
                 NodeRunStatus::Succeeded => GateDecision::Pass,
                 NodeRunStatus::WaitingInput
                 | NodeRunStatus::WaitingApproval
-                | NodeRunStatus::WaitingCapability => GateDecision::Human,
+                | NodeRunStatus::WaitingCapability
+                | NodeRunStatus::WaitingSubflow => GateDecision::Human,
                 _ => GateDecision::Fail,
             },
             reason: format!(

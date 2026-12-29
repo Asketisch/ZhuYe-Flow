@@ -1,16 +1,12 @@
 #![deny(warnings)]
 //! 沙箱物理驱动执行器：封装 Docker 容器启停、OS 沙箱能力探测与 CoW 工作区派生。
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use flow_nodes::ActiveSandbox;
-use flow_nodes::shell::run_sandboxed_shell_in;
 use flow_protocol::{SandboxDriver, SandboxSpec};
 use tokio::process::Command;
-use tokio_util::sync::CancellationToken;
 use zhuye_sandbox::OsSandbox;
 
 use crate::EngineError;
@@ -70,13 +66,23 @@ pub async fn resolve_effective_driver(
                 ))
             }
         }
+        SandboxDriver::Gvisor => {
+            if crate::sandbox_gvisor::runsc_available().await {
+                Ok(SandboxDriver::Gvisor)
+            } else if docker_available().await {
+                Ok(SandboxDriver::Docker)
+            } else {
+                Err(EngineError::Execution(
+                    "gVisor(runsc) 与 Docker 均不可用".into(),
+                ))
+            }
+        }
         SandboxDriver::Docker => {
             if docker_available().await {
                 Ok(SandboxDriver::Docker)
             } else {
                 Err(EngineError::Execution(
-                    "Docker 沙箱驱动不可用：未检测到运行中的 Docker 守护进程或 /var/run/docker.sock"
-                        .to_string(),
+                    "Docker 沙箱驱动不可用：未检测到守护进程或 docker.sock".into(),
                 ))
             }
         }
@@ -450,50 +456,4 @@ fn copy_recursive<'a>(
     })
 }
 
-/// 在已就绪的沙盒内按序执行初始化命令列表。
-pub async fn execute_init_commands(
-    sandbox: &ActiveSandbox,
-    commands: &[String],
-    env: &BTreeMap<String, String>,
-    cancel: &CancellationToken,
-) -> Result<(), EngineError> {
-    if commands.is_empty() {
-        return Ok(());
-    }
-    let scratch_dir = sandbox
-        .workspace_dir
-        .join(".zhuye_flow_scratch")
-        .join("init");
-    for cmd in commands {
-        let trimmed = cmd.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let outcome = run_sandboxed_shell_in(
-            trimmed,
-            &sandbox.workspace_dir,
-            &scratch_dir,
-            sandbox,
-            env,
-            Duration::from_secs(300),
-            cancel,
-        )
-        .await
-        .map_err(|e| EngineError::Execution(format!("沙盒初始化命令执行失败: {e}")))?;
-        if outcome.exit_code != 0 {
-            return Err(EngineError::Execution(format!(
-                "沙盒初始化命令 `{trimmed}` 退出码 {}: {}",
-                outcome.exit_code,
-                outcome.stderr.trim()
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// 清理并移除沙盒工作区目录。
-pub async fn remove_workspace_dir(dir: &Path) {
-    if dir.exists() {
-        let _ = tokio::fs::remove_dir_all(dir).await;
-    }
-}
+pub use crate::sandbox_runtime::{execute_init_commands, remove_workspace_dir};
